@@ -8,7 +8,7 @@ import { api, ApiError } from "@/lib/api";
 import { AuthShell } from "@/components/ui/AuthShell";
 import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
-import { ArrowRight, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import { ArrowRight, ShieldCheck, WarningCircle, EnvelopeSimple, Lock, IdentificationCard } from "@phosphor-icons/react";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -36,8 +36,8 @@ export default function LoginPage() {
 
   return (
     <AuthShell
-      title="Sign in"
-      sub="Use the email you registered with."
+      title="Welcome back"
+      sub="Sign in to your merchant dashboard — balance, payments and payouts in one place."
       aside={{
         quote:
           "One checkout for MoMo, card and bank. One balance, one dashboard, every cedi accounted for.",
@@ -46,15 +46,15 @@ export default function LoginPage() {
       }}
     >
       <form onSubmit={submit} className="grid gap-5">
-        <Field label="Email" name="email" type="email" autoComplete="email" placeholder="you@business.com" required />
-        <Field label="Password" name="password" type="password" autoComplete="current-password" placeholder="Your password" required />
+        <Field label="Email" name="email" type="email" autoComplete="email" placeholder="you@business.com" required icon={<EnvelopeSimple size={18} weight="regular" aria-hidden="true" />} />
+        <Field label="Password" name="password" type="password" autoComplete="current-password" placeholder="Your password" required icon={<Lock size={18} weight="regular" aria-hidden="true" />} />
 
-        <div className="flex items-center justify-between text-[0.84rem]">
-          <label className="flex items-center gap-2 text-[#55645C] cursor-pointer">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[0.84rem]">
+          <label className="flex items-center gap-2 whitespace-nowrap text-[#55645C] cursor-pointer">
             <input type="checkbox" name="remember" className="accent-[#0A7C42] w-4 h-4" />
             Keep me signed in
           </label>
-          <Link href="/reset" className="font-semibold text-[#0A7C42] hover:text-[#052E22] hover:underline">
+          <Link href="/reset" className="whitespace-nowrap font-semibold text-[#0A7C42] hover:text-[#052E22] hover:underline">
             Forgot password
           </Link>
         </div>
@@ -72,7 +72,7 @@ export default function LoginPage() {
           </motion.p>
         )}
 
-        <Button type="submit" variant="green" full disabled={busy}>
+        <Button type="submit" variant="green" full size="lg" disabled={busy}>
           {busy && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" aria-hidden="true" />}
           {busy ? "Signing in…" : "Sign in"}
           {!busy && <ArrowRight size={16} weight="bold" aria-hidden="true" />}
@@ -88,6 +88,13 @@ export default function LoginPage() {
         <Button href="/register" variant="outline" full className="mt-3">
           Open an account <ArrowRight size={16} weight="bold" aria-hidden="true" />
         </Button>
+        <p className="mt-5 text-[0.82rem] text-[#8A978F]">
+          PrimeMarket Pay operator?{" "}
+          <Link href="/admin/login" className="inline-flex items-center gap-1 font-semibold text-[#55645C] hover:text-[#052E22] hover:underline">
+            <IdentificationCard size={14} weight="bold" aria-hidden="true" />
+            Admin sign in
+          </Link>
+        </p>
       </div>
     </AuthShell>
   );

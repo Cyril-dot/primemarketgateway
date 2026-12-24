@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { WarningCircle } from "@phosphor-icons/react";
 import { EyeToggle } from "./EyeToggle";
 
@@ -27,6 +27,7 @@ export function Field({
   min,
   max,
   step,
+  icon,
 }: {
   label: string;
   type?: string;
@@ -43,6 +44,8 @@ export function Field({
   min?: string;
   max?: string;
   step?: string;
+  /** Optional leading line icon (auth forms). */
+  icon?: ReactNode;
 }) {
   const id = useId();
   const [error, setError] = useState<string | null>(null);
@@ -80,7 +83,7 @@ export function Field({
         error
           ? "border-[#D92D20] bg-[#FEF3F2] focus:border-[#D92D20] focus:ring-4 focus:ring-[#D92D20]/15"
           : "border-[#D5E0D9] hover:border-[#B9CFC2] focus:border-[#0A7C42] focus:bg-white focus:ring-4 focus:ring-[#0A7C42]/15"
-      } ${isPassword ? "pr-12" : ""}`}
+      } ${isPassword ? "pr-12" : ""} ${icon ? "pl-11" : ""}`}
     />
   );
 
@@ -90,14 +93,21 @@ export function Field({
         {label}
         {required && <span aria-hidden="true" className="text-[#D92D20]"> *</span>}
       </label>
-      {isPassword ? (
+      {isPassword || icon ? (
         <div className="relative">
+          {icon && (
+            <span aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8A978F]">
+              {icon}
+            </span>
+          )}
           {input}
+          {isPassword && (
           <EyeToggle
             visible={showPassword}
             onToggle={() => setShowPassword((v) => !v)}
             className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#55645C] hover:text-[#052E22]"
           />
+          )}
         </div>
       ) : (
         input

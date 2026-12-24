@@ -10,7 +10,7 @@ import { Mark, MarkGlyph } from "@/components/ui/Mark";
 import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { CediLoader } from "@/components/ui/CediLoader";
-import { ArrowRight, CheckCircle, ShieldCheck, WarningCircle, IdentificationCard, UploadSimple } from "@phosphor-icons/react";
+import { ArrowRight, CheckCircle, ShieldCheck, WarningCircle, IdentificationCard, UploadSimple, Storefront, EnvelopeSimple, Lock, DeviceMobile, CreditCard, Bank } from "@phosphor-icons/react";
 
 /**
  * ONE signup: account + merchant application, together.
@@ -648,9 +648,9 @@ export default function RegisterPage() {
             }
           : {
               quote:
-                "Their sandbox actually simulates a timeout. You normally find out what a timeout does in production, on a Friday.",
-              name: "Kwame Osei",
-              role: "Engineering lead, Sika Ride",
+                "One checkout for MoMo, card and bank. One balance, one dashboard, every cedi accounted for.",
+              name: "PrimeMarket Pay",
+              role: "Merchant payments, Ghana",
             };
 
   if (view === "probing") {
@@ -746,6 +746,7 @@ export default function RegisterPage() {
                 value={account.business}
                 onChange={(v) => setAccount((a) => ({ ...a, business: v }))}
                 required
+                icon={<Storefront size={18} weight="regular" aria-hidden="true" />}
               />
               <Field
                 label="Work email"
@@ -756,6 +757,7 @@ export default function RegisterPage() {
                 value={account.email}
                 onChange={(v) => setAccount((a) => ({ ...a, email: v }))}
                 required
+                icon={<EnvelopeSimple size={18} weight="regular" aria-hidden="true" />}
               />
               <Field
                 label="Password"
@@ -766,7 +768,22 @@ export default function RegisterPage() {
                 value={account.password}
                 onChange={(v) => setAccount((a) => ({ ...a, password: v }))}
                 required
+                icon={<Lock size={18} weight="regular" aria-hidden="true" />}
               />
+              <PasswordStrength value={account.password} />
+
+              <div className="grid grid-cols-3 gap-2 text-center" aria-label="What you get">
+                {[
+                  { big: "Test keys", small: "from sign-up" },
+                  { big: "1% / 5%", small: "collection / payout" },
+                  { big: "MoMo+Card", small: "and bank, one link" },
+                ].map((b) => (
+                  <div key={b.big} className="rounded-xl border border-[#DCE5DF] bg-[#F2F8F4] px-2 py-2.5">
+                    <p className="type-label text-[0.8rem] text-[#052E22]">{b.big}</p>
+                    <p className="text-[0.7rem] text-[#55645C] mt-0.5 leading-tight">{b.small}</p>
+                  </div>
+                ))}
+              </div>
 
               <label className="flex gap-2.5 items-start text-[0.82rem] text-[#55645C] cursor-pointer">
                 <input
@@ -790,7 +807,7 @@ export default function RegisterPage() {
               </label>
 
               {error && <ErrorNote text={error} />}
-              <Button type="submit" variant="green" full disabled={busy || cooling}>
+              <Button type="submit" variant="green" full size="lg" disabled={busy || cooling}>
                 {busy && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" aria-hidden="true" />}
                 {busy ? "Creating account…" : "Continue — your business"}
                 {!busy && <ArrowRight size={16} weight="bold" aria-hidden="true" />}
@@ -871,7 +888,7 @@ export default function RegisterPage() {
               </label>
               {error && <ErrorNote text={error} />}
               <div className="grid gap-3">
-                <Button type="submit" variant="green" full disabled={busy || cooling}>
+                <Button type="submit" variant="green" full size="lg" disabled={busy || cooling}>
                   {busy && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" aria-hidden="true" />}
                   {busy ? "Saving…" : "Continue — Ghana Card"}
                   {!busy && <ArrowRight size={16} weight="bold" aria-hidden="true" />}
@@ -939,7 +956,7 @@ export default function RegisterPage() {
               {cardError && <ErrorNote text={cardError} />}
               {error && <ErrorNote text={error} />}
               <div className="grid gap-3">
-                <Button type="submit" variant="green" full disabled={busy || cooling}>
+                <Button type="submit" variant="green" full size="lg" disabled={busy || cooling}>
                   Continue — review <ArrowRight size={16} weight="bold" aria-hidden="true" />
                 </Button>
                 <Button
@@ -962,9 +979,9 @@ export default function RegisterPage() {
           {step === 4 && (
             <div className="grid gap-5">
               <dl className="grid gap-1 rounded-[20px] border border-[#DCE5DF] bg-[#F2F8F4] px-4 py-2">
-                <ReviewRow label="Business name" value={account.business} />
+                <ReviewRow label="Business name" value={account.business} onEdit={() => { setError(null); setStep(1); }} />
                 <ReviewRow label="Work email" value={account.email} />
-                <ReviewRow label="Contact person" value={biz.contactName} />
+                <ReviewRow label="Contact person" value={biz.contactName} onEdit={() => { setError(null); setStep(2); }} />
                 <ReviewRow label="Phone / WhatsApp" value={biz.phone} />
                 <ReviewRow label="Trading name" value={biz.tradingName} />
                 <ReviewRow label="Where you sell most" value={biz.sector} />
@@ -973,7 +990,7 @@ export default function RegisterPage() {
                   value={biz.volume ? `GH₵ ${Number(biz.volume).toLocaleString("en-GH")}` : ""}
                 />
                 <ReviewRow label="How you take payments today" value={biz.description} />
-                <ReviewRow label="Ghana Card number" value={cardNumber} />
+                <ReviewRow label="Ghana Card number" value={cardNumber} onEdit={() => { setError(null); setStep(3); }} />
                 <ReviewRow
                   label="Card front"
                   value={cardFront.uploadedId ? "Uploaded" : cardFront.dataUrl ? "Added" : ""}
@@ -1082,7 +1099,7 @@ function SplitShell({
   return (
     <div className="min-h-[100dvh] grid lg:grid-cols-[380px_1fr] bg-[#F2F8F4]">
       {/* ============================ BRAND + STEPS ============================ */}
-      <aside className="hidden lg:flex relative overflow-hidden bg-[#052E22] flex-col justify-between gap-10 p-10 xl:p-12">
+      <aside className="hidden lg:flex relative overflow-hidden bg-[#052E22] flex-col justify-between gap-7 p-9 xl:p-11">
         <div aria-hidden="true" className="pointer-events-none absolute inset-0">
           <div className="bg-dotgrid absolute inset-0 opacity-60 [mask-image:radial-gradient(ellipse_80%_70%_at_50%_0%,black,transparent)]" />
           <div
@@ -1107,6 +1124,18 @@ function SplitShell({
             </span>
           </Link>
           <p className="eyebrow text-[#9DB3A8] mt-4">MoMo · Card · Bank — one checkout</p>
+          <div className="flex flex-wrap gap-2 mt-5" aria-label="Payment methods">
+            {[
+              { icon: <DeviceMobile size={14} weight="bold" aria-hidden="true" />, label: "MoMo" },
+              { icon: <CreditCard size={14} weight="bold" aria-hidden="true" />, label: "Card" },
+              { icon: <Bank size={14} weight="bold" aria-hidden="true" />, label: "Bank" },
+            ].map((m) => (
+              <span key={m.label} className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/[0.07] px-3 py-1.5 text-[0.78rem] font-semibold text-white">
+                <span className="text-[#7BD6A4]">{m.icon}</span>{m.label}
+              </span>
+            ))}
+            <span className="inline-flex items-center rounded-full bg-[#D92D20] px-3 py-1.5 text-[0.78rem] font-bold text-white">1% collection</span>
+          </div>
         </motion.div>
 
         <motion.nav {...rise(0.25)} className="relative" aria-label="Signup steps">
@@ -1140,17 +1169,27 @@ function SplitShell({
       <div className="relative flex flex-col px-4 py-6 sm:px-10 sm:py-8 lg:px-12 xl:px-16 lg:py-10 min-w-0">
         <motion.div
           {...rise(0)}
-          className="lg:hidden flex flex-col items-center text-center mt-1 mb-7"
+          className="relative lg:hidden overflow-hidden rounded-[20px] bg-[#052E22] px-5 py-5 mb-5"
         >
-          <Mark size={50} />
-          <span className="type-display text-[1.05rem] tracking-tight mt-3">
-            <span className="text-[#0C1210]">Prime</span>
-            <span className="text-[#0A7C42]">Market</span>
-            <span className="text-[#0C1210]"> Pay</span>
-            <span aria-hidden="true" className="text-[#D92D20]">.</span>
-          </span>
-          <span className="eyebrow text-[#55645C] mt-1.5">Merchant application</span>
-          <span aria-hidden="true" className="mt-4 h-[3px] w-14 rounded-full bg-gradient-to-r from-[#D92D20] to-[#0A7C42]" />
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+            <div className="bg-dotgrid absolute inset-0 opacity-50 [mask-image:radial-gradient(ellipse_90%_100%_at_50%_0%,black,transparent)]" />
+            <div className="absolute -top-16 -right-10 h-40 w-48 rounded-full blur-3xl" style={{ background: "radial-gradient(circle, rgba(217,45,32,0.35) 0%, transparent 65%)" }} />
+            <MarkGlyph size={150} className="absolute -bottom-14 -right-8 text-white/[0.06] rotate-12" />
+          </div>
+          <div className="relative flex items-center gap-3">
+            <Mark size={40} blade="#f9fafb" core="#D92D20" />
+            <span className="min-w-0">
+              <span className="type-display block whitespace-nowrap text-[0.98rem] tracking-tight text-white">PrimeMarket Pay<span aria-hidden="true" className="text-[#D92D20]">.</span></span>
+              <span className="eyebrow block whitespace-nowrap text-[#9DB3A8] mt-0.5">Merchant application</span>
+            </span>
+            <span className="ml-auto hidden min-[360px]:inline-block shrink-0 rounded-full border border-white/25 bg-white/10 px-2.5 py-1 type-mono text-[0.66rem] text-white">Step {step}/4</span>
+          </div>
+          <p className="relative type-heading text-[1.12rem] leading-snug text-white mt-4">
+            One signup — account and merchant application, together.
+          </p>
+          <div className="relative mt-4 h-[5px] rounded-full bg-white/15 overflow-hidden" aria-hidden="true">
+            <div className="h-full rounded-full bg-gradient-to-r from-[#D92D20] to-[#0A7C42] transition-all duration-500" style={{ width: `${step * 25}%` }} />
+          </div>
         </motion.div>
 
         <div className="flex-1 flex items-center justify-center w-full py-2">
@@ -1158,7 +1197,11 @@ function SplitShell({
             {...rise(0.08)}
             className="w-full max-w-[560px] bg-white border border-[#DCE5DF] rounded-[24px] shadow-[0_1px_2px_rgba(5,46,34,0.05),0_24px_48px_-24px_rgba(5,46,34,0.28)] px-5 py-7 sm:px-9 sm:py-10"
           >
-            <h1 className="type-heading text-[1.7rem] sm:text-[1.85rem] text-[#0C1210] mb-2">{title}</h1>
+            <div className="flex items-center justify-between gap-3 mb-5">
+              <span aria-hidden="true" className="block h-[3px] w-12 rounded-full bg-gradient-to-r from-[#D92D20] to-[#0A7C42]" />
+              <span className="type-mono text-[0.7rem] text-[#8A978F]">STEP {step} OF 4</span>
+            </div>
+            <h1 className="type-heading text-[1.75rem] sm:text-[1.95rem] leading-tight text-[#0C1210] mb-2">{title}</h1>
             <p className="text-[0.93rem] text-[#55645C] mb-8 leading-relaxed">{sub}</p>
             <div className="lg:hidden">
               <StepsIndicator step={step} onGo={onGo} />
@@ -1336,13 +1379,41 @@ function ErrorNote({ text }: { text: string }) {
   );
 }
 
-function ReviewRow({ label, value }: { label: string; value: string }) {
+function ReviewRow({ label, value, onEdit }: { label: string; value: string; onEdit?: () => void }) {
   return (
     <div className="grid grid-cols-[1fr_auto] gap-3 items-baseline border-b border-dashed border-[#DCE5DF] py-2.5 last:border-b-0">
       <dt className="type-label text-[0.8rem] text-[#55645C]">{label}</dt>
-      <dd className="text-[0.88rem] font-medium text-[#0C1210] text-right break-words max-w-[240px]">
-        {value || "—"}
+      <dd className="flex items-baseline gap-2.5 text-[0.88rem] font-medium text-[#0C1210] text-right break-words max-w-[260px]">
+        <span>{value || "—"}</span>
+        {onEdit && (
+          <button type="button" onClick={onEdit} className="type-label shrink-0 text-[0.76rem] text-[#0A7C42] hover:text-[#052E22] hover:underline cursor-pointer">
+            Edit
+          </button>
+        )}
       </dd>
+    </div>
+  );
+}
+
+/** Visual strength only — the rule itself stays "at least 12
+    characters", enforced exactly where it always was. */
+function PasswordStrength({ value }: { value: string }) {
+  if (!value) return null;
+  const score =
+    (value.length >= 12 ? 1 : 0) +
+    (value.length >= 16 ? 1 : 0) +
+    (/[a-z]/.test(value) && /[A-Z]/.test(value) ? 1 : 0) +
+    (/\d/.test(value) ? 1 : 0) +
+    (/[^A-Za-z0-9]/.test(value) ? 1 : 0);
+  const label = value.length < 12 ? `${12 - value.length} more character${12 - value.length === 1 ? "" : "s"} needed` : score >= 4 ? "Strong password" : score >= 3 ? "Good password" : "Meets the minimum — longer is stronger";
+  return (
+    <div className="-mt-2" aria-live="polite">
+      <div className="flex gap-1.5" aria-hidden="true">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <span key={i} className={`h-[5px] flex-1 rounded-full transition-colors ${i < score ? (score >= 4 ? "bg-[#0A7C42]" : score >= 2 ? "bg-[#E8A13A]" : "bg-[#D92D20]") : "bg-[#DCE5DF]"}`} />
+        ))}
+      </div>
+      <p className={`text-[0.76rem] mt-1.5 font-medium ${value.length < 12 ? "text-[#B42318]" : "text-[#55645C]"}`}>{label}</p>
     </div>
   );
 }
@@ -1395,7 +1466,14 @@ function CardUpload({
   return (
     <div className="grid gap-1.5">
       <span className="type-label text-[0.82rem] text-[#0C1210]">{label}</span>
-      <div className={`rounded-[20px] border border-dashed p-3.5 grid gap-3 transition-colors ${sideReady(side) ? "border-[#0A7C42] bg-[#EAF6F0]" : "border-[#B9CFC2] bg-[#F2F8F4]"}`}>
+      <div
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (!disabled && !working) void pick(e.dataTransfer.files?.[0]);
+        }}
+        className={`rounded-[20px] border-2 border-dashed p-3.5 grid gap-3 transition-colors ${sideReady(side) ? "border-[#0A7C42] bg-[#EAF6F0]" : "border-[#B9CFC2] bg-[#F2F8F4] hover:border-[#0A7C42]"}`}
+      >
         {side.dataUrl ? (
           // eslint-disable-next-line @next/next/no-img-element -- local data URL preview
           <img
@@ -1421,7 +1499,12 @@ function CardUpload({
             </span>
           </div>
         ) : (
-          <p className="text-[0.85rem] text-[#55645C]">{hint}</p>
+          <div className="flex items-center gap-3 py-1">
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white border border-[#DCE5DF] text-[#0A7C42]" aria-hidden="true">
+              <UploadSimple size={20} weight="bold" />
+            </span>
+            <p className="text-[0.85rem] text-[#55645C] leading-snug">{hint}<span className="block text-[0.76rem] text-[#8A978F] mt-0.5">Tap Add photo, or drop the photo here.</span></p>
+          </div>
         )}
         <div className="flex flex-wrap gap-2">
           <button
