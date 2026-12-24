@@ -1,0 +1,45 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "./dist"
+  },
+  "include": [
+    "src/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../db"
+    },
+    {
+      "path": "../identity"
+    },
+    {
+      "path": "../providers/contract"
+    },
+    {
+      "path": "../providers/mock"
+    },
+    {
+      "path": "../providers/nalo"
+    },
+    {
+      "path": "../providers/flutterwave"
+    },
+    {
+      "path": "../providers/expresspay"
+    },
+    {
+      "path": "../providers/rushpay"
+    },
+    {
+      "path": "../providers/moolre"
+    },
+    {
+      "path": "../providers/blupay"
+    },
+    {
+      "path": "../providers/mojopay"
+    }
+  ]
+}

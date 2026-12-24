@@ -1,0 +1,31 @@
+-- 039_refund_send_lease.sql
+--
+-- Double-send block for refunds (owner order, 2026-11-27: blocks
+-- against over-crediting and double-crediting, like ShinobiPay).
+--
+-- THE HOLE: decideRefund's approve claim is
+--   UPDATE … SET status='approved' WHERE public_id AND
+--   (status='pending' OR (status='approved' AND refund_ref IS NULL))
+-- Two admins approving at the same time (or one double-click) BOTH
+-- match that predicate, so BOTH proceed to the gateway send — and
+-- both cashouts mint a FRESH random reference per call, so the
+-- gateway sees two unrelated sends and pays the customer twice.
+-- A crash between the gateway accepting and the row being marked
+-- 'sent' leaves the same window open for a human re-try.
+--
+-- THE BLOCK: `send_started_at` turns the approve claim into a
+-- lease. The first approver stamps it; a second approver within
+-- 5 minutes finds the row already claimed and gets
+-- 'send_in_progress' instead of a second send. After 5 minutes
+-- (the send polls for ~30s, so a lease this old means a dead or
+-- crashed attempt) a re-try is allowed — and the re-try reuses the
+-- SAME deterministic reference derived from the refund's public_id
+-- (see refunds.ts), so the gateway sees one refund, not two.
+--
+-- Pre-migration behaviour: decideRefund catches the missing-column
+-- error (42703) and falls back to the old claim without the lease,
+-- logging a warning naming this migration — a deploy that lands
+-- before `npm run migrate` keeps approving refunds exactly as
+-- before instead of erroring.
+
+ALTER TABLE refund_requests ADD COLUMN IF NOT EXISTS send_started_at TIMESTAMPTZ;

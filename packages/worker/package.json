@@ -1,0 +1,39 @@
+{
+  "name": "@primemarketpay/worker",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./embedded-worker": {
+      "types": "./dist/embedded-worker.d.ts",
+      "default": "./dist/embedded-worker.js"
+    },
+    "./sweep": {
+      "types": "./dist/sweep.d.ts",
+      "default": "./dist/sweep.js"
+    },
+    "./status-poller": {
+      "types": "./dist/status-poller.d.ts",
+      "default": "./dist/status-poller.js"
+    },
+    "./auto-withdrawal": {
+      "types": "./dist/auto-withdrawal.d.ts",
+      "default": "./dist/auto-withdrawal.js"
+    }
+  },
+  "dependencies": {
+    "@primemarketpay/db": "*",
+    "@primemarketpay/ledger": "*",
+    "@primemarketpay/queue": "*",
+    "@primemarketpay/providers-contract": "*",
+    "@primemarketpay/ingress": "*",
+    "@primemarketpay/provider-mock": "*",
+    "@primemarketpay/providers-shared": "*",
+    "@primemarketpay/api": "*"
+  }
+}

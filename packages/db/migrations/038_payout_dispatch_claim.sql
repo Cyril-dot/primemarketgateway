@@ -1,0 +1,39 @@
+-- 038_payout_dispatch_claim.sql
+--
+-- Double-send block for payouts (owner order, 2026-11-27: blocks
+-- against over-crediting and double-crediting, like ShinobiPay).
+--
+-- THE HOLE: PayoutDispatcher.dispatchOne calls the gateway FIRST and
+-- only marks the payout 'processing' AFTER the gateway accepts.
+-- Nothing stops two dispatchers from sending the same payout at the
+-- same time: the 60s sweep and the in-request instant dispatch
+-- (dispatchPayoutNow) both call dispatchOne for the same approved
+-- rows, in the same Node process, interleaving at every await — and
+-- a standalone worker process could do the same. Yebeck's
+-- disbursement call takes NO reference or idempotency key from us
+-- (its body is amount + narration + recipient only), so the gateway
+-- cannot dedupe two identical sends: two calls = two disbursements.
+-- The ledger's payout_initiated idempotency key only stops a
+-- double DEBIT, never a double SEND.
+--
+-- THE BLOCK: a dispatch lease, claimed atomically BEFORE the
+-- provider call and released when the dispatch resolves. One
+-- UPDATE … WHERE status IN ('approved','requested',
+-- 'pending_approval') AND (no claim OR claim older than the
+-- 5-minute lease) … RETURNING id: exactly one dispatcher wins the
+-- row; every other caller for that payout skips it. The claim is a
+-- lease, not a lock: a crashed dispatch frees its row after 5
+-- minutes (a provider call takes seconds), so a dead worker can
+-- never strand a payout forever. The claim says nothing about the
+-- money — a reclaimed row after a crash is still re-dispatched
+-- only by the normal path, which first re-checks the outcome by
+-- reference where one exists.
+--
+-- Pre-migration behaviour: claimDispatch/releaseDispatchClaim catch
+-- the missing-column error (42703) and degrade to the old
+-- unclaimed behaviour with a loud log line naming this migration,
+-- so a deploy that lands before `npm run migrate` keeps sending
+-- payouts exactly as before instead of erroring.
+
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS dispatch_claimed_at TIMESTAMPTZ;
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS dispatch_claim_token TEXT;

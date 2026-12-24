@@ -1,0 +1,650 @@
+/**
+ * The merchant-facing API. This is the front door.
+ *
+ * Everything a merchant can do goes through here, authenticated by a secret
+ * key, and no merchant ever learns which gateway carried their payment.
+ *
+ * DESIGN NOTES
+ *
+ * Idempotency wraps every mutating route, not just the ones that felt risky.
+ * A merchant's HTTP client retries on timeout by default, and the request most
+ * likely to time out is the one that reached the gateway — so the naive path is
+ * exactly the double-charge path.
+ *
+ * Errors carry a machine-readable `code` and a human `message`. The message is
+ * written for the developer reading it at 2am with a customer on the phone, not
+ * for a log aggregator.
+ *
+ * No framework: node:http, same as ingress. The routing here is a handful of
+ * paths and the dependency surface of a payment API is worth keeping small.
+ */
+
+import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
+import { createHash } from 'node:crypto';
+
+import { parseApiKey, verifyKeyHash, authenticate, httpStatusFor, type MerchantStatus } from '@akwapay/identity';
+import type { IdentityRepo, PaymentsRepo, WebhookRepo, Vault, Mode } from '@akwapay/db';
+import { handleAuthRoutes, type AuthDeps } from './admin.js';
+import { handleMeRoutes, type MeDeps } from './me.js';
+import { handleApplyRoutes, type ApplyDeps } from './apply.js';
+import { checkWebhookUrl } from '@akwapay/db';
+import { mintWebhookSecret } from '@akwapay/identity';
+import type { PaymentProvider, ProviderContext } from '@akwapay/providers-contract';
+import { money } from '@akwapay/providers-contract';
+
+const MAX_BODY_BYTES = 64 * 1024;
+
+export interface ApiConfig {
+  readonly port: number;
+  readonly identity: IdentityRepo;
+  readonly payments: PaymentsRepo;
+  /** providerKey → adapter. The routing engine picks; the merchant never does. */
+  readonly providers: Map<string, PaymentProvider>;
+  readonly defaultProviderKey: string;
+  readonly callbackBaseUrl: string;
+  /** Optional: without these, endpoint registration returns 501. */
+  readonly webhooks?: WebhookRepo;
+  readonly vault?: Vault;
+  /** Present enables /v1/auth/* and the whole /v1/admin/* console. */
+  readonly authDeps?: AuthDeps;
+  /** Present enables the cookie-authenticated dashboard API at /v1/me/*. */
+  readonly meDeps?: MeDeps;
+  /** Present enables the merchant application flow at /v1/apply/*. */
+  readonly applyDeps?: ApplyDeps;
+  // 'debug' included because this logger is handed to provider adapters via
+  // ProviderContext, and their signature accepts it.
+  readonly log?: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
+}
+
+interface AuthedRequest {
+  merchantId: string;
+  merchantPublicId: string;
+  mode: Mode;
+  apiKeyId: string;
+}
+
+export function createApiServer(cfg: ApiConfig): Server {
+  const log = cfg.log ?? ((level, msg, fields) => console.log(JSON.stringify({ level, msg, ...fields })));
+
+  const server = createServer((req, res) => {
+    route(req, res, cfg, log).catch((err) => {
+      log('error', 'unhandled api error', { error: String(err), stack: (err as Error).stack });
+      if (!res.headersSent) {
+        sendError(res, 500, 'internal_error', 'Something went wrong on our side. If this persists, contact support.');
+      }
+    });
+  });
+
+  server.headersTimeout = 20_000;
+  server.requestTimeout = 30_000;
+  return server;
+}
+
+async function route(
+  req: IncomingMessage,
+  res: ServerResponse,
+  cfg: ApiConfig,
+  log: NonNullable<ApiConfig['log']>,
+): Promise<void> {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  const path = url.pathname;
+
+  if (req.method === 'GET' && path === '/health') {
+    return send(res, 200, { status: 'ok' });
+  }
+
+  if (!path.startsWith('/v1/')) {
+    return sendError(res, 404, 'not_found', `No such endpoint: ${path}`);
+  }
+
+  // Auth and admin routes carry their OWN session-cookie
+  // authentication, so they must be matched BEFORE the API-key
+  // check below. Otherwise a browser that has never held an API
+  // key gets "No Authorization header" when trying to sign in,
+  // which is exactly backwards.
+  if (cfg.authDeps && (path.startsWith('/v1/auth/') || path.startsWith('/v1/admin/'))) {
+    const handled = await handleAuthRoutes(req, res, path, cfg.authDeps);
+    if (handled) return;
+  }
+
+  // The dashboard API is cookie-authenticated, so it must also be
+  // matched before the API-key check. A browser holds a session,
+  // never a secret key.
+  if (cfg.meDeps && path.startsWith('/v1/me')) {
+    const handled = await handleMeRoutes(req, res, path, cfg.meDeps);
+    if (handled) return;
+  }
+
+  if (cfg.applyDeps && path.startsWith('/v1/apply')) {
+    const handled = await handleApplyRoutes(req, res, path, cfg.applyDeps);
+    if (handled) return;
+  }
+
+  // Public OTP validate route - authenticated by client_secret
+  const publicValidateMatch = /^\/v1\/checkout\/([A-Za-z0-9_]+)\/validate$/.exec(path);
+  if (req.method === 'POST' && publicValidateMatch) {
+    const url = new URL(req.url ?? '/', `http://localhost`);
+    const cs = url.searchParams.get('cs');
+    if (!cs) return sendError(res, 401, 'client_secret_required', 'Pass ?cs=cs_... in the URL.');
+    const intent = await cfg.payments.findIntentByPublicIdAndSecret(publicValidateMatch[1], cs);
+    if (!intent) return sendError(res, 404, 'not_found', 'No payment intent found.');
+
+    let body: { otp?: string; flw_ref?: string };
+    try {
+      body = JSON.parse(await readBody(req, MAX_BODY_BYTES)) as { otp?: string; flw_ref?: string };
+    } catch {
+      return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
+    }
+    if (!body.otp) return sendError(res, 400, 'otp_required', 'otp is required.');
+    if (!body.flw_ref) return sendError(res, 400, 'flw_ref_required', 'flw_ref is required.');
+
+    const provider = cfg.providers.get(cfg.defaultProviderKey);
+    if (!provider || !('validateOtp' in provider)) {
+      return sendError(res, 501, 'not_supported', 'OTP validation not supported.');
+    }
+    const providerCtx: ProviderContext = { correlationId: publicValidateMatch[1], log, recordAttempt: () => {} };
+    const result = await (provider as any).validateOtp(body.flw_ref, body.otp, providerCtx);
+    if (!result.ok) return sendError(res, 402, 'otp_invalid', result.error.message);
+
+    if (result.value.nextAction) {
+      cfg.payments.updateIntentNextAction(intent.intentId, result.value.nextAction).catch(() => {});
+    }
+    return send(res, 200, { status: 'requires_action', next_action: result.value.nextAction });
+  }
+
+  // Public checkout route � authenticated by client_secret, not API key
+  const checkoutMatch = /^\/v1\/checkout\/([A-Za-z0-9_]+)$/.exec(path);
+  if (req.method === 'GET' && checkoutMatch) {
+    return getCheckoutIntent(req, res, cfg, checkoutMatch[1]);
+  }
+
+  // ---- Authenticate -------------------------------------------------------
+
+  const auth = await authenticateRequest(req, cfg, requiresSecretKey(req.method ?? 'GET'));
+  if ('error' in auth) {
+    return sendError(res, auth.status, auth.code, auth.message);
+  }
+  const ctx = auth.ctx;
+  cfg.identity.touchApiKey(ctx.apiKeyId);
+
+  // ---- Routes -------------------------------------------------------------
+
+  if (req.method === 'POST' && path === '/v1/payment_intents') {
+    return createPaymentIntent(req, res, cfg, ctx, log);
+  }
+
+  const intentMatch = /^\/v1\/payment_intents\/([A-Za-z0-9_]+)$/.exec(path);
+  if (req.method === 'GET' && intentMatch) {
+    return getPaymentIntent(res, cfg, ctx, intentMatch[1]);
+  }
+
+  if (req.method === 'POST' && path === '/v1/webhook_endpoints') {
+    return createWebhookEndpoint(req, res, cfg, ctx);
+  }
+
+  const validateMatch = /^\/v1\/payment_intents\/([A-Za-z0-9_]+)\/validate$/.exec(path);
+  if (req.method === 'POST' && validateMatch) {
+    return validateOtp(req, res, cfg, ctx, validateMatch[1], log);
+  }
+
+  if (req.method === 'GET' && path === '/v1/account') {
+    return send(res, 200, { merchant_id: ctx.merchantPublicId, mode: ctx.mode });
+  }
+
+  return sendError(res, 404, 'not_found', `No such endpoint: ${req.method} ${path}`);
+}
+
+/* ------------------------------------------------------------------ *
+ * Authentication
+ * ------------------------------------------------------------------ */
+
+/** Publishable keys can read. Anything that moves money needs the secret key. */
+function requiresSecretKey(method: string): boolean {
+  return method !== 'GET';
+}
+
+async function authenticateRequest(
+  req: IncomingMessage,
+  cfg: ApiConfig,
+  needSecret: boolean,
+): Promise<{ ctx: AuthedRequest } | { error: true; status: number; code: string; message: string }> {
+  const header = req.headers.authorization;
+  const presented = header?.startsWith('Bearer ') ? header.slice(7).trim() : header?.trim();
+
+  const parsed = presented ? parseApiKey(presented) : null;
+  const found = parsed ? await cfg.identity.findApiKeyByPrefix(parsed.lookupPrefix) : null;
+
+  // The pure decision logic lives in @akwapay/identity and is tested
+  // exhaustively there; this is only the plumbing.
+  const result = authenticate({
+    presentedKey: presented,
+    parse: parseApiKey,
+    verify: verifyKeyHash,
+    lookup: () =>
+      found
+        ? {
+            key: { ...found.key, keyType: found.key.keyType, mode: found.key.mode },
+            merchant: { id: found.merchant.id, publicId: found.merchant.publicId, status: found.merchant.status as MerchantStatus },
+          }
+        : null,
+    requireSecretKey: needSecret,
+  });
+
+  if (!result.ok) {
+    return {
+      error: true,
+      status: httpStatusFor(result.failure),
+      code: result.failure.kind,
+      message: result.failure.message,
+    };
+  }
+
+  return {
+    ctx: {
+      merchantId: result.ctx.merchantId,
+      merchantPublicId: result.ctx.merchantPublicId,
+      mode: result.ctx.mode,
+      apiKeyId: result.ctx.apiKeyId,
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * POST /v1/payment_intents
+ * ------------------------------------------------------------------ */
+
+interface CreateIntentBody {
+  amount?: number;
+  currency?: string;
+  reference?: string;
+  description?: string;
+  method?: string;
+  network?: string;
+  customer?: { phone?: string; email?: string; name?: string };
+  return_url?: string;
+  metadata?: Record<string, string>;
+}
+
+async function createPaymentIntent(
+  req: IncomingMessage,
+  res: ServerResponse,
+  cfg: ApiConfig,
+  ctx: AuthedRequest,
+  log: NonNullable<ApiConfig['log']>,
+): Promise<void> {
+  const idempotencyKey = req.headers['idempotency-key'];
+  if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
+    return sendError(
+      res,
+      400,
+      'idempotency_key_required',
+      'Send an Idempotency-Key header. Your HTTP client retries on timeout, and the request most likely to time out is the one that already reached the gateway.',
+    );
+  }
+
+  let raw: string;
+  try {
+    raw = await readBody(req, MAX_BODY_BYTES);
+  } catch {
+    return sendError(res, 413, 'payload_too_large', 'Request body too large.');
+  }
+
+  let body: CreateIntentBody;
+  try {
+    body = JSON.parse(raw) as CreateIntentBody;
+  } catch {
+    return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
+  }
+
+  const invalid = validateCreateIntent(body);
+  if (invalid) return sendError(res, 400, invalid.code, invalid.message);
+
+  // The hash covers the body, so the same key with a different body is caught.
+  const requestHash = createHash('sha256').update(raw).digest('hex');
+  const claim = await cfg.identity.claimIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode, requestHash);
+
+  if (claim.outcome === 'replay') {
+    res.setHeader('idempotent-replay', 'true');
+    return send(res, claim.status, claim.body);
+  }
+  if (claim.outcome === 'conflict') {
+    return sendError(res, 409, 'idempotency_key_reuse', claim.reason);
+  }
+  if (claim.outcome === 'in_flight') {
+    return sendError(res, 409, 'request_in_flight', 'A request with this Idempotency-Key is still being processed. Retry shortly.');
+  }
+
+  try {
+    const provider = cfg.providers.get(cfg.defaultProviderKey);
+    if (!provider) {
+      throw new Error(`No provider configured: ${cfg.defaultProviderKey}`);
+    }
+
+    const amount = money(BigInt(body.amount!), 'GHS');
+    const reference = body.reference!;
+
+    // Ask the gateway first, then persist. The other order would leave a charge
+    // row referencing a provider_ref that does not exist if the call fails.
+    const providerRef = reference; // MUST match Flutterwave tx_ref exactly - see initiateCollection below. No prefix.
+
+    const created = await cfg.payments.createIntentWithCharge({
+      merchantId: ctx.merchantId,
+      mode: ctx.mode,
+      amountMinor: amount.amount,
+      currency: 'GHS',
+      reference,
+      description: body.description ?? '',
+      method: body.method as 'mobile_money' | 'card' | 'bank_transfer',
+      network: body.network as 'MTN' | 'TELECEL' | 'AIRTELTIGO' | undefined,
+      customerMsisdn: body.customer?.phone,
+      providerKey: provider.key,
+      adapterVersion: provider.version,
+      providerRef,
+    });
+
+    const providerCtx: ProviderContext = {
+      correlationId: created.chargePublicId,
+      log,
+      recordAttempt: () => {},
+    };
+
+    const ack = await provider.initiateCollection(
+      {
+        chargeId: created.chargePublicId,
+        reference,
+        amount,
+        method: body.method as 'mobile_money' | 'card' | 'bank_transfer',
+        network: body.network as 'MTN' | 'TELECEL' | 'AIRTELTIGO' | undefined,
+        customer: { msisdn: body.customer?.phone, email: body.customer?.email },
+        description: body.description ?? '',
+        callbackUrl: `${cfg.callbackBaseUrl}/provider/${provider.key}/callback`,
+        returnUrl: body.return_url,
+        metadata: body.metadata,
+        idempotencyKey,
+      },
+      providerCtx,
+    );
+
+    if (!ack.ok) {
+      await cfg.payments.updateChargeStatus(created.chargeId, 'failed');
+      const response = {
+        error: { code: mapProviderError(ack.error.code), message: ack.error.message, retryable_by_customer: isCustomerRetryable(ack.error.code) },
+      };
+      await cfg.identity.completeIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode, 402, response);
+      return send(res, 402, response);
+    }
+
+    // Persist the next_action so the public checkout route can serve it
+    // without contacting the gateway again. Fire-and-forget is intentional:
+    // the response is already correct; a DB hiccup here must not block it.
+    if (ack.value.nextAction != null) {
+      cfg.payments.updateIntentNextAction(created.intentId, ack.value.nextAction).catch((err) => {
+        log('warn', 'failed to persist next_action', { intentId: created.intentPublicId, error: String(err) });
+      });
+    }
+
+    const response = {
+      id: created.intentPublicId,
+      object: 'payment_intent',
+      status: ack.value.status,
+      amount: Number(amount.amount),
+      currency: 'GHS',
+      reference,
+      // Never the gateway's name. A merchant who learns their payment went
+      // through Nalo will build on that, and then you cannot change it.
+      next_action: ack.value.nextAction,
+      client_secret: created.clientSecret,
+      checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'http://localhost:3002'}/checkout/${created.intentPublicId}?cs=${created.clientSecret}`,
+      created_at: new Date().toISOString(),
+    };
+
+    await cfg.identity.completeIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode, 201, response);
+    log('info', 'payment intent created', { intentId: created.intentPublicId, merchantId: ctx.merchantPublicId, amount: Number(amount.amount) });
+
+    return send(res, 201, response);
+  } catch (err) {
+    // Release the key so an immediate retry works. Holding it hostage until
+    // expiry means the merchant cannot retry the request that just failed.
+    await cfg.identity.releaseIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode).catch(() => {});
+
+    const message = String((err as Error).message ?? err);
+    if (/duplicate key|unique constraint/i.test(message)) {
+      return sendError(res, 409, 'duplicate_reference', 'You have already created a payment intent with this reference.');
+    }
+    throw err;
+  }
+}
+
+function validateCreateIntent(b: CreateIntentBody): { code: string; message: string } | null {
+  if (typeof b.amount !== 'number' || !Number.isInteger(b.amount) || b.amount <= 0) {
+    return {
+      code: 'invalid_amount',
+      // The single most common integration mistake, so the message is explicit.
+      message: 'amount must be a positive integer in pesewas. GHS 50.00 is 5000, not 50.00.',
+    };
+  }
+  if (b.currency && b.currency !== 'GHS') {
+    return { code: 'unsupported_currency', message: `Only GHS is supported. Received ${b.currency}.` };
+  }
+  if (!b.reference || typeof b.reference !== 'string') {
+    return { code: 'reference_required', message: 'reference is required and must be unique within your account.' };
+  }
+  if (!['mobile_money', 'card', 'bank_transfer'].includes(b.method ?? '')) {
+    return { code: 'invalid_method', message: 'method must be one of: mobile_money, card, bank_transfer.' };
+  }
+  if (b.method === 'mobile_money') {
+    if (!['MTN', 'TELECEL', 'AIRTELTIGO'].includes(b.network ?? '')) {
+      return { code: 'invalid_network', message: 'mobile_money requires network: MTN, TELECEL or AIRTELTIGO.' };
+    }
+    if (!b.customer?.phone) {
+      return { code: 'customer_phone_required', message: 'mobile_money requires customer.phone.' };
+    }
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------ *
+ * POST /v1/webhook_endpoints
+ * ------------------------------------------------------------------ */
+
+async function createWebhookEndpoint(
+  req: IncomingMessage,
+  res: ServerResponse,
+  cfg: ApiConfig,
+  ctx: AuthedRequest,
+): Promise<void> {
+  if (!cfg.webhooks || !cfg.vault) {
+    return sendError(res, 501, 'not_configured', 'Webhook delivery is not configured on this deployment.');
+  }
+
+  let body: { url?: string; events?: string[] };
+  try {
+    body = JSON.parse(await readBody(req, MAX_BODY_BYTES)) as { url?: string; events?: string[] };
+  } catch {
+    return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
+  }
+
+  const url = body.url?.trim();
+  if (!url) {
+    return sendError(res, 400, 'url_required', 'url is required.');
+  }
+
+  // Single source of truth, shared with the repository. Duplicating this rule
+  // is what let the route accept a URL the repository then rejected.
+  const allowed = checkWebhookUrl(url, ctx.mode);
+  if (!allowed.ok) {
+    return sendError(res, 400, 'https_required', allowed.reason);
+  }
+
+  const secret = mintWebhookSecret();
+
+  try {
+    const id = await cfg.webhooks.createEndpoint({
+      merchantId: ctx.merchantId,
+      mode: ctx.mode,
+      url,
+      secret: secret.plaintext,
+      vault: cfg.vault,
+      events: body.events,
+    });
+
+    // Shown once, like an API key. Encrypted at rest rather than hashed,
+    // because we sign every delivery with it.
+    return send(res, 201, {
+      id,
+      object: 'webhook_endpoint',
+      url,
+      secret: secret.plaintext,
+      events: body.events ?? ['*'],
+      message: 'Store this secret now — it is shown only once. Use it to verify the X-AkwaPay-Signature header.',
+    });
+  } catch (err) {
+    return sendError(res, 400, 'endpoint_rejected', String((err as Error).message));
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * GET /v1/payment_intents/:id
+ * ------------------------------------------------------------------ */
+
+
+/* ------------------------------------------------------------------ *
+ * GET /v1/checkout/:id?cs=cs_...   (public - no API key needed)
+ * ------------------------------------------------------------------ */
+
+async function validateOtp(
+  req: IncomingMessage,
+  res: ServerResponse,
+  cfg: ApiConfig,
+  ctx: AuthedRequest,
+  publicId: string,
+  log: NonNullable<ApiConfig['log']>,
+): Promise<void> {
+  let body: { otp?: string; flw_ref?: string };
+  try {
+    body = JSON.parse(await readBody(req, MAX_BODY_BYTES)) as { otp?: string; flw_ref?: string };
+  } catch {
+    return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
+  }
+
+  if (!body.otp) return sendError(res, 400, 'otp_required', 'otp is required.');
+  if (!body.flw_ref) return sendError(res, 400, 'flw_ref_required', 'flw_ref is required.');
+
+  const provider = cfg.providers.get(cfg.defaultProviderKey);
+  if (!provider || !('validateOtp' in provider)) {
+    return sendError(res, 501, 'not_supported', 'OTP validation is not supported by this provider.');
+  }
+
+  const providerCtx: ProviderContext = { correlationId: publicId, log, recordAttempt: () => {} };
+  const result = await (provider as any).validateOtp(body.flw_ref, body.otp, providerCtx);
+
+  if (!result.ok) {
+    return sendError(res, 402, 'otp_invalid', result.error.message);
+  }
+
+  if (result.value.nextAction) {
+    const charge = await cfg.payments.findChargeByPublicId(publicId.replace(/^pi_/, 'chg_'));
+    if (charge) {
+      cfg.payments.updateIntentNextAction(charge.intentId, result.value.nextAction).catch(() => {});
+    }
+  }
+
+  return send(res, 200, { status: 'requires_action', next_action: result.value.nextAction });
+}
+
+async function getCheckoutIntent(req: IncomingMessage, res: ServerResponse, cfg: ApiConfig, publicId: string): Promise<void> {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  const cs = url.searchParams.get('cs');
+  if (!cs) return sendError(res, 401, 'client_secret_required', 'Pass ?cs=cs_... in the URL.');
+
+  const intent = await cfg.payments.findIntentByPublicIdAndSecret(publicId, cs);
+  if (!intent) return sendError(res, 404, 'not_found', 'No payment intent found.');
+
+  const charge = await cfg.payments.findChargeByPublicId(publicId.replace(/^pi_/, 'chg_'));
+  if (!charge) return sendError(res, 404, 'not_found', 'No payment intent found.');
+
+  return send(res, 200, {
+    id: publicId,
+    object: 'payment_intent',
+    status: charge.status,
+    amount_minor: Number(charge.amountMinor),
+    currency: charge.currency,
+    reference: charge.reference,
+    description: null,
+    merchant_name: 'Merchant',
+    method: 'mobile_money',
+    network: null,
+    customer_hint: null,
+    next_action: charge.nextAction ?? null,
+    return_url: null,
+    expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+  });
+}
+async function getPaymentIntent(res: ServerResponse, cfg: ApiConfig, ctx: AuthedRequest, publicId: string): Promise<void> {
+  const charge = await cfg.payments.findChargeByPublicId(publicId.replace(/^pi_/, 'chg_'));
+
+  if (!charge || charge.merchantId !== ctx.merchantId) {
+    // 404 rather than 403 for another merchant's intent: confirming it exists
+    // would let anyone enumerate the platform's payment ids.
+    return sendError(res, 404, 'not_found', `No payment intent with id ${publicId}.`);
+  }
+
+  return send(res, 200, {
+    id: publicId,
+    object: 'payment_intent',
+    status: charge.status,
+    amount: Number(charge.amountMinor),
+    currency: charge.currency,
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * Helpers
+ * ------------------------------------------------------------------ */
+
+/** Canonical provider errors → merchant-facing codes. Gateway names never leak. */
+function mapProviderError(code: string): string {
+  switch (code) {
+    case 'INSUFFICIENT_FUNDS': return 'insufficient_funds';
+    case 'CUSTOMER_DECLINED': return 'customer_declined';
+    case 'CUSTOMER_TIMEOUT': return 'customer_timeout';
+    case 'INVALID_NUMBER': return 'invalid_number';
+    case 'WRONG_NETWORK': return 'wrong_network';
+    case 'LIMIT_EXCEEDED': return 'limit_exceeded';
+    case 'PROVIDER_UNAVAILABLE': return 'provider_unavailable';
+    case 'VALIDATION_REJECTED': return 'validation_rejected';
+    default: return 'payment_failed';
+  }
+}
+
+function isCustomerRetryable(code: string): boolean {
+  return ['INSUFFICIENT_FUNDS', 'CUSTOMER_DECLINED', 'CUSTOMER_TIMEOUT', 'PROVIDER_UNAVAILABLE'].includes(code);
+}
+
+function readBody(req: IncomingMessage, limit: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > limit) {
+        req.destroy();
+        reject(new Error('too_large'));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function send(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) });
+  res.end(payload);
+}
+
+function sendError(res: ServerResponse, status: number, code: string, message: string): void {
+  send(res, status, { error: { code, message } });
+}

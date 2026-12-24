@@ -1,0 +1,71 @@
+{
+  "name": "primemarketpay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/providers/contract",
+    "packages/providers/shared",
+    "packages/providers/nalo",
+    "packages/providers/expresspay",
+    "packages/providers/flutterwave",
+    "packages/providers/mock",
+    "packages/providers/rushpay",
+    "packages/providers/moolre",
+    "packages/providers/blupay",
+    "packages/providers/mojopay",
+    "packages/providers/yebeck",
+    "packages/providers/registry",
+    "packages/identity",
+    "packages/ledger",
+    "packages/db",
+    "packages/queue",
+    "packages/ingress",
+    "packages/worker",
+    "packages/api",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=20.10"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "build:clean": "tsc -b --force",
+    "build:tests": "tsc -p tests/tsconfig.json",
+    "typecheck": "tsc -b --dry",
+    "pretest": "npm run build && npm run build:tests",
+    "test": "node --test \"dist-tests/**/*.test.js\"",
+    "migrate": "npm run build && node packages/db/dist/migrate.js",
+    "migrate:dry": "npm run build && node packages/db/dist/migrate.js --dry-run",
+    "verify": "npm run build && node packages/db/dist/verify.js",
+    "verify:payments": "npm run build && node packages/db/dist/verify-payments.js",
+    "verify:redis": "npm run build && node packages/queue/dist/verify-redis.js",
+    "ingress": "npm run build && node packages/ingress/dist/main.js",
+    "clean": "tsc -b --clean && rm -rf dist-tests",
+    "e2e": "npm run build && node packages/worker/dist/e2e.js",
+    "api": "npm run build && node packages/api/dist/main.js",
+    "seed": "npm run build && node packages/api/dist/main.js --seed",
+    "worker": "npm run build && node packages/worker/dist/main.js",
+    "receiver": "npm run build && node packages/api/dist/sample-receiver.js",
+    "build:web": "npm run build --workspace @primemarketpay/web",
+    "build:all": "npm run build && npm run build:web",
+    "dev:web": "npm run dev --workspace @primemarketpay/web -- -p 3002",
+    "dev": "npm run build && concurrently -n api,ingress,worker,web -c green,yellow,blue,magenta \"npm run api:start\" \"npm run ingress:start\" \"npm run worker:start\" \"npm run dev:web\"",
+    "seed:admin": "npm run build && node packages/api/dist/seed-admin.js --seed-admin",
+    "api:start": "node packages/api/dist/main.js",
+    "ingress:start": "node packages/ingress/dist/main.js",
+    "worker:start": "node packages/worker/dist/main.js",
+    "dev:clean": "npm run build:clean && concurrently -n api,ingress,worker,web -c green,yellow,blue,magenta \"npm run api:start\" \"npm run ingress:start\" \"npm run worker:start\" \"npm run dev:web\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
+    "concurrently": "^9.1.0",
+    "pg": "^8.23.1",
+    "typescript": "^5.6.0"
+  },
+  "overrides": {
+    "postcss": "^8.5.25",
+    "sharp": "^0.35.3"
+  }
+}

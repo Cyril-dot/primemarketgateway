@@ -1,0 +1,22 @@
+{
+  "name": "@primemarketpay/api",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "dependencies": {
+    "@primemarketpay/db": "*",
+    "@primemarketpay/identity": "*",
+    "@primemarketpay/providers-contract": "*",
+    "@primemarketpay/providers-shared": "*",
+    "@primemarketpay/provider-mock": "*",
+    "@primemarketpay/provider-nalo": "*",
+    "@primemarketpay/provider-flutterwave": "*",
+    "@primemarketpay/provider-expresspay": "*",
+    "@primemarketpay/provider-rushpay": "*",
+    "@primemarketpay/provider-yebeck": "*"
+  }
+}

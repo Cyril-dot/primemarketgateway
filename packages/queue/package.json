@@ -1,0 +1,9 @@
+{
+  "name": "@primemarketpay/queue",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": "./dist/index.js" },
+  "dependencies": { "@upstash/redis": "^1.38.0" }
+}

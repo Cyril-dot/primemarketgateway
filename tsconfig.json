@@ -1,0 +1,62 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/providers/contract"
+    },
+    {
+      "path": "packages/providers/shared"
+    },
+    {
+      "path": "packages/providers/nalo"
+    },
+    {
+      "path": "packages/providers/expresspay"
+    },
+    {
+      "path": "packages/providers/flutterwave"
+    },
+    {
+      "path": "packages/providers/registry"
+    },
+    {
+      "path": "packages/identity"
+    },
+    {
+      "path": "packages/ledger"
+    },
+    {
+      "path": "packages/db"
+    },
+    {
+      "path": "packages/queue"
+    },
+    {
+      "path": "packages/ingress"
+    },
+    {
+      "path": "packages/providers/mock"
+    },
+    {
+      "path": "packages/providers/rushpay"
+    },
+    {
+      "path": "packages/providers/moolre"
+    },
+    {
+      "path": "packages/providers/blupay"
+    },
+    {
+      "path": "packages/providers/mojopay"
+    },
+    {
+      "path": "packages/providers/yebeck"
+    },
+    {
+      "path": "packages/worker"
+    },
+    {
+      "path": "packages/api"
+    }
+  ]
+}

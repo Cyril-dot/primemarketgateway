@@ -1,0 +1,286 @@
+@import "tailwindcss";
+
+/* ==========================================================
+   PRIMEMARKET PAY DESIGN TOKENS  (v7 — red + green)
+
+   Brand palette: vivid red #D92D20, deep green #052E22,
+   green #0A7C42, near-black ink #0C1210, white/mint surfaces.
+   Type: Sora headings, Inter body, JetBrains Mono for code,
+   API keys and money figures (tabular numbers).
+
+   HOW THE PALETTE IS USED
+   - Deep green is the primary surface: dark panels, sidebar,
+     code blocks, footer bands.
+   - Green is the working accent: links, success, active states.
+   - Red is the call to action and the danger signal: primary
+     CTAs, active markers, errors. It earns its place; it is
+     not decoration sprayed over every surface.
+   - White/mint are the reading surfaces; hairline mint-gray
+     borders separate cards without heavy shadows.
+
+   Token names/values below are load-bearing across pages —
+   add tokens, never remove or rename existing ones.
+   ========================================================== */
+
+@theme {
+  /* ---- primitive ---- */
+  --color-paper: #ffffff;
+
+  --color-flag-red: #e5484d;   /* error */
+
+  --color-ink: #0C1210;
+  --color-ink-2: #4b5563;
+  --color-ink-3: #6b7280;
+
+  /* ---- semantic ---- */
+  --color-bg: var(--color-paper);
+  --color-fg: var(--color-ink);
+  --color-fg-dim: var(--color-ink-2);
+  --color-accent: #0A7C42;
+  --color-prime-red: #D92D20;
+  --color-deep-green: #052E22;
+  --color-success: #15803d;
+  --color-warning: #e8a13a;
+  --color-error: #e5484d;
+  --color-info: #0A7C42;
+
+  /* ---- brand additions (v7, additive) ---- */
+  --color-mint: #eef6f1;
+  --color-mint-2: #dce5df;
+  --color-mint-3: #f4f8f5;
+  --color-green-bright: #6ce9a6;
+  --color-red-deep: #b42318;
+  --color-red-tint: #fdeceb;
+  --color-line: #e2eae4;
+
+  /* ---- type ---- */
+  --font-display: var(--font-sora), system-ui, sans-serif;
+  --font-body: var(--font-inter), system-ui, sans-serif;
+  --font-mono: var(--font-mono-face), ui-monospace, monospace;
+}
+
+html { scroll-behavior: smooth; }
+
+/*
+ * MOBILE OVERFLOW FIX (2026)
+ *
+ * There was no overflow-x guard anywhere on html/body. Any single
+ * element wider than the viewport — a flex row that refuses to wrap, a
+ * long unbroken string in a narrow column, a fixed-width badge — pushed
+ * the ENTIRE page wider than 100vw and the browser showed a horizontal
+ * scrollbar for the whole site. That is what "the homepage is
+ * overflowing on mobile" actually was: not one broken component, but
+ * the absence of a backstop that contains whichever component
+ * overflows on a given viewport.
+ *
+ * This does not fix the underlying elements that are too wide — those
+ * are fixed individually in their own files — but it stops one long
+ * line of pricing copy or one unwrapped badge from dragging the whole
+ * page sideways while those are found. Every layout on this site is
+ * intentionally vertical-scroll-only; nothing should ever need
+ * horizontal scroll at the page level. Horizontally-scrolling elements
+ * that ARE deliberate (the dashboard's payments table, the network
+ * strip on narrow phones) use their own explicit `overflow-x-auto` on
+ * an inner element, which this rule does not affect.
+ */
+html, body {
+  overflow-x: hidden;
+  max-width: 100%;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+*:focus-visible {
+  outline: 3px solid #0A7C42;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Sora display type: heavy weights, tight tracking.
+   Headlines at 800 read loud and modern; sub-headings at 700.
+   Inter carries body copy; JetBrains Mono carries code/keys. */
+.type-display {
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.02;
+}
+.type-heading {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.08;
+}
+.type-label {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: 0em;
+}
+.type-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ==========================================================
+   TOASTS (dashboard)
+
+   Entry is a keyframe: rise 10px, settle from 98% scale, fade
+   in, on the classic ease-out used across the product. Exit is
+   a plain transition driven by a class swap in Toasts.tsx.
+   The reduced-motion rule at the top of this file collapses
+   both to instant.
+   ========================================================== */
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.toast-enter {
+  animation: toast-in 0.32s cubic-bezier(0.22, 0.9, 0.3, 1) both;
+}
+
+/* Dot grid texture for the dark brand panels. */
+.bg-dotgrid {
+  background-image: radial-gradient(circle, rgba(255, 255, 255, 0.16) 1px, transparent 1.4px);
+  background-size: 22px 22px;
+}
+
+/* ==========================================================
+   DASHBOARD BUTTON PRIMITIVES
+   Used by the payment-links page and the account QR card.
+   These were referenced as classes before they existed — the
+   buttons rendered unstyled (near-invisible on the deep
+   dashboard surfaces) until they were defined here.
+   ========================================================== */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 999px;
+  background: #111827;
+  color: #ffffff;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.72rem 1.5rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 26px rgba(17, 24, 39, 0.38);
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+.btn-primary:hover { background: #1f2937; }
+.btn-primary:active { transform: scale(0.98); }
+
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 999px;
+  background: transparent;
+  /* Every use sits on a white card — the old pale-mint text on a
+     near-invisible white border was unreadable there. */
+  color: #111827;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 0.55rem 1.1rem;
+  border: 1px solid #e5e7eb;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.btn-ghost:hover { border-color: #9ca3af; color: #111827; background: #f3f4f6; }
+
+h1,h2,h3{font-family:var(--font-display);letter-spacing:-0.02em}
+.tabular-nums{font-variant-numeric:tabular-nums}
+
+/* ==========================================================
+   DASHBOARD PRIMITIVES (additive — dashboard only)
+   Stripe/Paystack-pattern surfaces in PrimeMarket red+green:
+   white cards on a mint-gray ground, hairline borders, soft
+   deep-green shadows, tabular figures everywhere money shows.
+   ========================================================== */
+.pm-card {
+  background: #ffffff;
+  border: 1px solid #dce5df;
+  border-radius: 20px;
+  box-shadow: 0 1px 2px rgba(5, 46, 34, 0.04), 0 10px 30px -18px rgba(5, 46, 34, 0.18);
+}
+.pm-label {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #7a8a80;
+}
+.pm-num {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+.pm-row-hover { transition: background 0.12s ease; }
+.pm-row-hover:hover { background: #f4f7f5; }
+
+/* ==========================================================
+   BRAND UTILITIES (v7, additive)
+   Selection, loading bar, docs/code scrollbars and the
+   red→green brand rule. Nothing here renames or overrides
+   an existing token or primitive.
+   ========================================================== */
+::selection { background: #0A7C42; color: #ffffff; }
+
+.pm-brand-rule {
+  height: 3px;
+  background: linear-gradient(90deg, #052E22 0%, #0A7C42 55%, #D92D20 100%);
+}
+
+@keyframes pm-loading-slide {
+  0% { transform: translateX(-110%); }
+  55% { transform: translateX(240%); }
+  100% { transform: translateX(240%); }
+}
+.pm-loading-track {
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.pm-loading-bar {
+  height: 100%;
+  width: 42%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0A7C42, #6ce9a6 55%, #D92D20);
+  animation: pm-loading-slide 1.35s cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+
+@keyframes pm-rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.pm-rise { animation: pm-rise 0.55s cubic-bezier(0.22, 0.9, 0.3, 1) both; }
+.pm-rise-1 { animation-delay: 0.06s; }
+.pm-rise-2 { animation-delay: 0.12s; }
+.pm-rise-3 { animation-delay: 0.18s; }
+
+/* Slim mint scrollbars inside code panels / docs rails. */
+.pm-scroll::-webkit-scrollbar { height: 8px; width: 8px; }
+.pm-scroll::-webkit-scrollbar-thumb { background: #c9d8ce; border-radius: 999px; }
+.pm-scroll::-webkit-scrollbar-track { background: transparent; }

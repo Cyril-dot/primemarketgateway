@@ -1,0 +1,1 @@
+{"dependencies":{"@primemarketpay/providers-contract":"*","@primemarketpay/providers-shared":"*"},"exports":{".":"./dist/index.js","./client.js":"./dist/client.js","./mapper.js":"./dist/mapper.js"},"main":"./dist/index.js","name":"@primemarketpay/provider-yebeck","private":true,"type":"module","types":"./dist/index.d.ts","version":"0.1.0"}

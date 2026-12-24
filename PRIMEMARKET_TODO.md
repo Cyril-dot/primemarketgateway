@@ -1,0 +1,132 @@
+# PrimeMarket Pay — status & TODO
+
+Built locally 24 Dec 2026 from a clone of Cyril-dot/cedilink (main d512514).
+NOT pushed anywhere, NOT live. No primemarket repo existed at build time.
+
+## Brand
+- Palette (Chuks, 24 Dec): RED + GREEN — deep green #052E22 primary
+  surfaces, green #0A7C42 accents, vivid red #D92D20 highlights/CTAs,
+  near-black ink #0C1210, white/mint surfaces.
+- Font: Sora (headings, 600-800) + Inter (body), JetBrains Mono for
+  API keys/code, tabular numbers for money.
+- Logo: geometric P in a deep-green tile with a red market bar
+  (apps/web/public/logo.svg, logo-dark.svg, mark.svg, src/app/icon.svg).
+
+## Done
+- Full rebrand CediLink -> PrimeMarket Pay (206 files): homepage, dashboard,
+  auth, checkout, pay links, admin console, docs, metadata, README.
+  Package scope @cedilink/* -> @primemarketpay/* everywhere.
+- New homepage: hero + demo dashboard preview, MoMo/card/bank methods,
+  features, pricing (inherited 1% collection / 5% withdrawal — CONFIRM
+  these rates before go-live), developers/API, FAQ, CTA.
+- Merchant dashboard: overview/balance, payments, payment links,
+  settlements/payouts, customers (new page, grouped from payments),
+  developers (API keys/webhooks), account/settings/KYC.
+  Wired to the existing API/session; labelled demo data when the
+  backend is not reachable.
+- Checkout: MoMo tab is the real inherited flow (verify -> consent ->
+  prompt -> poll). Card and Bank tabs are fully designed with local
+  validation and an honest "not enabled for this merchant yet" state —
+  no fake charge, no fake success.
+- Admin/owner console separate from merchant: merchants, applications
+  (KYC approvals), payouts, refunds, stuck queue, sweep log, withdraw,
+  settings (provider routing/fees live there + packages/registry).
+- Secrets hygiene: 2 real-looking values found in .env.example and
+  reset-finance.ts were replaced with placeholders (values not recorded).
+  API host defaults now point at localhost, never the old live CediLink API.
+- Verified: backend `tsc -b` passes, web `tsc --noEmit` passes,
+  `next build` passes. Screenshots 360px + 320px, overflow 0:
+  ~/workspace/primemarket-v5-*.png
+
+## Demo vs wired
+- Wired (needs backend + env): auth, dashboard data, MoMo checkout,
+  payment links, payouts, admin console, webhooks/API keys.
+- Demo: homepage preview card (labelled DEMO), dashboard sample data
+  when backend unreachable (labelled), /checkout/demo preview.
+- Not wired yet: card + bank charging. Backend providers exist
+  (Flutterwave v3/v4 etc.) but no card/bank checkout endpoint is
+  exposed to the web checkout yet — that is the next backend job.
+
+## Needed from Chuks
+1. Create private empty repo Cyril-dot/primemarketpay, then push this
+   folder to main (GitHub only; deploy is yours on Vercel/Railway).
+2. Confirm pricing rates (1% / 5% inherited) and the real domain
+   (code uses primemarketpay.example.com placeholders).
+3. Env (set once, key lines only): DATABASE_URL, DIRECT_DATABASE_URL,
+   UPSTASH_REDIS_REST_URL/TOKEN, CREDENTIAL_VAULT_KEY, provider keys
+   (Yebeck/Flutterwave/etc. — see .env.example, 66 keys), callback
+   tokens, PRIMEMARKETPAY_API_URL + NEXT_PUBLIC_PRIMEMARKETPAY_API_URL
+   pointing at the deployed API.
+4. Deploy API + worker + ingress (Railway) and web (Vercel), run
+   migrations (auto on startup where wired; `npm run migrate` otherwise),
+   seed admin, register provider webhooks/callbacks.
+5. One small real MoMo deposit + payout test before calling it live.
+   Card/bank go-live needs the checkout endpoint + provider keys first.
+
+## v6 — Paystack/Stripe reference pass (24 Dec, Chuks's order)
+- Homepage rebuilt (776-line page.tsx): announcement bar, sticky nav,
+  hero with DEMO dashboard preview (chart, method split, recent
+  payments) + checkout fragment, product-facts band, how-it-works,
+  MoMo/card/bank method cards with UI fragments, features bento,
+  developers code + signed-webhook panel, pricing, security, FAQ,
+  CTA, full footer. Patterns only — no Paystack/Stripe copy/assets.
+- Dashboard rebuilt: deep-green sidebar (merchant card, grouped nav,
+  red active indicator), topbar with working page search + New
+  payment link, greeting + quick actions, balance hero, 5 KPI cards,
+  collections chart (7/30/60D), MoMo/card/bank method split donut,
+  recent payments table with status pills, settlements + network
+  rail. All existing API/demo wiring preserved byte-identical in the
+  loader blocks; demo data stays labelled.
+- Verified: web tsc --noEmit pass, next build pass (32 routes),
+  screenshots ~/workspace/primemarket-v6-*.png (home + dashboard,
+  desktop/360/320, overflow 0, inspected + fixed clipping).
+
+## v7 — everything pass (24 Dec, Chuks: "build everything... like everything")
+Every surface brought to v6 Paystack/Stripe reference standard, red+green:
+- FULL ADMIN: login, shell (grouped nav, queue badges, page search), overview
+  (money hero, merchant KPIs, needs-attention queues, merchant-mix donut,
+  audit timeline; volume chart demo-only — live endpoint has no daily series),
+  merchants + detail drawer, applications/KYC, payouts, withdraw, refunds,
+  stuck, sweep log, settings (gateway routing per method: MoMo wired single
+  active Yebeck/BluPay, card/bank honestly not enabled; fees 1%/5% labelled
+  unconfirmed, fee-save honestly disabled — no endpoint). 401/403 designed
+  states with NO demo; backend-unreachable = labelled DEMO, actions disabled;
+  withdraw balance/login/ID docs/secrets never demo.
+- Merchant subpages: payments (filters, day groups, detail timeline/fee
+  breakdown, CSV), payment-links (create + live preview, QR; methods/expiry
+  UI-only — endpoint takes title/description/amount, form says so),
+  settlements (move/send, fee breakdowns, bank tab honest not-wired),
+  customers (ranked, detail, history), developers (keys, quickstart snippets,
+  webhook deliveries), account (profile, team, notifications device-only,
+  KYC, security honest states, danger zone).
+- Customer: checkout + pay link (MoMo real flow; card/bank designed +
+  validated + honest not-enabled), pending (30s auto-poll).
+- Auth/onboarding: login/register/reset/apply, document upload, liveness.
+- Docs: Stripe-standard shell (search, scrollspy, code tabs+copy), all 6
+  pages, payouts + payment-links sections from merchant-api.md, nothing
+  invented. NEW: designed 404 + error boundary; loading rebuilt.
+- Sweep: zero CediLink in code, zero emoji, fake testimonial + "live in
+  Lagos" claim removed in second inspection loop, merchant-mix legend
+  clipping fixed.
+- Verified: backend tsc -b pass, web tsc pass, next build pass (34 routes
+  incl. /_not-found + /icon.svg). Screenshots ~/workspace/primemarket-v7-*.png
+  (67 files: admin all pages desktop/360/320 + drawers; dashboard subpages,
+  checkout, pay, auth, docs, pending, 404 desktop/360, key pages 320),
+  overflow 0 everywhere, inspected + fixed.
+
+### Demo vs wired (v7)
+| Surface | Wired (backend+env) | Demo / honest-disabled |
+|---|---|---|
+| Admin | login/logout, overview, merchants+actions, KYC decisions+docs, payouts+switches, refunds, stuck read, sweep, withdraw, settings routing/Yebeck/toggles/sweep | backend-down labelled demo; fee-rate save, card/bank routing, stuck resolve, overview trend |
+| Merchant | payments+export, links CRUD, settlements move/disburse, keys, webhooks, profile PATCH | demo data labelled; link methods/expiry + per-link stats, team sample, notifications device-only, password/2FA, closure |
+| Checkout/pay | MoMo verify-consent-prompt-poll, pay-link intent | card/bank not enabled (no endpoint), demo checkout labelled |
+| Auth/apply | login, register, uploads, liveness, pending poll | AuthShell fragment labelled demo |
+| Docs | documented endpoints only | card/bank + NGN marked not live; no changelog/test numbers invented |
+
+### Flags for Chuks (v7)
+- Docs fee examples inconsistent pre-existing (3% text vs 2% in examples) —
+  confirm real customer-fee rate before aligning; not silently rewritten.
+- Webhook header name in docs contains a space (X-PrimeMarket Pay-Signature)
+  — confirm against sender code.
+- Still open: create Cyril-dot/primemarketpay repo -> push; confirm 1%/5%
+  pricing + domain; card/bank charging endpoint; env/deploy; real MoMo test.

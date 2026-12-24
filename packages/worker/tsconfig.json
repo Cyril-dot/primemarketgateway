@@ -1,0 +1,36 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "./dist"
+  },
+  "include": [
+    "src/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../db"
+    },
+    {
+      "path": "../ledger"
+    },
+    {
+      "path": "../queue"
+    },
+    {
+      "path": "../providers/contract"
+    },
+    {
+      "path": "../ingress"
+    },
+    {
+      "path": "../providers/mock"
+    },
+    {
+      "path": "../providers/shared"
+    },
+    {
+      "path": "../api"
+    }
+  ]
+}

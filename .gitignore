@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+apps/web/.next/
+*.tsbuildinfo
+.vercel
+
+.next/
+
+# build/test artefacts (never commit)
+dist-tests/
+apps/web/.taste-skill/

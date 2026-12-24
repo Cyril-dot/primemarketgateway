@@ -1,0 +1,15 @@
+{
+  "name": "@primemarketpay/provider-nalo",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./signer.js": "./dist/signer.js"
+  },
+  "dependencies": {
+    "@primemarketpay/providers-contract": "*",
+    "@primemarketpay/providers-shared": "*"
+  }
+}
