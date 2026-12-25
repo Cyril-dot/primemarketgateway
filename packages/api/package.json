@@ -17,6 +17,7 @@
     "@primemarketpay/provider-flutterwave": "*",
     "@primemarketpay/provider-expresspay": "*",
     "@primemarketpay/provider-rushpay": "*",
-    "@primemarketpay/provider-yebeck": "*"
+    "@primemarketpay/provider-yebeck": "*",
+    "@primemarketpay/provider-paystack": "*"
   }
 }

@@ -233,7 +233,7 @@ function pickHeaders(req: IncomingMessage): Record<string, string> {
   // MojoPay signs webhooks with HMAC-SHA256 over "t.body", sent as
   // `mojopay-signature` (t=<unix>,v1=<hex>) — the adapter's
   // verifyCallback needs the header intact, so it is kept here.
-  const keep = ['content-type', 'verif-hash', 'flutterwave-signature', 'x-paystack-signature', 'mojopay-signature', 'user-agent', 'x-request-id'];
+  const keep = ['content-type', 'verif-hash', 'flutterwave-signature', 'x-paystack-signature', 'paystack-signature', 'mojopay-signature', 'user-agent', 'x-request-id'];
   const out: Record<string, string> = {};
   for (const k of keep) {
     const v = req.headers[k];
@@ -283,6 +283,7 @@ export function callbackTokensFromEnv(env: NodeJS.ProcessEnv = process.env): Rec
   if (env.RUSHPAY_CALLBACK_TOKEN) tokens.rushpay = env.RUSHPAY_CALLBACK_TOKEN;
   if (env.MOOLRE_CALLBACK_TOKEN) tokens.moolre = env.MOOLRE_CALLBACK_TOKEN;
   if (env.YEBECK_CALLBACK_TOKEN) tokens.yebeck = env.YEBECK_CALLBACK_TOKEN;
+  if (env.PAYSTACK_CALLBACK_TOKEN) tokens.paystack = env.PAYSTACK_CALLBACK_TOKEN;
 
   // The mock gateway, for local end-to-end work before real credentials exist.
   //

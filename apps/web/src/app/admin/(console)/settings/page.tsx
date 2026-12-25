@@ -26,8 +26,53 @@ interface YebeckView {
 
 interface PlatformSettings {
   active_gateway?: string;
+  card_gateway?: string | null;
+  bank_gateway?: string | null;
   withdrawals_enabled?: boolean;
   payouts_enabled?: boolean;
+}
+
+interface PaystackView {
+  configured: boolean;
+  secret_key_masked: string | null;
+  public_key_masked: string | null;
+  webhook_secret_masked: string | null;
+  callback_token_masked: string | null;
+  mode: "test" | "live" | null;
+  momo_enabled: boolean;
+  card_enabled: boolean;
+  bank_enabled: boolean;
+  payouts_enabled: boolean;
+  webhook_url: string | null;
+  updated_at: string | null;
+  registered: boolean;
+  ingress_token_env_set: boolean;
+  ingress_token_matches_env: boolean | null;
+}
+
+interface PaystackTestResult {
+  ok: boolean;
+  status: number | null;
+  message: string;
+  balances?: Array<{ currency: string; balance_minor: number }>;
+}
+
+interface PayoutReadiness {
+  merchant: { id: string; name: string; status: string };
+  currency: string;
+  mode: string;
+  ready_minor: number;
+  pending_minor: number;
+  settled_minor: number;
+  payout_account_minor: number;
+  reserved_minor: number;
+  reserve_minor: number;
+  paystack_configured: boolean;
+  paystack_payouts_enabled: boolean;
+  paystack_balance_minor: number | null;
+  paystack_message: string | null;
+  open: boolean;
+  reason: string | null;
 }
 
 interface SweepWalletView {
@@ -65,6 +110,7 @@ interface ReloadResult {
 const SECTIONS = [
   { id: "routing", label: "Gateway routing" },
   { id: "credentials", label: "Yebeck credentials" },
+  { id: "paystack", label: "Paystack gateway" },
   { id: "webhook", label: "Webhook URL" },
   { id: "connection", label: "Connection test" },
   { id: "fees", label: "Fees & commissions" },
@@ -101,6 +147,33 @@ export default function SettingsPage() {
   const [activeGateway, setActiveGateway] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<{ kind: "auth" | "forbidden" | "unreachable"; message: string } | null>(null);
   const [demo, setDemo] = useState(false);
+
+  const [cardGateway, setCardGateway] = useState<string | null>(null);
+  const [bankGateway, setBankGateway] = useState<string | null>(null);
+  const [routingBusy, setRoutingBusy] = useState<string | null>(null);
+  const [psView, setPsView] = useState<PaystackView | null>(null);
+  const [psSecret, setPsSecret] = useState("");
+  const [showPsSecret, setShowPsSecret] = useState(false);
+  const [psPublic, setPsPublic] = useState("");
+  const [psWebhookSecret, setPsWebhookSecret] = useState("");
+  const [psToggles, setPsToggles] = useState({ momo_enabled: true, card_enabled: true, bank_enabled: true, payouts_enabled: true });
+  const [psSaving, setPsSaving] = useState(false);
+  const [psTesting, setPsTesting] = useState(false);
+  const [psReloading, setPsReloading] = useState(false);
+  const [psCopied, setPsCopied] = useState(false);
+  const [psTestResult, setPsTestResult] = useState<PaystackTestResult | null>(null);
+  const [payoutMerchantId, setPayoutMerchantId] = useState("");
+  const [readiness, setReadiness] = useState<PayoutReadiness | null>(null);
+  const [readinessBusy, setReadinessBusy] = useState(false);
+  const [payoutAmount, setPayoutAmount] = useState("");
+  const [payoutKind, setPayoutKind] = useState<"mobile_money" | "bank">("mobile_money");
+  const [payoutAccount, setPayoutAccount] = useState("");
+  const [payoutName, setPayoutName] = useState("");
+  const [payoutNetwork, setPayoutNetwork] = useState("MTN");
+  const [payoutBankCode, setPayoutBankCode] = useState("");
+  const [payoutBusy, setPayoutBusy] = useState(false);
+  const [payoutResult, setPayoutResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const payoutAmountMinor = Math.round(Number(payoutAmount || 0) * 100);
 
   const [apiKey, setApiKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
@@ -157,6 +230,17 @@ export default function SettingsPage() {
           const d = demoSettings();
           setView(d.view);
           setActiveGateway(d.activeGateway);
+          setCardGateway(d.cardGateway);
+          setBankGateway(d.bankGateway);
+          setPsView(d.paystack);
+          setPsToggles({
+            momo_enabled: d.paystack.momo_enabled,
+            card_enabled: d.paystack.card_enabled,
+            bank_enabled: d.paystack.bank_enabled,
+            payouts_enabled: d.paystack.payouts_enabled,
+          });
+          setPayoutMerchantId(d.paystackReadiness.merchant.id);
+          setReadiness(d.paystackReadiness);
           setWdEnabled(d.withdrawalsEnabled);
           setPoEnabled(d.payoutsEnabled);
           setSweep(d.sweep);
@@ -172,6 +256,8 @@ export default function SettingsPage() {
     api<PlatformSettings>("/admin/settings")
       .then((r) => {
         setActiveGateway(r.active_gateway ?? "blupay");
+        setCardGateway(r.card_gateway ?? null);
+        setBankGateway(r.bank_gateway ?? null);
         setWdEnabled(r.withdrawals_enabled !== false);
         setPoEnabled(r.payouts_enabled !== false);
       })
@@ -179,6 +265,19 @@ export default function SettingsPage() {
         // Demo values (set above) survive; live failures leave
         // the toggles unknown rather than guessed.
         setActiveGateway((prev) => prev);
+      });
+    api<PaystackView>("/admin/settings/paystack")
+      .then((r) => {
+        setPsView(r);
+        setPsToggles({
+          momo_enabled: r.momo_enabled,
+          card_enabled: r.card_enabled,
+          bank_enabled: r.bank_enabled,
+          payouts_enabled: r.payouts_enabled,
+        });
+      })
+      .catch(() => {
+        setPsView((prev) => prev);
       });
     api<SweepSettingsView>("/admin/settings/sweep")
       .then((r) => {
@@ -257,6 +356,162 @@ export default function SettingsPage() {
       setTestResult({ ok: false, environment: view?.environment ?? "test", status: null, message: (e as Error).message });
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function setGatewayRouting(field: "active_gateway" | "card_gateway" | "bank_gateway", value: string | null) {
+    if (demo) return;
+    setRoutingBusy(field);
+    try {
+      await api("/admin/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ [field]: value }),
+      });
+      if (field === "active_gateway") setActiveGateway(value);
+      if (field === "card_gateway") setCardGateway(value);
+      if (field === "bank_gateway") setBankGateway(value);
+      const label = field === "active_gateway" ? "Mobile money + payouts" : field === "card_gateway" ? "Card" : "Bank";
+      const name = value === null ? "Not enabled" : value === "paystack" ? "Paystack" : value === "yebeck" ? "Yebeck" : value === "mojopay" ? "MojoPay" : "BluPay";
+      setNote({ tone: "ok", text: `${label} now routes via ${name}. Selected is active — never silently substituted.` });
+    } catch (e) {
+      setNote({ tone: "error", text: (e as Error).message });
+    } finally {
+      setRoutingBusy(null);
+    }
+  }
+
+  async function savePaystack() {
+    setNote(null);
+    setPsTestResult(null);
+    if (!psView?.configured && !psSecret) {
+      setNote({ tone: "error", text: "First save needs the Paystack secret key (sk_test_… or sk_live_…)." });
+      return;
+    }
+    setPsSaving(true);
+    try {
+      const body: Record<string, string | boolean> = { ...psToggles };
+      if (psSecret) body.secret_key = psSecret;
+      if (psPublic) body.public_key = psPublic;
+      if (psWebhookSecret) body.webhook_secret = psWebhookSecret;
+      const saved = await api<PaystackView & { registration?: { registered: boolean; error?: string } }>(
+        "/admin/settings/paystack",
+        { method: "PUT", body: JSON.stringify(body) },
+      );
+      setPsView(saved);
+      setPsSecret("");
+      setPsPublic("");
+      setPsWebhookSecret("");
+      setNote({
+        tone: saved.registration?.registered ? "ok" : "warn",
+        text: saved.registration?.registered
+          ? `Paystack keys saved and applied (${saved.mode ?? "test"} mode). Test the connection, then select Paystack in Gateway routing.`
+          : `Paystack keys saved, but registration needs attention${saved.registration?.error ? `: ${saved.registration.error}` : "."}`,
+      });
+    } catch (e) {
+      setNote({ tone: "error", text: (e as Error).message });
+    } finally {
+      setPsSaving(false);
+    }
+  }
+
+  async function testPaystack() {
+    setPsTestResult(null);
+    setPsTesting(true);
+    try {
+      const r = await api<PaystackTestResult>("/admin/settings/paystack/test", { method: "POST" });
+      setPsTestResult(r);
+    } catch (e) {
+      setPsTestResult({ ok: false, status: null, message: (e as Error).message });
+    } finally {
+      setPsTesting(false);
+    }
+  }
+
+  async function reloadPaystack() {
+    setPsReloading(true);
+    try {
+      const r = await api<{ ok: boolean; source: string; mode: string | null; error?: string }>(
+        "/admin/settings/paystack/reload",
+        { method: "POST" },
+      );
+      setNote({
+        tone: r.ok ? "ok" : "error",
+        text: r.ok
+          ? `Paystack is live with the saved keys (source: ${r.source}, ${r.mode ?? "test"} mode).`
+          : `Reload did not register Paystack${r.error ? `: ${r.error}` : "."}`,
+      });
+      load();
+    } catch (e) {
+      setNote({ tone: "error", text: (e as Error).message });
+    } finally {
+      setPsReloading(false);
+    }
+  }
+
+  async function copyPaystackWebhook() {
+    if (!psView?.webhook_url) return;
+    try {
+      await navigator.clipboard.writeText(psView.webhook_url);
+    } catch {
+      const el = document.getElementById("paystack-webhook-url");
+      if (el) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      }
+      return;
+    }
+    setPsCopied(true);
+    setTimeout(() => setPsCopied(false), 2000);
+  }
+
+  async function checkReadiness() {
+    if (!payoutMerchantId.trim() || demo) return;
+    setReadinessBusy(true);
+    setPayoutResult(null);
+    try {
+      const r = await api<PayoutReadiness>(
+        `/admin/payouts/readiness?merchant_id=${encodeURIComponent(payoutMerchantId.trim())}`,
+      );
+      setReadiness(r);
+    } catch (e) {
+      setReadiness(null);
+      setPayoutResult({ ok: false, text: (e as Error).message });
+    } finally {
+      setReadinessBusy(false);
+    }
+  }
+
+  async function sendPaystackPayout() {
+    if (!readiness?.open || demo) return;
+    setPayoutBusy(true);
+    setPayoutResult(null);
+    try {
+      const r = await api<{ id: string; status: string; message: string; readiness?: PayoutReadiness }>(
+        "/admin/payouts/paystack",
+        {
+          method: "POST",
+          headers: { "idempotency-key": `admin-ps-${Date.now()}` },
+          body: JSON.stringify({
+            merchant_id: payoutMerchantId.trim(),
+            amount_minor: payoutAmountMinor,
+            destination_kind: payoutKind,
+            account: payoutAccount.trim(),
+            account_name: payoutName.trim(),
+            network: payoutKind === "mobile_money" ? payoutNetwork : undefined,
+            bank_code: payoutKind === "bank" ? payoutBankCode.trim() : undefined,
+          }),
+        },
+      );
+      if (r.readiness) setReadiness(r.readiness);
+      setPayoutResult({ ok: r.status !== "failed", text: `${r.message} (${r.id} · ${r.status})` });
+    } catch (e) {
+      setPayoutResult({ ok: false, text: (e as Error).message });
+      void checkReadiness();
+    } finally {
+      setPayoutBusy(false);
     }
   }
 
@@ -414,7 +669,7 @@ export default function SettingsPage() {
           </>
         }
       >
-        Gateway routing, Yebeck credentials, payout limits, fees, platform toggles and auto-sweep.
+        Gateway routing, Paystack + Yebeck credentials, payout limits, fees, platform toggles and auto-sweep.
       </PageHeader>
 
       {demo && loadError && <DemoBanner detail={loadError.message} onRetry={load} />}
@@ -452,61 +707,72 @@ export default function SettingsPage() {
             <SectionCard
               id="settings-routing"
               title="Gateway routing"
-              sub="One active gateway carries mobile-money collections and payouts. The selected gateway is the active one — it is never silently substituted."
+              sub="Select the gateway per method. Selected is active — never silently substituted. No usable keys means the method is disabled with a plain message."
               actions={
-                <Pill tone={yebeckActive ? "mint" : "neutral"} dot>
-                  {activeGateway === null ? "Unknown" : yebeckActive ? "Yebeck active" : "BluPay active"}
+                <Pill tone="mint" dot>
+                  {activeGateway === null ? "Unknown" : `${activeGateway === "paystack" ? "Paystack" : activeGateway === "yebeck" ? "Yebeck" : activeGateway === "mojopay" ? "MojoPay" : "BluPay"} active`}
                 </Pill>
               }
             >
               <div className="grid gap-2.5">
-                <div className="flex items-center gap-3.5 rounded-2xl border border-[#0A7C42]/35 bg-[#EAF4EE]/60 px-4 py-3.5 flex-wrap">
-                  <span className="grid place-items-center h-10 w-10 rounded-xl bg-[#052E22] text-[#6CE9A6] shrink-0">
-                    <IconPhone size={19} />
-                  </span>
-                  <div className="flex-1 min-w-[min(100%,210px)]">
-                    <p className="font-semibold text-[0.94rem] text-[#0C1210]">Mobile money</p>
-                    <p className="text-[0.82rem] text-[#5B6B61] leading-relaxed">
-                      {yebeckActive
-                        ? "New collections go through Yebeck (direct MoMo prompt on MTN, Telecel and AT). Payouts are automatic too — approved withdrawals are sent to the verified MoMo account."
-                        : "Collections go through BluPay. Switch Yebeck on only after the credentials below are saved and the connection test passes."}
-                    </p>
-                    <p className="type-mono text-[0.72rem] text-[#7A8A80] mt-1">
-                      Current active gateway: {activeGateway ?? "unknown"}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    <span className="type-mono text-[0.64rem] uppercase tracking-[0.08em] text-[#5B6B61]">
-                      Yebeck {yebeckActive ? "on" : "off"}
+                {([
+                  {
+                    field: "active_gateway" as const,
+                    label: "Mobile money + payouts",
+                    sub: activeGateway === "paystack"
+                      ? "Direct MoMo push via Paystack; payouts by Paystack transfer."
+                      : activeGateway === "yebeck"
+                        ? "Direct MoMo prompt via Yebeck; payouts automatic."
+                        : "Collections and payouts ride the selected gateway.",
+                    icon: <IconPhone size={19} />,
+                    value: activeGateway ?? "blupay",
+                    options: [
+                      ["blupay", "BluPay"],
+                      ["mojopay", "MojoPay"],
+                      ["yebeck", "Yebeck"],
+                      ["paystack", "Paystack"],
+                    ] as Array<[string, string]>,
+                  },
+                  {
+                    field: "card_gateway" as const,
+                    label: "Card",
+                    sub: cardGateway === "paystack"
+                      ? "Hosted Paystack checkout, card channel."
+                      : "Not enabled — select Paystack to turn card charging on.",
+                    icon: <IconCard size={19} />,
+                    value: cardGateway ?? "",
+                    options: [["", "Not enabled"], ["paystack", "Paystack"]] as Array<[string, string]>,
+                  },
+                  {
+                    field: "bank_gateway" as const,
+                    label: "Bank transfer",
+                    sub: bankGateway === "paystack"
+                      ? "Hosted Paystack checkout, bank transfer channel."
+                      : "Not enabled — select Paystack to turn bank charging on.",
+                    icon: <IconBank size={19} />,
+                    value: bankGateway ?? "",
+                    options: [["", "Not enabled"], ["paystack", "Paystack"]] as Array<[string, string]>,
+                  },
+                ]).map((row) => (
+                  <div key={row.field} className="flex items-center gap-3.5 rounded-2xl border border-[#0A7C42]/35 bg-[#EAF4EE]/60 px-4 py-3.5 flex-wrap">
+                    <span className="grid place-items-center h-10 w-10 rounded-xl bg-[#052E22] text-[#6CE9A6] shrink-0">
+                      {row.icon}
                     </span>
-                    <Toggle
-                      on={yebeckActive}
-                      onClick={() => void toggleGateway()}
-                      disabled={toggling || activeGateway === null || demo}
-                      label={yebeckActive ? "Switch Yebeck off" : "Switch Yebeck on"}
-                    />
-                  </div>
-                </div>
-
-                {[
-                  { label: "Card", icon: <IconCard size={19} /> },
-                  { label: "Bank transfer", icon: <IconBank size={19} /> },
-                ].map((m) => (
-                  <div
-                    key={m.label}
-                    className="flex items-center gap-3.5 rounded-2xl border border-[#E3EBE5] bg-[#F8FAF8] px-4 py-3.5 flex-wrap"
-                  >
-                    <span className="grid place-items-center h-10 w-10 rounded-xl bg-white border border-[#E3EBE5] text-[#7A8A80] shrink-0">
-                      {m.icon}
-                    </span>
-                    <div className="flex-1 min-w-[min(100%,210px)]">
-                      <p className="font-semibold text-[0.94rem] text-[#33413A]">{m.label}</p>
-                      <p className="text-[0.82rem] text-[#5B6B61] leading-relaxed">
-                        No routing endpoint yet — {m.label.toLowerCase()} charging is not enabled, so
-                        there is nothing to route. This row goes live with the card/bank checkout endpoint.
-                      </p>
+                    <div className="flex-1 min-w-[min(100%,200px)]">
+                      <p className="font-semibold text-[0.94rem] text-[#0C1210]">{row.label}</p>
+                      <p className="text-[0.82rem] text-[#5B6B61] leading-relaxed">{row.sub}</p>
                     </div>
-                    <Pill tone="neutral">Not enabled</Pill>
+                    <select
+                      aria-label={`${row.label} gateway`}
+                      value={row.value}
+                      disabled={demo || routingBusy === row.field}
+                      onChange={(e) => void setGatewayRouting(row.field, e.target.value === "" ? null : e.target.value)}
+                      className="shrink-0 rounded-full border border-[#0A7C42]/40 bg-white px-3.5 py-2 text-[0.87rem] font-semibold text-[#052E22] outline-none focus:border-[#0A7C42]"
+                    >
+                      {row.options.map(([value, label]) => (
+                        <option key={value || "none"} value={value}>{label}</option>
+                      ))}
+                    </select>
                   </div>
                 ))}
               </div>
@@ -518,7 +784,7 @@ export default function SettingsPage() {
               title="Yebeck credentials"
               sub="From Yebeck Settings — the live API key. Secrets are stored encrypted and shown masked — leave a secret empty to keep the stored one."
               actions={
-                <span className="flex gap-2 flex-wrap">
+                <span className="flex w-full min-w-0 max-w-full gap-2 flex-wrap">
                   <Pill tone={view.configured ? "mint" : "warn"} dot>
                     {view.configured ? "Configured" : "Not configured"}
                   </Pill>
@@ -605,6 +871,274 @@ export default function SettingsPage() {
                 {view.updated_at && <> Last saved {new Date(view.updated_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.</>}
                 {demo && <> Demo preview — saving is disabled.</>}
               </p>
+            </SectionCard>
+
+            {/* ── Paystack gateway ────────────────────────────── */}
+            <SectionCard
+              id="settings-paystack"
+              title="Paystack gateway"
+              sub="Direct MoMo push, card + bank hosted checkout, transfer payouts. Keys from Paystack dashboard → Settings → API Keys & Webhooks — test keys first."
+              actions={
+                <span className="flex gap-2 flex-wrap">
+                  <Pill tone={psView?.configured ? "mint" : "warn"} dot>
+                    {psView?.configured ? "Configured" : "Not configured"}
+                  </Pill>
+                  {psView?.mode && <Pill tone={psView.mode === "live" ? "mint" : "neutral"}>{psView.mode} mode</Pill>}
+                  {psView?.registered && <Pill tone="mint">Registered</Pill>}
+                </span>
+              }
+            >
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="grid gap-1.5 min-w-0">
+                  <span className={labelCls}>Secret key</span>
+                  <span className="flex gap-2">
+                    <input
+                      type={showPsSecret ? "text" : "password"}
+                      value={psSecret}
+                      onChange={(e) => setPsSecret(e.target.value)}
+                      placeholder={psView?.secret_key_masked ?? "sk_test_…"}
+                      autoComplete="off"
+                      disabled={demo}
+                      className={`${inputCls} type-mono min-w-0 flex-1`}
+                    />
+                    <button type="button" onClick={() => setShowPsSecret((v) => !v)} disabled={demo} className={`${BTN_GHOST} shrink-0`}>
+                      {showPsSecret ? "Hide" : "Show"}
+                    </button>
+                  </span>
+                  {psView?.secret_key_masked && (
+                    <span className="type-mono text-[0.72rem] text-[#7A8A80]">Stored: {psView.secret_key_masked} — empty keeps it</span>
+                  )}
+                </label>
+                <label className="grid gap-1.5 min-w-0">
+                  <span className={labelCls}>Public key</span>
+                  <input
+                    type="text"
+                    value={psPublic}
+                    onChange={(e) => setPsPublic(e.target.value)}
+                    placeholder={psView?.public_key_masked ?? "pk_test_…"}
+                    autoComplete="off"
+                    disabled={demo}
+                    className={`${inputCls} type-mono`}
+                  />
+                  {psView?.public_key_masked && (
+                    <span className="type-mono text-[0.72rem] text-[#7A8A80]">Stored: {psView.public_key_masked} — empty keeps it</span>
+                  )}
+                </label>
+                <label className="grid gap-1.5 min-w-0 sm:col-span-2">
+                  <span className={labelCls}>Webhook signing secret (optional)</span>
+                  <input
+                    type="password"
+                    value={psWebhookSecret}
+                    onChange={(e) => setPsWebhookSecret(e.target.value)}
+                    placeholder={psView?.webhook_secret_masked ?? "whsec_… — only if you generated one in Paystack"}
+                    autoComplete="off"
+                    disabled={demo}
+                    className={`${inputCls} type-mono`}
+                  />
+                </label>
+              </div>
+
+              <div className="grid gap-2.5 mt-5">
+                {([
+                  ["momo_enabled", "MoMo direct push", "Prompt straight to the customer's phone (MTN, Telecel, AT)."],
+                  ["card_enabled", "Card checkout", "Hosted Paystack page, card channel only."],
+                  ["bank_enabled", "Bank checkout", "Hosted Paystack page, bank transfer channel."],
+                  ["payouts_enabled", "Payouts (transfers)", "Disbursements to merchant MoMo / bank via Paystack transfer."],
+                ] as const).map(([key, label, sub]) => (
+                  <div key={key} className="flex items-center gap-3.5 rounded-2xl border border-[#E3EBE5] bg-[#F8FAF8] px-4 py-3">
+                    <div className="flex-1 min-w-0">
+                      <p className="font-semibold text-[0.92rem] text-[#0C1210]">{label}</p>
+                      <p className="text-[0.8rem] text-[#5B6B61]">{sub}</p>
+                    </div>
+                    <Toggle
+                      on={psToggles[key]}
+                      onClick={() => setPsToggles((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      disabled={demo}
+                      label={`${label} ${psToggles[key] ? "on" : "off"}`}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex gap-2 flex-wrap mt-5">
+                <button onClick={() => void savePaystack()} disabled={psSaving || demo} className={BTN_PRIMARY}>
+                  {psSaving ? "Saving…" : "Save Paystack keys"}
+                </button>
+                <button onClick={() => void testPaystack()} disabled={psTesting || !psView?.configured || demo} className={BTN_GHOST}>
+                  {psTesting ? "Testing…" : "Test connection"}
+                </button>
+                <button onClick={() => void reloadPaystack()} disabled={psReloading || !psView?.configured || demo} className={BTN_GHOST}>
+                  {psReloading ? "Applying…" : "Apply saved keys now"}
+                </button>
+              </div>
+              {psTestResult && (
+                <p
+                  role="status"
+                  className={`flex items-start gap-2 text-[0.87rem] leading-relaxed rounded-2xl px-4 py-3 border mt-4 ${
+                    psTestResult.ok
+                      ? "bg-[#EAF4EE] border-[#0A7C42]/35 text-[#14532D]"
+                      : "bg-[#FDECEC] border-[#D92D20]/40 text-[#8F1D14]"
+                  }`}
+                >
+                  {psTestResult.ok ? <IconCheck size={16} className="shrink-0 mt-[1px]" /> : <IconAlert size={16} className="shrink-0 mt-[1px]" />}
+                  <span>
+                    {psTestResult.ok ? "Passed" : "Failed"} — Paystack says: “{psTestResult.message}”
+                    {psTestResult.balances?.map((b) => (
+                      <span key={b.currency} className="block type-mono text-[0.78rem] mt-1">
+                        {b.currency} balance: GH₵{(b.balance_minor / 100).toLocaleString("en-GH", { minimumFractionDigits: 2 })}
+                      </span>
+                    ))}
+                  </span>
+                </p>
+              )}
+
+              <div className="mt-5 rounded-2xl border border-[#052E22]/15 bg-[#052E22] text-white px-4 py-4 sm:px-5">
+                <p className="font-semibold text-[0.94rem]">Webhook URL — paste into Paystack</p>
+                <p className="text-[0.82rem] text-white/70 leading-relaxed mt-1">
+                  Paystack dashboard → Settings → API Keys &amp; Webhooks → Webhook URL. Save there, then
+                  send a test payment — charge.success settles here after a verify re-query.
+                </p>
+                {psView?.webhook_url ? (
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap mt-3">
+                    <code id="paystack-webhook-url" className="flex-1 min-w-0 type-mono text-[0.76rem] bg-white/10 border border-white/15 rounded-xl px-3.5 py-3 break-all">
+                      {psView.webhook_url}
+                    </code>
+                    <button type="button" onClick={() => void copyPaystackWebhook()} className="shrink-0 rounded-full bg-[#D92D20] hover:bg-[#B42318] text-white text-[0.85rem] font-semibold px-4 py-2.5 transition">
+                      {psCopied ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[0.85rem] text-white/80 mt-3">
+                    No webhook URL yet — save the keys first (a callback token is generated), or set PAYSTACK_CALLBACK_TOKEN in the ingress env.
+                  </p>
+                )}
+                {psView?.configured && psView.ingress_token_matches_env === false && (
+                  <p className="text-[0.82rem] leading-relaxed text-[#FBD9A0] mt-3">
+                    Warning: the stored callback token does not match the ingress environment. Set
+                    PAYSTACK_CALLBACK_TOKEN in the ingress env to the stored token and restart ingress,
+                    or Paystack callbacks will be rejected.
+                  </p>
+                )}
+                <ol className="grid gap-1.5 mt-4 text-[0.84rem] text-white/85 leading-relaxed list-none">
+                  <li><span className="type-mono text-[#6CE9A6]">1</span> Paste test secret + public keys above, save.</li>
+                  <li><span className="type-mono text-[#6CE9A6]">2</span> Test connection — Paystack balance answers.</li>
+                  <li><span className="type-mono text-[#6CE9A6]">3</span> Paste the webhook URL into Paystack, save there.</li>
+                  <li><span className="type-mono text-[#6CE9A6]">4</span> Select Paystack per method in Gateway routing.</li>
+                  <li><span className="type-mono text-[#6CE9A6]">5</span> Small test payment + payout, then swap to live keys.</li>
+                </ol>
+                <p className="text-[0.8rem] text-white/60 leading-relaxed mt-3">
+                  Payout OTP: if Paystack transfer approvals are on (Dashboard → Developers → Transfer
+                  approvals → “Confirm transfers before sending”), each transfer waits for the business OTP
+                  and expires after 30 minutes. Turn it off for automatic payouts, or finalize with the OTP.
+                </p>
+              </div>
+
+              {/* Admin payout — opens only when money is ready */}
+              <div className="mt-5 rounded-2xl border border-[#0A7C42]/35 bg-[#EAF4EE]/50 px-4 py-4 sm:px-5">
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div>
+                    <p className="font-semibold text-[0.96rem] text-[#052E22]">Pay out via Paystack</p>
+                    <p className="text-[0.82rem] text-[#5B6B61] leading-relaxed mt-0.5">
+                      Opens only when the money is ready for disbursement. Pending collections never pay out.
+                    </p>
+                  </div>
+                  <Pill tone={readiness?.open ? "mint" : "warn"} dot>
+                    {readiness ? (readiness.open ? "Open — ready" : "Closed — not ready") : "Check a merchant"}
+                  </Pill>
+                </div>
+                <div className="flex gap-2 flex-wrap mt-4">
+                  <input
+                    type="text"
+                    value={payoutMerchantId}
+                    onChange={(e) => setPayoutMerchantId(e.target.value)}
+                    placeholder="Merchant ID (mch_…)"
+                    autoComplete="off"
+                    disabled={demo}
+                    className={`${inputCls} type-mono flex-1 min-w-[min(100%,220px)]`}
+                  />
+                  <button type="button" onClick={() => void checkReadiness()} disabled={readinessBusy || demo || !payoutMerchantId.trim()} className={BTN_GHOST}>
+                    {readinessBusy ? "Checking…" : "Check readiness"}
+                  </button>
+                </div>
+                {readiness && (
+                  <>
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 mt-4">
+                      {[
+                        ["Ready to pay out", readiness.ready_minor, "text-[#0A7C42]"],
+                        ["Pending settlement", readiness.pending_minor, "text-[#7A5510]"],
+                        ["Settled, not moved", readiness.settled_minor, "text-[#33413A]"],
+                        ["Paystack balance", readiness.paystack_balance_minor ?? 0, "text-[#33413A]"],
+                      ].map(([label, minor, tone]) => (
+                        <div key={label as string} className="rounded-2xl bg-white border border-[#DCE5DF] px-3 py-3 min-w-0 sm:px-3.5">
+                          <p className="text-[0.64rem] uppercase tracking-[0.05em] text-[#7A8A80] font-semibold leading-snug">{label}</p>
+                          <p className={`type-mono font-bold text-[0.86rem] min-[380px]:text-[0.95rem] sm:text-[1.02rem] mt-1 whitespace-nowrap ${tone}`}>
+                            GH₵{(Number(minor) / 100).toLocaleString("en-GH", { minimumFractionDigits: 2 })}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="text-[0.82rem] text-[#5B6B61] mt-2.5">
+                      {readiness.merchant.name} · {readiness.mode} mode
+                      {readiness.reason ? ` — ${readiness.reason}` : " — payout is open."}
+                    </p>
+                    <div className="grid gap-3 sm:grid-cols-2 mt-4">
+                      <label className="grid gap-1.5 min-w-0">
+                        <span className={labelCls}>Amount (GH₵)</span>
+                        <input type="number" min="0" step="0.01" value={payoutAmount} onChange={(e) => setPayoutAmount(e.target.value)} placeholder="0.00" disabled={demo} className={`${inputCls} type-mono`} />
+                      </label>
+                      <label className="grid gap-1.5 min-w-0">
+                        <span className={labelCls}>Destination</span>
+                        <select value={payoutKind} onChange={(e) => setPayoutKind(e.target.value as "mobile_money" | "bank")} disabled={demo} className={inputCls}>
+                          <option value="mobile_money">MoMo</option>
+                          <option value="bank">Bank</option>
+                        </select>
+                      </label>
+                      <label className="grid gap-1.5 min-w-0">
+                        <span className={labelCls}>{payoutKind === "bank" ? "Account number" : "MoMo number"}</span>
+                        <input type="text" value={payoutAccount} onChange={(e) => setPayoutAccount(e.target.value)} placeholder={payoutKind === "bank" ? "0123456789" : "055 000 0000"} autoComplete="off" disabled={demo} className={`${inputCls} type-mono`} />
+                      </label>
+                      <label className="grid gap-1.5 min-w-0">
+                        <span className={labelCls}>Account name</span>
+                        <input type="text" value={payoutName} onChange={(e) => setPayoutName(e.target.value)} placeholder="Full name on the account" autoComplete="off" disabled={demo} className={inputCls} />
+                      </label>
+                      {payoutKind === "mobile_money" ? (
+                        <label className="grid gap-1.5 min-w-0">
+                          <span className={labelCls}>Network</span>
+                          <select value={payoutNetwork} onChange={(e) => setPayoutNetwork(e.target.value)} disabled={demo} className={inputCls}>
+                            <option value="MTN">MTN</option>
+                            <option value="TELECEL">Telecel</option>
+                            <option value="AIRTELTIGO">AirtelTigo</option>
+                          </select>
+                        </label>
+                      ) : (
+                        <label className="grid gap-1.5 min-w-0">
+                          <span className={labelCls}>Bank code</span>
+                          <input type="text" value={payoutBankCode} onChange={(e) => setPayoutBankCode(e.target.value)} placeholder="Paystack Ghana bank code" autoComplete="off" disabled={demo} className={`${inputCls} type-mono`} />
+                        </label>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void sendPaystackPayout()}
+                      disabled={payoutBusy || demo || !readiness.open || payoutAmountMinor <= 0 || payoutAmountMinor > readiness.ready_minor}
+                      className={`${BTN_PRIMARY} mt-4`}
+                    >
+                      {payoutBusy
+                        ? "Sending…"
+                        : !readiness.open
+                          ? "Payout closed — money not ready"
+                          : payoutAmountMinor > readiness.ready_minor
+                            ? `Above ready amount (GH₵${(readiness.ready_minor / 100).toLocaleString("en-GH", { minimumFractionDigits: 2 })})`
+                            : "Send payout via Paystack"}
+                    </button>
+                    {payoutResult && (
+                      <p role="status" className={`text-[0.87rem] leading-relaxed rounded-2xl px-4 py-3 border mt-4 ${payoutResult.ok ? "bg-[#EAF4EE] border-[#0A7C42]/35 text-[#14532D]" : "bg-[#FDECEC] border-[#D92D20]/40 text-[#8F1D14]"}`}>
+                        {payoutResult.text}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
             </SectionCard>
 
             {/* ── Webhook URL ─────────────────────────────────── */}

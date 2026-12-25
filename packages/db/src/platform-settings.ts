@@ -35,7 +35,7 @@
 
 import type { NeonQueryFunction } from '@neondatabase/serverless';
 
-export type GatewayKey = 'blupay' | 'mojopay' | 'yebeck';
+export type GatewayKey = 'blupay' | 'mojopay' | 'yebeck' | 'paystack';
 
 type Sql = NeonQueryFunction<false, false>;
 
@@ -50,7 +50,7 @@ export async function getActiveGateway(sql: Sql): Promise<GatewayKey | null> {
       SELECT active_gateway FROM platform_settings WHERE id = TRUE
     `) as unknown as Array<{ active_gateway: string | null }>;
     const value = rows[0]?.active_gateway;
-    return value === 'blupay' || value === 'mojopay' || value === 'yebeck' ? value : null;
+    return value === 'blupay' || value === 'mojopay' || value === 'yebeck' || value === 'paystack' ? value : null;
   } catch {
     return null;
   }
@@ -174,4 +174,29 @@ export function providerSendFeeMinor(sentMinor: bigint, providerKey: string, env
   const bps = sendFeeBpsForProvider(providerKey, env);
   if (bps <= 0 || sentMinor <= 0n) return 0n;
   return (sentMinor * BigInt(bps)) / 10_000n;
+}
+
+/**
+ * Per-method gateway selectors (migration 043): which gateway
+ * carries card and bank collections. MoMo rides active_gateway.
+ * NULL means the method is not enabled — checkout says so plainly
+ * and never substitutes another gateway. Fail soft pre-migration.
+ */
+export interface MethodGateways {
+  cardGateway: GatewayKey | null;
+  bankGateway: GatewayKey | null;
+}
+
+export async function getMethodGateways(sql: Sql): Promise<MethodGateways> {
+  try {
+    const rows = (await sql`
+      SELECT card_gateway, bank_gateway FROM platform_settings WHERE id = TRUE
+    `) as unknown as Array<{ card_gateway: string | null; bank_gateway: string | null }>;
+    const row = rows[0];
+    const pick = (v: string | null | undefined): GatewayKey | null =>
+      v === 'paystack' ? 'paystack' : null;
+    return { cardGateway: pick(row?.card_gateway), bankGateway: pick(row?.bank_gateway) };
+  } catch {
+    return { cardGateway: null, bankGateway: null };
+  }
 }

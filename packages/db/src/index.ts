@@ -11,6 +11,7 @@ export { verifyPayments } from './verify-payments.js';
 export * from './admin-repo.js';
 export * from './platform-settings.js';
 export * from './yebeck-settings.js';
+export * from './paystack-settings.js';
 export * from './sweep-repo.js';
 export * from './payout-repo.js';
 export * from './session-repo.js';

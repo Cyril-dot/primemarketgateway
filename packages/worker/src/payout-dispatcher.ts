@@ -216,6 +216,13 @@ export interface PayoutDispatcherDeps {
    */
   readonly payoutsPaused?: () => Promise<boolean>;
   /**
+   * Paystack payouts toggle (migration 043), read per dispatch:
+   * when the resolved rail is Paystack and the toggle is off, the
+   * payout HOLDS (skipped, nothing recorded) — never rerouted to
+   * another gateway. Absent → enabled.
+   */
+  readonly paystackPayoutsEnabled?: () => Promise<boolean>;
+  /**
    * The provider send fee for a dispatch, in minor units, DEDUCTED
    * from the sent amount (MojoPay move-fee pass-through; owner
    * correction 2026-10-20 — the provider is instructed to send
@@ -607,6 +614,13 @@ export class PayoutDispatcher {
     }
 
     const providerKey = await this.resolveProviderKey(payout);
+    if (providerKey === 'paystack' && this.deps.paystackPayoutsEnabled) {
+      const enabled = await this.deps.paystackPayoutsEnabled().catch(() => true);
+      if (!enabled) {
+        this.log('info', '[PM-PAYSTACK] payout dispatch held — Paystack payouts toggle is off', { payoutId: payout.publicId });
+        return { kind: 'skipped', reason: 'paystack_payouts_disabled' };
+      }
+    }
     const provider = this.deps.providers.get(providerKey);
 
     if (!provider) {

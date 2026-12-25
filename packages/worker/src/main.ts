@@ -79,7 +79,7 @@ import { createServer } from 'node:http';
 import { neon } from '@neondatabase/serverless';
 import { RedisQueue } from '@primemarketpay/queue';
 import { createIngressServer, callbackTokensFromEnv } from '@primemarketpay/ingress';
-import { buildProviders, describeProviders, ensureYebeckProvider, makeChargeResolutionHandler } from '@primemarketpay/api';
+import { buildProviders, describeProviders, ensureYebeckProvider, ensurePaystackProvider, makeChargeResolutionHandler } from '@primemarketpay/api';
 import { Vault } from '@primemarketpay/db';
 import { startEmbeddedWorker } from './embedded-worker.js';
 import { makeCollectionSettledHandler, type SweepAdapter } from './sweep.js';
@@ -185,6 +185,16 @@ export async function main(): Promise<void> {
   console.log(yebeckRegistration.registered
     ? `yebeck: registered (${yebeckRegistration.source})`
     : `yebeck: not registered — ${yebeckRegistration.error ?? 'not configured'}`);
+
+  // Paystack (migration 043): the standalone worker settles its
+  // callbacks and polls its charges/transfers too.
+  const paystackRegistration = await ensurePaystackProvider(built, {
+    sql: sql as never,
+    vault: yebeckVault,
+  });
+  console.log(paystackRegistration.registered
+    ? `[PM-PAYSTACK] registered (${paystackRegistration.source}, mode=${paystackRegistration.mode})`
+    : `[PM-PAYSTACK] not registered — ${paystackRegistration.error ?? 'not configured'}`);
 
   console.log('worker starting — polling for callbacks (ctrl-c to stop)');
 

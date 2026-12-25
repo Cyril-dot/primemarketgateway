@@ -34,6 +34,7 @@ import {
 } from '@primemarketpay/provider-blupay';
 import { MojoPayCashout, type MojoPayCashoutConfig } from '@primemarketpay/provider-mojopay';
 import { resolveGatewayKey } from '@primemarketpay/db';
+import { PaystackClient } from '@primemarketpay/provider-paystack';
 
 export interface RefundSender {
   sendRefund(input: {
@@ -50,6 +51,10 @@ export interface RefundSender {
      * customer twice. When absent, senders mint as before.
      */
     reference?: string;
+    /** Original charge's provider reference (native-refund rails need it). */
+    providerRef?: string;
+    /** Gateway that took the original charge, when known. */
+    providerKey?: string | null;
   }): Promise<CashoutResult>;
 }
 
@@ -97,6 +102,56 @@ export function makeMojoPayRefundSender(cfg: MojoPayCashoutConfig): RefundSender
 }
 
 /**
+ * The Paystack refund sender: native POST /refund against the
+ * ORIGINAL transaction reference. The client is resolved lazily
+ * per send (admin-stored keys can rotate without a restart);
+ * null client = not configured, reported plainly, never faked.
+ * Paystack answers status pending — accepted, settling — which
+ * maps to ok with the refund reference; refund.* webhooks carry
+ * the rest. A duplicate reference answers 409: that refund
+ * already exists, so it is ok, never a second send.
+ */
+export function makePaystackRefundSender(
+  getClient: () => Promise<PaystackClient | null>,
+): RefundSender {
+  return {
+    async sendRefund(input) {
+      if (!input.providerRef) {
+        return { ok: false, pending: false, detail: 'Paystack refund needs the original transaction reference.' };
+      }
+      const client = await getClient().catch(() => null);
+      if (!client || !client.configured) {
+        return { ok: false, pending: false, detail: 'Paystack is not configured — save the secret key in Admin Settings first.' };
+      }
+      try {
+        const res = await client.createRefund({
+          transaction: input.providerRef,
+          amountMinor: input.amountMinor,
+          reference: input.reference,
+          merchantNote: input.description,
+        });
+        console.log(JSON.stringify({
+          level: res.ok ? 'info' : 'warn', msg: '[PM-PAYSTACK] refund answered',
+          transaction: input.providerRef, httpStatus: res.status, message: res.message,
+        }));
+        if (res.ok) {
+          const id = res.data.id;
+          return { ok: true, providerRef: typeof id === 'number' ? `paystack-refund-${id}` : (input.reference ?? input.providerRef) };
+        }
+        if (res.status === 409 || /duplicate|already/i.test(res.message)) {
+          return { ok: true, providerRef: input.reference ?? input.providerRef };
+        }
+        return { ok: false, pending: false, detail: res.message };
+      } catch (err) {
+        // Timeout/transport: the refund may exist. Pending — a
+        // human re-checks; never blindly resent.
+        return { ok: false, pending: true, detail: `Paystack refund outcome unknown: ${String(err)}` };
+      }
+    },
+  };
+}
+
+/**
  * The gateway-routing refund sender (owner order, 2026-10-19):
  * refund sends ride the ACTIVE gateway, resolved at SEND time by the
  * same rule as charges and disbursements — a configured per-sender
@@ -116,6 +171,12 @@ export function makeGatewayRefundSender(deps: {
 }): RefundSender {
   return {
     async sendRefund(input) {
+      // A native refund must go back through the rail that took
+      // the money (Paystack POST /refund names the original
+      // transaction) — origin wins over the active-gateway rule.
+      if (input.providerKey && deps.senders[input.providerKey]) {
+        return deps.senders[input.providerKey]!.sendRefund(input);
+      }
       const active = await deps.resolveActiveGatewayKey().catch(() => null);
       const key = resolveGatewayKey({
         activeGateway: active,
@@ -466,7 +527,20 @@ export async function decideRefund(
   }
   if (!sender) return { outcome: 'sender_unavailable' };
 
+  // Which rail took the original charge? A native refund
+  // (Paystack) must return through it.
+  let originProviderKey: string | null = null;
+  try {
+    const [attempt] = (await sql`
+      SELECT provider_key FROM provider_attempts
+      WHERE provider_ref = ${row.provider_ref} AND operation = 'collection'
+      ORDER BY attempt_number DESC LIMIT 1
+    `) as Array<{ provider_key: string }>;
+    originProviderKey = attempt?.provider_key ?? null;
+  } catch { /* origin unknown — active-gateway rule stands */ }
   const result = await sender.sendRefund({
+    providerRef: row.provider_ref,
+    providerKey: originProviderKey,
     amountMinor: BigInt(row.amount_minor),
     msisdn: row.customer_msisdn.replace(/\D/g, '').startsWith('233')
       ? row.customer_msisdn.replace(/\D/g, '')

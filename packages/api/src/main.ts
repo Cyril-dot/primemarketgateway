@@ -8,16 +8,17 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { neon } from '@neondatabase/serverless';
-import { IdentityRepo, PaymentsRepo, WebhookRepo, AdminRepo, SessionRepo, LedgerRepo, PayoutRepo, Vault, DocumentStore, purgeExpiredDocuments, GATEWAY_FEE_BPS, getActiveGateway, resolveGatewayKey, migrate, directUrl, normalizeCallbackBaseUrl } from '@primemarketpay/db';
+import { IdentityRepo, PaymentsRepo, WebhookRepo, AdminRepo, SessionRepo, LedgerRepo, PayoutRepo, Vault, DocumentStore, purgeExpiredDocuments, GATEWAY_FEE_BPS, getActiveGateway, resolveGatewayKey, migrate, directUrl, normalizeCallbackBaseUrl, getPaystackSettings } from '@primemarketpay/db';
 import { mintApiKey, mintMerchantPublicId } from '@primemarketpay/identity';
 import { SmileIdVendor } from './smile-id.js';
 import { makeCheckoutRechecker, type RecheckOutcome } from './checkout-recheck.js';
-import { buildProviders, describeProviders, ensureYebeckProvider, applyYebeckDefault } from './providers.js';
+import { buildProviders, describeProviders, ensureYebeckProvider, applyYebeckDefault, ensurePaystackProvider, applyPaystackDefault } from './providers.js';
+import { PaystackClient } from '@primemarketpay/provider-paystack';
 import { createApiServer, type AccountHolderCheck } from './server.js';
 import { makeChargeResolutionHandler, type ChargeResolutionStatus } from './phone-guard.js';
 import { BluPayChainCashout, BluPayChainValidation, BluPayPortalFunding, BluPayPortalValidation } from '@primemarketpay/provider-blupay';
 import { MojoPayCashout, MojoPayValidation } from '@primemarketpay/provider-mojopay';
-import { makeBluPayRefundSender, makeGatewayRefundSender, makeMojoPayRefundSender, type RefundSender } from './refunds.js';
+import { makeBluPayRefundSender, makeGatewayRefundSender, makeMojoPayRefundSender, makePaystackRefundSender, type RefundSender } from './refunds.js';
 
 function loadEnv(): void {
   const path = resolve(process.cwd(), '.env');
@@ -310,6 +311,13 @@ export async function main(): Promise<void> {
   // one sender per configured rail, selected at send time by the
   // routing rule. No sender at all → approvals park at 'approved'
   // (sender_unavailable), exactly as before.
+  let vault: Vault | undefined;
+  try {
+    vault = Vault.fromEnv();
+  } catch {
+    console.warn('CREDENTIAL_VAULT_KEY not set — webhook endpoint registration will return 501.');
+  }
+
   const refundSenders: Partial<Record<string, RefundSender>> = {};
   if (BluPayChainCashout.isConfigured(chainValidationCfg)) {
     refundSenders.blupay = makeBluPayRefundSender(chainValidationCfg);
@@ -317,6 +325,17 @@ export async function main(): Promise<void> {
   if (MojoPayCashout.isConfigured(mojopayClientCfg)) {
     refundSenders.mojopay = makeMojoPayRefundSender(mojopayClientCfg);
   }
+  // Paystack native refunds (POST /refund on the original
+  // transaction). Always wired: the client resolves per send from
+  // admin-stored keys (migration 043) or PAYSTACK_SECRET_KEY, and
+  // reports plainly when neither exists — a Paystack-origin refund
+  // must never silently leave on another rail.
+  refundSenders.paystack = makePaystackRefundSender(async () => {
+    const stored = await getPaystackSettings(sql as never, vault ?? null).catch(() => null);
+    const secretKey = stored?.secretKey ?? process.env.PAYSTACK_SECRET_KEY;
+    if (!secretKey) return null;
+    return new PaystackClient({ secretKey, baseUrl: process.env.PAYSTACK_BASE_URL || undefined });
+  });
   const refundSender: RefundSender | null = Object.keys(refundSenders).length > 0
     ? makeGatewayRefundSender({
         senders: refundSenders,
@@ -347,13 +366,6 @@ export async function main(): Promise<void> {
     setInterval(purgeDocuments, 60 * 60 * 1000).unref();
   }
 
-  let vault: Vault | undefined;
-  try {
-    vault = Vault.fromEnv();
-  } catch {
-    console.warn('CREDENTIAL_VAULT_KEY not set — webhook endpoint registration will return 501.');
-  }
-
   // Yebeck (migration 033): register the adapter from admin-stored
   // credentials (or YEBECK_* env) BEFORE the server and its embedded
   // worker start, so both see it in the shared provider map.
@@ -371,6 +383,18 @@ export async function main(): Promise<void> {
   console.log(yebeckRegistration.registered
     ? `yebeck: registered (${yebeckRegistration.source})`
     : `yebeck: not registered — ${yebeckRegistration.error ?? 'not configured'}`);
+
+  // Paystack (migration 043): same fail-closed registration from
+  // admin-stored keys or PAYSTACK_* env. Default follows only when
+  // the toggle names Paystack.
+  const paystackRegistration = await ensurePaystackProvider(built, {
+    sql: sql as never,
+    vault: vault ?? null,
+  });
+  applyPaystackDefault(built, activeGatewayAtBoot === 'paystack');
+  console.log(paystackRegistration.registered
+    ? `[PM-PAYSTACK] registered (${paystackRegistration.source}, mode=${paystackRegistration.mode})`
+    : `[PM-PAYSTACK] not registered — ${paystackRegistration.error ?? 'not configured'}`);
 
   // Account-name lookup for Yebeck disbursements: the registered
   // 'yebeck' provider's lookupAccountName method (its POST
@@ -622,6 +646,16 @@ export async function main(): Promise<void> {
           force: true,
         });
         applyYebeckDefault(built, active === 'yebeck');
+        return result;
+      },
+      reloadPaystackProvider: async () => {
+        const active = await getActiveGateway(sql as never).catch(() => null);
+        const result = await ensurePaystackProvider(built, {
+          sql: sql as never,
+          vault: vault ?? null,
+          force: true,
+        });
+        applyPaystackDefault(built, active === 'paystack');
         return result;
       },
       // Same Yebeck account-name lookup the disbursement endpoint

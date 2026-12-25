@@ -52,6 +52,9 @@
     },
     {
       "path": "../packages/api"
+    },
+    {
+      "path": "../packages/providers/paystack"
     }
   ]
 }

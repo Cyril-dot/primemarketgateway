@@ -1,4 +1,4 @@
-import { LedgerRepo, PaymentsRepo, WebhookRepo, Vault, PayoutRepo, GATEWAY_FEE_BPS, getActiveGateway, payoutsPaused } from '@primemarketpay/db';
+import { LedgerRepo, PaymentsRepo, WebhookRepo, Vault, PayoutRepo, GATEWAY_FEE_BPS, getActiveGateway, payoutsPaused, getPaystackToggles } from '@primemarketpay/db';
 import { RedisQueue, QUEUES } from '@primemarketpay/queue';
 import { CallbackWorker } from './callback-worker.js';
 import { StatusPoller } from './status-poller.js';
@@ -201,6 +201,7 @@ export async function dispatchPayoutNow(
     // the instant dispatch holds while payouts are paused, same
     // as the sweep — independently of the withdrawals switch.
     payoutsPaused: async () => payoutsPaused(deps.sql as never),
+    paystackPayoutsEnabled: async () => (await getPaystackToggles(deps.sql as never)).payoutsEnabled,
     log: (level, msg, fields) => console.log(JSON.stringify({ level, msg, ...fields })),
   });
   await dispatcher.dispatchOne(payout);
@@ -351,6 +352,7 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
       // approved payouts wait, unfailed, until the pause lifts.
       // Independent of the withdrawals switch (requests only).
       payoutsPaused: async () => payoutsPaused(deps.sql as never),
+      paystackPayoutsEnabled: async () => (await getPaystackToggles(deps.sql as never)).payoutsEnabled,
       log: (level, msg, fields) => console.log(JSON.stringify({ level, msg, ...fields })),
     });
 

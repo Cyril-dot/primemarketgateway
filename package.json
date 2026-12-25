@@ -15,6 +15,7 @@
     "packages/providers/blupay",
     "packages/providers/mojopay",
     "packages/providers/yebeck",
+    "packages/providers/paystack",
     "packages/providers/registry",
     "packages/identity",
     "packages/ledger",

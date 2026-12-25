@@ -191,7 +191,7 @@ export function PageHeader({
           <p className="text-[0.9rem] text-[#5B6B61] mt-1.5 max-w-[68ch] leading-relaxed">{children}</p>
         )}
       </div>
-      {actions && <div className="flex items-center gap-2 flex-wrap shrink-0">{actions}</div>}
+      {actions && <div className="flex min-w-0 max-w-full basis-full items-center gap-2 flex-wrap sm:basis-auto">{actions}</div>}
     </div>
   );
 }
@@ -223,7 +223,7 @@ export function SectionCard({
             <h2 className="type-display text-[1.05rem] text-[#0C1210]">{title}</h2>
             {sub && <p className="text-[0.83rem] text-[#5B6B61] mt-0.5 leading-relaxed max-w-[64ch]">{sub}</p>}
           </div>
-          {actions && <div className="flex items-center gap-2 flex-wrap shrink-0">{actions}</div>}
+          {actions && <div className="flex w-full min-w-0 max-w-full basis-full items-center gap-2 flex-wrap sm:w-auto sm:basis-auto">{actions}</div>}
         </div>
       )}
       <div className={pad ? "px-4 sm:px-5 pb-4 sm:pb-5" : ""}>{children}</div>

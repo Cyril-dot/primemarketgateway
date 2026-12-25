@@ -12,5 +12,5 @@ export type { OpsDeps } from './ops.js';
 export { handleApplyRoutes, GHANA_CARD_STEP, ghanaCardRequirements, missingRequirements, submissionBlockers } from './apply.js';
 export type { ApplyDeps, IdentityVendor, MissingRequirement } from './apply.js';
 export { SmileIdVendor } from './smile-id.js';
-export { buildProviders, describeProviders, ensureYebeckProvider, applyYebeckDefault } from './providers.js';
-export { handleRefundRoutes, createRefundRequest, listRefunds, decideRefund, refundReference, makeBluPayRefundSender, makeMojoPayRefundSender, makeGatewayRefundSender, type RefundDeps, type RefundSender, type RefundRow } from './refunds.js';
+export { buildProviders, describeProviders, ensureYebeckProvider, applyYebeckDefault, ensurePaystackProvider, applyPaystackDefault, type BuiltProviders } from './providers.js';
+export { handleRefundRoutes, createRefundRequest, listRefunds, decideRefund, refundReference, makeBluPayRefundSender, makeMojoPayRefundSender, makeGatewayRefundSender, makePaystackRefundSender, type RefundDeps, type RefundSender, type RefundRow } from './refunds.js';

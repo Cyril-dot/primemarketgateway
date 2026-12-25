@@ -1,7 +1,8 @@
 # PrimeMarket Pay — status & TODO
 
 Built locally 24 Dec 2026 from a clone of Cyril-dot/cedilink (main d512514).
-NOT pushed anywhere, NOT live. No primemarket repo existed at build time.
+Repo: Cyril-dot/primemarketgateway (main). Web is deployed by Chuks on Vercel;
+backend API/worker/ingress deployment and provider go-live remain his taps.
 
 ## Brand
 - Palette (Chuks, 24 Dec): RED + GREEN — deep green #052E22 primary
@@ -130,3 +131,43 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   — confirm against sender code.
 - Still open: create Cyril-dot/primemarketpay repo -> push; confirm 1%/5%
   pricing + domain; card/bank charging endpoint; env/deploy; real MoMo test.
+
+## v9 — Paystack gateway option (25 Dec 2026, Chuks's order)
+- Paystack is selectable per method without removing BluPay, MojoPay or Yebeck:
+  MoMo + payouts use the active gateway; Card and Bank have their own routing
+  selects. Selected is active — missing keys or a switched-off toggle disables
+  that method plainly, never silently substitutes another gateway, and provider
+  failures are surfaced verbatim.
+- Collections: Ghana MoMo is a direct prompt to the customer's phone after
+  consent (OTP step only if Paystack asks). Card and Ghana bank use secure
+  Paystack hosted checkout pinned to card / bank_transfer; raw details are never
+  collected on PrimeMarket Pay. Webhook + verify re-query settle the charge and
+  credit the merchant exactly once; duplicate webhooks are replay-safe.
+- Admin Settings -> Paystack gateway: secret/public keys (masked, encrypted at
+  rest, blank keeps current), optional whsec_ webhook signing secret, mode from
+  key prefix, MoMo/card/bank/payout toggles, real Test connection (Paystack
+  balance call), webhook URL copy panel with exact dashboard steps, and ingress
+  callback-token mismatch warning.
+- Admin payout endpoint + panel: readiness shows Ready vs Pending settlement vs
+  Settled not moved vs Paystack balance. Payout opens only on ready payout-account
+  money; pending/unsettled collections never pay out. Endpoint rejects not-ready,
+  insufficient Paystack balance, missing keys and payouts-off plainly. Transfer
+  goes to Ghana MoMo/bank by Paystack, is never blind-resent, and is tracked by
+  verify/webhook. Transfer-approval OTP caveat is shown in admin.
+- Refunds: approved refunds for Paystack-origin payments go back through
+  Paystack against the original transaction; duplicates/ambiguity are not resent.
+- Env fallback placeholders only in .env.example: PAYSTACK_SECRET_KEY,
+  PAYSTACK_PUBLIC_KEY, PAYSTACK_CALLBACK_TOKEN, optional
+  PAYSTACK_WEBHOOK_SECRET and PAYSTACK_BASE_URL. Admin Settings is preferred.
+  Ingress must see the same PAYSTACK_CALLBACK_TOKEN shown in admin.
+- Setup for Chuks: Paystack dashboard -> Settings -> API Keys & Webhooks; copy
+  TEST secret/public keys into Admin Settings -> Paystack gateway; Save; Test
+  connection; copy the webhook URL from admin into Paystack; select Paystack in
+  Gateway routing for MoMo/Card/Bank as wanted; redeploy backend + Vercel; run one
+  small test payment per method and one small ready-money payout before live keys.
+- Honest gaps: backend deploy, webhook registration, real test-key payment/
+  payout/refund proof, pricing confirmation (inherited 1% collection / 5%
+  withdrawal), real domain, and transfer-approval OTP setting are still on Chuks.
+  Payment-link pre-intent card/bank tabs remain not-enabled until an intent exists;
+  hosted checkout card/bank is wired when Paystack is selected/configured.
+

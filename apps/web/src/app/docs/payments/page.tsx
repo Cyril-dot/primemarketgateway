@@ -21,7 +21,8 @@ export default function Payments() {
           [<span key="c"><Pill tone="red">POST</Pill> <Code>{"/v1/payment_intents/{id}/validate"}</Code></span>, "Secret key", "Submit an OTP or PIN for a next_action that asks for one."],
           [<span key="d"><Pill tone="red">POST</Pill> <Code>/v1/verify-number</Code></span>, "Secret key", "Check a MoMo number and get the registered account name before prompting."],
           [<span key="e"><Pill tone="green">GET</Pill> <Code>{"/v1/checkout/{id}?cs={client_secret}"}</Code></span>, "Client secret", "Read the intent from the browser; re-queries the gateway while open."],
-          [<span key="f"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/momo?cs={client_secret}"}</Code></span>, "Client secret", "Send the MoMo prompt after the customer confirms on the consent screen."],
+          [<span key="f"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/momo?cs={client_secret}"}</Code></span>, "Client secret", "Send the direct MoMo prompt after the customer confirms on the consent screen."],
+          [<span key="f2"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/paystack?cs={client_secret}"}</Code></span>, "Client secret", "Start secure hosted card or Ghana bank checkout when Paystack is selected for that method."],
           [<span key="g"><Pill tone="green">GET</Pill> <Code>/v1/banks?country=GH</Code></span>, "Public", "List banks for the disbursement destination picker."],
           [<span key="h"><Pill tone="red">POST</Pill> <Code>/v1/refunds/request</Code></span>, "Public", "Request a refund matched by provider reference and phone."],
           [<span key="i"><Pill tone="green">GET</Pill> <Code>{"/v1/refunds/status/{id}"}</Code></span>, "Public", "Check a refund request's status."],
@@ -51,11 +52,11 @@ export default function Payments() {
           [<Code key="a">amount</Code>, "integer", "yes", <span key="1"><strong>Minor units.</strong> Pesewas for GHS, kobo for NGN — both are 2 decimal places, so GH&#8373; 250.00 and &#8358;250.00 are each written as 25000. Decimals are rejected. No single deposit above 5,000.00 in the charge currency (<Code>amount_above_maximum</Code>); the 3% fee grosses up from there, so the largest prompt a customer can see is 5,150.00.</span>],
           [<Code key="b">currency</Code>, "string", "yes", <span key="2"><Code>GHS</Code> or <Code>NGN</Code>. Defaults to <Code>GHS</Code> if omitted.</span>],
           [<Code key="c">reference</Code>, "string", "yes", "Your own order id. Unique within your account."],
-          [<Code key="d">method</Code>, "string", "yes", <span key="3"><Code>mobile_money</Code> (GHS only), <Code>bank_transfer</Code> (NGN only), <Code>ussd</Code> (NGN only), or <Code>card</Code> (NGN only).</span>],
+          [<Code key="d">method</Code>, "string", "yes", <span key="3"><Code>mobile_money</Code> (GHS), <Code>card</Code> (GHS when Paystack is selected for card; NGN not live), <Code>bank_transfer</Code> (GHS when Paystack is selected for bank; NGN not live), or <Code>ussd</Code> (NGN only, not live).</span>],
           [<Code key="e">network</Code>, "string", "for mobile_money", <span key="4"><Code>MTN</Code>, <Code>TELECEL</Code> or <Code>AIRTELTIGO</Code>. Ghana only — there is no Nigerian equivalent field, see <Code>bank_code</Code> below for the NGN USSD case.</span>],
           [<Code key="k">bank_code</Code>, "string", "for ussd", <span key="6">The customer's own bank's numeric code (e.g. <Code>058</Code> for GTBank), not a mobile network. Fetch valid codes from <Code>GET /v1/banks?country=NG</Code> below and let the customer pick their bank — do not ask them to type this from memory.</span>],
           [<Code key="f">customer.phone</Code>, "string", "for mobile_money", <span key="5">Local or international. <Code>0244123456</Code> and <Code>233244123456</Code> both work.</span>],
-          [<Code key="g">customer.email</Code>, "string", "no", "Pass it when you have it — the receipt goes there."],
+          [<Code key="g">customer.email</Code>, "string", "for GHS card/bank", "Required for hosted card/bank checkout; optional for MoMo. The receipt goes there."],
           [<Code key="h">description</Code>, "string", "no", "Shown to the customer on the prompt where the network supports it."],
           [<Code key="i">return_url</Code>, "string", "no", "Where the browser returns after a recorded failure — after 3 seconds, with a Return now link. After a recorded success the checkout stays on the receipt, with a Start new payment button. Pending or processing payments never redirect. The return is not proof of payment; only a verified succeeded status authorizes fulfilment."],
           [<Code key="j">metadata</Code>, "object", "no", "Round-tripped to your webhook. Strings only."],
@@ -64,26 +65,27 @@ export default function Payments() {
 
       <H3>Method × currency</H3>
       <P>
-        Each payment method is only valid for one currency. Sending <Code>mobile_money</Code> with{" "}
-        <Code>currency: &quot;NGN&quot;</Code>, for example, returns a 400 — mobile money collection for
-        Nigeria (OPay-style wallets) is not wired up yet and is tracked separately from bank
-        transfer/USSD/card. And the NGN methods below validate but cannot complete on the
-        live deployment: no Nigeria gateway is registered there today.
+        Ghana supports mobile money plus admin-enabled card and bank transfer. Sending{" "}
+        <Code>mobile_money</Code> with <Code>currency: &quot;NGN&quot;</Code> returns a 400 —
+        mobile money collection for Nigeria is not wired up. The NGN methods below
+        validate but cannot complete on the live deployment: no Nigeria gateway is
+        registered there today.
       </P>
       <Table
         head={["Currency", "Available methods"]}
         rows={[
-          ["GHS", <span key="1"><Code>mobile_money</Code></span>],
+          ["GHS", <span key="1"><Code>mobile_money</Code>, <Code>card</Code> and <Code>bank_transfer</Code> when Paystack is selected for those methods</span>],
           ["NGN", <span key="2"><Code>bank_transfer</Code>, <Code>ussd</Code>, <Code>card</Code></span>],
         ]}
       />
 
-      <Note tone="warn" title="Card and bank are not enabled yet">
-        The web checkout has designed card and bank tabs, but they sit in an honest
-        “not enabled for this merchant yet” state — no card/bank checkout endpoint is
-        exposed to the web checkout today, and the <Code>card</Code> /{" "}
-        <Code>bank_transfer</Code> methods above are NGN-only and not live (see the
-        Nigeria sections). Mobile money is the collection method to build against.
+      <Note tone="info" title="Card and bank open only when the admin enables them">
+        In Admin Settings, save Paystack test keys first, use Test connection, register
+        the webhook URL in the Paystack dashboard, then select Paystack separately for
+        Card and Bank in Gateway routing. Until then checkout keeps the honest
+        not-enabled state and the API returns a plain <Code>503 gateway_unavailable</Code>.
+        Selected is active — another gateway is never silently substituted, and a
+        provider refusal is returned verbatim.
       </Note>
 
       <H2 id="ghana-example">Ghana — mobile money</H2>
@@ -430,7 +432,8 @@ Content-Type: application/json
       <Endpoint method="GET" path="/v1/checkout/{id}?cs={client_secret}" auth="Client secret" />
       <P>
         Amount, merchant name, method, network, the masked customer hint,{" "}
-        <Code>next_action</Code> and <Code>expires_at</Code>, plus the receipt in GH₵
+        <Code>methods</Code> availability, <Code>momo_flow</Code> (<Code>yebeck</Code> or{" "}
+        <Code>direct</Code>), <Code>next_action</Code> and <Code>expires_at</Code>, plus the receipt in GH₵
         amounts only — <Code>merchant_amount</Code>,{" "}
         <Code>fee_charged_to_customer</Code> and the grossed total. While the charge is
         still open this read also re-queries the gateway (throttled to once per 10
@@ -456,19 +459,40 @@ Content-Type: application/json
         gateway; <Code>410 checkout_expired</Code> when the checkout has expired.
       </P>
 
-      <H3>Send the MoMo prompt</H3>
+      <H3>Send the direct MoMo prompt</H3>
       <Endpoint method="POST" path="/v1/checkout/{id}/momo?cs={client_secret}" auth="Client secret" />
       <Pre label="Request">{`{
   "phone": "0244123456",
-  "network": "MTN"
+  "network": "MTN",
+  "email": "customer@example.com"
 }`}</Pre>
       <P>
-        <Code>201</Code> means <Code>processing</Code> / <Code>await_prompt</Code> — the
-        prompt is out. The body may be empty here too, using the number bound by the
-        account check. <Code>409 already_submitted</Code> when a prompt is already
-        waiting — poll instead, never a second prompt. <Code>410 checkout_expired</Code>{" "}
-        when the checkout has expired. Only this call sends the prompt, and only after
-        the customer confirmed on the consent screen.
+        <Code>201</Code> means the direct prompt is out, normally{" "}
+        <Code>processing</Code> / <Code>await_prompt</Code>. Email is optional for MoMo.
+        When Paystack is the selected MoMo gateway there is no account-name lookup step:
+        consent shows the amount, number and network, then this call sends the prompt
+        straight to the phone. If the provider asks for a code,{" "}
+        <Code>next_action.type</Code> is <Code>submit_otp</Code>.{" "}
+        <Code>409 already_submitted</Code> when a prompt is already waiting — poll
+        instead, never a second prompt. <Code>410 checkout_expired</Code> when the
+        checkout has expired. Only this call sends the prompt, and only after the
+        customer confirmed on the consent screen.
+      </P>
+
+      <H3>Start hosted card or bank checkout</H3>
+      <Endpoint method="POST" path="/v1/checkout/{id}/paystack?cs={client_secret}" auth="Client secret" />
+      <Pre label="Request">{`{
+  "method": "card",
+  "email": "customer@example.com"
+}`}</Pre>
+      <P>
+        Use <Code>method: &quot;card&quot;</Code> or <Code>method: &quot;bank&quot;</Code>.
+        The response carries a <Code>redirect</Code> next action; send the browser to{" "}
+        <Code>next_action.url</Code>. Card and bank details are entered only on that
+        secure hosted page. A repeat call while the hosted page is live returns the same
+        redirect instead of initializing a second transaction. Returning to PrimeMarket
+        Pay is not proof of payment — poll the checkout or wait for the webhook, and
+        fulfil only on verified <Code>succeeded</Code>.
       </P>
 
       <H3>Validate an OTP at checkout</H3>
@@ -499,6 +523,23 @@ Content-Type: application/json
         — <Code>net_minor</Code> is what lands with the recipient, and no commission is
         taken at the send because it was taken at the move.
       </P>
+      <H3>Admin Paystack payout — ready money only</H3>
+      <P>
+        The admin console can disburse through Paystack transfer to Ghana MoMo or bank,
+        but the payout only opens when money is ready for disbursement. Ready means the
+        merchant payout-account balance after amounts already reserved by open payouts.
+        Pending or unsettled collections are shown separately and never pay out; settled
+        money that has not been moved into the payout account is also not ready. The
+        endpoint rejects plainly when funds are not ready, when the Paystack balance
+        cannot cover the amount, or when payouts are switched off. A transfer is never
+        blind-resent: status is tracked by verify/webhook to completion.
+      </P>
+      <Note tone="warn" title="Paystack transfer approvals can require an OTP">
+        If transfer approvals are enabled in the Paystack business settings, a transfer
+        can wait for OTP confirmation and expire if it is not finalized in time. The
+        admin settings page explains the dashboard setting and the finalize path; the
+        payout stays processing until Paystack verifies a final state.
+      </Note>
       <Note tone="warn" title="There is no public payouts API">
         Withdrawals are dashboard operations, authenticated by your signed-in session —
         not by a secret key. There are no <Code>POST /v1/payouts</Code> or{" "}
@@ -511,7 +552,7 @@ Content-Type: application/json
       <H2 id="payment-links">Payment links</H2>
       <P>
         Payment links are created and managed in the dashboard (Payment Links) and
-        shared as a URL — customers pay by mobile money through the same checkout flow,
+        shared as a URL — customers pay through the same checkout flow,
         no integration required. The public link routes are{" "}
         <Code>{"GET /v1/payment_links/{slug}"}</Code> (120 requests per minute per IP)
         and <Code>{"POST /v1/payment_links/{slug}/pay"}</Code> (12 per minute per IP);
@@ -537,7 +578,9 @@ Content-Type: application/json
         <Code>already_requested: true</Code>; no matching succeeded charge returns{" "}
         <Code>404 refund_not_matched</Code>; a bad body returns <Code>400 invalid_input</Code>.
         The refund amount is the charge amount minus the PIN fee. An admin approves it
-        before any money moves.
+        before any money moves. When the original payment came through Paystack, the
+        approved refund is sent back through Paystack against the original transaction;
+        duplicate or ambiguous refund attempts are never blind-resent.
       </P>
       <Endpoint method="GET" path="/v1/refunds/status/{id}" auth="Public — no key" />
       <P>

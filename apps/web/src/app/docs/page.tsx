@@ -79,8 +79,9 @@ export default function DocsIntro() {
             PrimeMarket Pay API
           </h1>
           <p className="mt-4 max-w-[58ch] text-[1.02rem] leading-[1.65] text-white/78">
-            Accept mobile money payments in Ghana through one integration — create an
-            intent, send the customer to checkout, and confirm on a signed webhook.
+            Accept mobile money, card and bank payments in Ghana through one
+            integration — create an intent, send the customer to checkout, and
+            confirm on a signed webhook.
             Amounts in pesewas, idempotent by default, and a timeout is never treated
             as a failure.
           </p>
@@ -116,18 +117,23 @@ export default function DocsIntro() {
 
       <div className="mt-9">
         <Lead>
-          The live gateway is Yebeck for Ghana (mobile money on MTN, Telecel and AT, by
-          direct prompt). There is no Nigeria gateway live on the production API: the
-          Flutterwave adapter and the NGN methods exist in code, but no Nigeria gateway
-          is registered on the live deployment, so an NGN payment cannot complete there.
-          A customer pays through a PrimeMarket Pay checkout page; the money settles
-          into your PrimeMarket Pay balance, and you withdraw it to your own account.
+          Ghana mobile money runs by direct prompt on MTN, Telecel and AT. The
+          platform admin chooses the active MoMo gateway; Paystack is one selectable
+          option alongside the existing gateways, never a silent substitute. Card and
+          Ghana bank transfer can also route through Paystack hosted checkout when the
+          admin selects Paystack for those methods and saves usable keys. There is no
+          Nigeria gateway live on the production API: the Flutterwave adapter and the
+          NGN methods exist in code, but no Nigeria gateway is registered on the live
+          deployment, so an NGN payment cannot complete there. A customer pays through
+          a PrimeMarket Pay checkout page; the money settles into your PrimeMarket Pay
+          balance, and you withdraw it to your own account.
         </Lead>
         <P>
-          Card and bank checkout screens are designed in the web checkout, but card and
-          bank charging are <strong>not enabled yet</strong> — there is no card/bank
-          checkout endpoint exposed to the web checkout today. Build against mobile
-          money, and treat card/bank as coming on the same integration, not as live.
+          Card and bank are <strong>admin-enabled methods</strong>: until Paystack is
+          selected for the method, its keys are saved, and its toggle is on, checkout
+          shows the honest not-enabled state and the API refuses plainly. No other
+          gateway is substituted. Raw card or bank details are never collected on
+          PrimeMarket Pay pages; the customer enters them on the secure hosted page.
         </P>
       </div>
 
@@ -144,7 +150,7 @@ export default function DocsIntro() {
         <DocCard
           icon="checkout"
           title="Checkout"
-          body="Hosted checkout with number verification, a consent screen showing the registered account name, and a direct MoMo prompt. Nothing is prompted before the customer confirms."
+          body="Hosted checkout with a consent screen and a direct MoMo prompt, plus secure hosted card/bank when the admin enables those methods. Nothing is prompted before the customer confirms."
           href="/docs/payments#checkout"
           cta="Checkout reference"
         />
@@ -158,7 +164,7 @@ export default function DocsIntro() {
         <DocCard
           icon="payouts"
           title="Payouts"
-          body="Move settled balance into your payout account, then disburse to mobile money. Dashboard-session operations today — there is no public payouts API."
+          body="Move settled balance into your payout account, then disburse to mobile money or bank. Admin Paystack payouts open only when money is ready for disbursement."
           href="/docs/payments#payouts"
           cta="How payouts work"
         />

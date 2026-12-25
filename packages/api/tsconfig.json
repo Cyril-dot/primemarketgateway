@@ -40,6 +40,12 @@
     },
     {
       "path": "../providers/mojopay"
+    },
+    {
+      "path": "../providers/yebeck"
+    },
+    {
+      "path": "../providers/paystack"
     }
   ]
 }

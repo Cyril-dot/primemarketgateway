@@ -31,13 +31,13 @@ import { handleApplyRoutes, type ApplyDeps } from './apply.js';
 import { handleOpsRoutes, type OpsDeps } from './ops.js';
 import { handlePaymentLinkRoutes } from './payment-links.js';
 import { handleRefundRoutes, type RefundDeps } from './refunds.js';
-import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, resolveGatewayKey } from '@primemarketpay/db';
+import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, resolveGatewayKey, getMethodGateways, getPaystackToggles } from '@primemarketpay/db';
 import { FAIL_LIMIT, getInFlightInitiation, getPhoneBlock, normaliseGhPhone, recordInitiationFailure, type PhoneBlockInfo } from './phone-guard.js';
 import { mintWebhookSecret } from '@primemarketpay/identity';
 import type { PaymentProvider, ProviderContext } from '@primemarketpay/providers-contract';
 import { money, toDecimalString } from '@primemarketpay/providers-contract';
 import { maskPhone, redact } from '@primemarketpay/providers-shared';
-import { ensureYebeckProvider } from './providers.js';
+import { ensureYebeckProvider, ensurePaystackProvider } from './providers.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -822,9 +822,9 @@ async function route(
     // network. Without a stored binding and without a body this
     // still refuses with phone_required — the tolerance alone never
     // invents a number to prompt.
-    let momoBody: { phone?: string; network?: string };
+    let momoBody: { phone?: string; network?: string; email?: string };
     try {
-      momoBody = (await readJsonBodyOrEmpty(req)) as { phone?: string; network?: string };
+      momoBody = (await readJsonBodyOrEmpty(req)) as { phone?: string; network?: string; email?: string };
     } catch {
       return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
     }
@@ -846,7 +846,7 @@ async function route(
       return sendError(res, 400, 'invalid_network', 'network must be MTN, TELECEL or AIRTELTIGO.');
     }
     // From here on the effective values are used, not the raw body.
-    momoBody = { phone: momoPhone, network: momoNetwork };
+    momoBody = { phone: momoPhone, network: momoNetwork, email: momoBody.email };
 
     // NEVER re-initiate over a live or settled attempt (bug fix,
     // 2026-10-08). Re-initiating used to mint a second prompt and
@@ -903,8 +903,37 @@ async function route(
       return sendError(res, 410, 'checkout_expired', 'This checkout has expired. Create a new payment and try again.');
     }
 
-    // Route through the provider
-    const provider = cfg.providers.get(cfg.defaultProviderKey);
+    // Route through the SELECTED MoMo gateway, resolved per
+    // request (migration 043): the active gateway when set —
+    // Paystack selected means the direct MoMo push goes through
+    // Paystack, and if its keys/toggle are missing the method is
+    // disabled plainly, never silently substituted. Unset toggle
+    // keeps the historical default.
+    const momoActive = cfg.resolveActiveGatewayKey
+      ? await cfg.resolveActiveGatewayKey().catch(() => null)
+      : null;
+    let provider = cfg.providers.get(cfg.defaultProviderKey);
+    if (momoActive === 'paystack') {
+      if (!cfg.providers.has('paystack')) {
+        await ensurePaystackProvider(
+          { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+          { sql: (cfg as any).sql, vault: cfg.vault ?? null },
+        ).catch(() => undefined);
+      }
+      const momoToggles = (cfg as any).sql
+        ? await getPaystackToggles((cfg as any).sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
+        : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
+      if (!momoToggles.momoEnabled) {
+        return sendError(res, 503, 'gateway_unavailable', 'MoMo payments via Paystack are switched off. No other gateway was substituted.');
+      }
+      provider = cfg.providers.get('paystack');
+      if (!provider) {
+        return sendError(res, 503, 'gateway_unavailable', 'Paystack is selected but its keys are not saved yet. No other gateway was substituted.');
+      }
+      log('info', '[PM-PAYSTACK] direct MoMo push from checkout', { chargeId: charge.publicId, network: momoBody.network });
+    } else if (momoActive && cfg.providers.has(momoActive)) {
+      provider = cfg.providers.get(momoActive);
+    }
     if (!provider) return sendError(res, 503, 'gateway_unavailable', 'No payment gateway available.');
 
     const newRef    = `${charge.reference}-momo-${Date.now()}`;
@@ -961,7 +990,7 @@ async function route(
         network:        momoBody.network as 'MTN' | 'TELECEL' | 'AIRTELTIGO',
         reference:      newRef,
         description:    intentDescription,
-        customer:       { msisdn: momoBody.phone },
+        customer:       { msisdn: momoBody.phone, email: momoBody.email },
         callbackUrl:    `${callbackBaseUrl}/provider/${provider.key}/callback`,
         returnUrl:      undefined,
         metadata:       {},
@@ -1036,6 +1065,155 @@ async function route(
     return send(res, 201, {
       status:      result.value.status,
       next_action: result.value.nextAction ?? null,
+    });
+  }
+
+  // Public Paystack hosted-checkout route — card / bank.
+  // POST /v1/checkout/:id/paystack?cs=cs_...
+  // Body: { method: "card" | "bank", email: string }
+  // Initializes Paystack hosted checkout pinned to the chosen
+  // channel and returns the authorization_url to redirect to.
+  // Card/bank details are entered on Paystack's page, never here.
+  // Return from that page is not proof of payment — the checkout
+  // poll (verify re-query) and the webhook settle it, credit once.
+  const paystackInitiateMatch = /^\/v1\/checkout\/([A-Za-z0-9_]+)\/paystack$/.exec(path);
+  if (req.method === 'POST' && paystackInitiateMatch) {
+    const psPublicId = paystackInitiateMatch[1];
+    const psUrl = new URL(req.url ?? '/', 'http://localhost');
+    const psCs = psUrl.searchParams.get('cs');
+    if (!psCs) return sendError(res, 401, 'client_secret_required', 'Pass ?cs=cs_... in the URL.');
+    const psIntent = await cfg.payments.findIntentByPublicIdAndSecret(psPublicId, psCs);
+    if (!psIntent) return sendError(res, 404, 'not_found', 'No payment intent found.');
+    let psBody: { method?: string; email?: string };
+    try {
+      psBody = (await readJsonBodyOrEmpty(req)) as { method?: string; email?: string };
+    } catch {
+      return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
+    }
+    const psMethod = psBody.method === 'bank' ? 'bank_transfer' : psBody.method;
+    if (psMethod !== 'card' && psMethod !== 'bank_transfer') {
+      return sendError(res, 400, 'invalid_method', 'method must be card or bank.');
+    }
+    const psEmail = String(psBody.email ?? '').trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(psEmail)) {
+      return sendError(res, 400, 'email_required', 'Enter your email for the receipt.');
+    }
+    const psCharge = await cfg.payments.findChargeByPublicId(psPublicId.replace(/^pi_/, 'chg_'));
+    if (!psCharge) return sendError(res, 404, 'not_found', 'No charge found.');
+    if (psCharge.status === 'succeeded') {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return send(res, 200, { status: psCharge.status, next_action: psCharge.nextAction ?? null });
+    }
+    const psStoredType = (psCharge.nextAction as { type?: string; url?: string } | null)?.type;
+    if ((psCharge.status === 'processing' || psCharge.status === 'requires_action') && psStoredType === 'redirect') {
+      // Hosted page already initialized: hand back the same URL,
+      // never initialize a second transaction over a live one.
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return send(res, 200, { status: psCharge.status, next_action: psCharge.nextAction ?? null });
+    }
+    if (psCharge.status === 'expired') {
+      return sendError(res, 410, 'checkout_expired', 'This checkout has expired. Create a new payment and try again.');
+    }
+    // Selected = active, never substituted.
+    const psSql = (cfg as any).sql;
+    const psGateways = psSql
+      ? await getMethodGateways(psSql).catch(() => ({ cardGateway: null, bankGateway: null }))
+      : { cardGateway: null, bankGateway: null };
+    const psSelected = psMethod === 'card' ? psGateways.cardGateway : psGateways.bankGateway;
+    const psLabel = psMethod === 'card' ? 'Card' : 'Bank';
+    if (psSelected !== 'paystack') {
+      return sendError(res, 503, 'gateway_unavailable', `${psLabel} payments are not enabled yet.`);
+    }
+    if (!cfg.providers.has('paystack')) {
+      await ensurePaystackProvider(
+        { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+        { sql: psSql, vault: cfg.vault ?? null },
+      ).catch(() => undefined);
+    }
+    const psProvider = cfg.providers.get('paystack');
+    if (!psProvider) {
+      return sendError(res, 503, 'gateway_unavailable', 'Paystack is selected but its keys are not saved yet. No other gateway was substituted.');
+    }
+    const psToggles = psSql
+      ? await getPaystackToggles(psSql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
+      : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
+    if (psMethod === 'card' ? !psToggles.cardEnabled : !psToggles.bankEnabled) {
+      return sendError(res, 503, 'gateway_unavailable', `${psLabel} payments via Paystack are switched off. No other gateway was substituted.`);
+    }
+    let psDescription = 'Payment';
+    let psReturnUrl: string | undefined;
+    try {
+      const rows = await psSql`SELECT description, return_url FROM payment_intents WHERE id = ${psCharge.intentId}::uuid LIMIT 1` as Array<{ description: string | null; return_url: string | null }>;
+      psDescription = rows[0]?.description ?? 'Payment';
+      psReturnUrl = rows[0]?.return_url ?? undefined;
+    } catch { /* defaults stand */ }
+    const psRef = `${psCharge.reference}-${psMethod === 'card' ? 'card' : 'bank'}-${Date.now()}`;
+    const psCtx: ProviderContext = {
+      correlationId: psPublicId,
+      log,
+      recordAttempt: (rec) => {
+        void cfg.payments.recordAttempt({
+          chargeId: psCharge.id,
+          merchantId: psCharge.merchantId,
+          mode: psCharge.mode,
+          providerKey: rec.providerKey,
+          adapterVersion: rec.adapterVersion,
+          attemptNumber: rec.attemptNumber,
+          operation: rec.operation,
+          providerRef: rec.providerRef,
+          httpStatus: rec.httpStatus,
+          latencyMs: rec.latencyMs,
+          outcome: rec.outcome,
+          requestBody: rec.requestBody,
+          responseBody: rec.responseBody,
+        }).catch(() => {});
+      },
+      meta: { merchantId: psCharge.merchantId },
+    };
+    log('info', '[PM-PAYSTACK] hosted checkout requested from checkout page', {
+      chargeId: psCharge.publicId, method: psMethod, amountMinor: Number(psCharge.amountMinor),
+    });
+    const psResult = await psProvider.initiateCollection({
+      chargeId: psCharge.publicId,
+      idempotencyKey: psRef,
+      amount: { amount: BigInt(psCharge.amountMinor), currency: psCharge.currency as 'GHS' | 'NGN' },
+      method: psMethod,
+      reference: psRef,
+      description: psDescription,
+      customer: { email: psEmail },
+      callbackUrl: `${cfg.callbackBaseUrl}/provider/paystack/callback`,
+      returnUrl: psReturnUrl,
+      metadata: {},
+    }, psCtx);
+    if (!psResult.ok) {
+      log('error', '[PM-PAYSTACK] hosted checkout initialize rejected', {
+        chargeId: psCharge.publicId, code: psResult.error.code, message: psResult.error.message,
+      });
+      // Provider failure verbatim.
+      return sendError(res, 402, 'payment_failed', psResult.error.message);
+    }
+    await cfg.payments.appendAttemptProviderRef({
+      chargeId: psCharge.id,
+      merchantId: psCharge.merchantId,
+      mode: psCharge.mode,
+      providerKey: 'paystack',
+      adapterVersion: psProvider.version,
+      providerRef: psResult.value.providerRef,
+    }).catch(() => {});
+    if (psResult.value.nextAction) {
+      await cfg.payments.updateIntentNextAction(psIntent.intentId, psResult.value.nextAction).catch(() => {});
+    }
+    try {
+      await cfg.payments.updateChargeStatus(psCharge.id, 'processing');
+    } catch (err) {
+      log('warn', '[PM-PAYSTACK] failed to move charge to processing after initialize (non-fatal)', {
+        chargeId: psCharge.publicId, error: String(err),
+      });
+    }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    return send(res, 201, {
+      status: psResult.value.status,
+      next_action: psResult.value.nextAction ?? null,
     });
   }
 
@@ -1441,11 +1619,64 @@ export async function executeCreateIntent(
     const activeGatewayKey = cfg.resolveActiveGatewayKey
       ? await cfg.resolveActiveGatewayKey().catch(() => null)
       : null;
-    const routedProviderKey = resolveGatewayKey({
+    // Per-method routing (migration 043, owner order 2026-12-25):
+    // MoMo rides the active gateway; GHS card/bank ride their own
+    // selectors (card_gateway / bank_gateway). Selected = active,
+    // never silently substituted: Paystack selected but keys
+    // missing / toggle off / unregistered refuses plainly with
+    // the method disabled, and no other gateway is tried.
+    const refuseGateway = async (message: string) => {
+      await cfg.identity.releaseIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode).catch(() => {});
+      log('warn', '[PM-PAYSTACK] payment refused — gateway not available', { method: body.method, message });
+      return { status: 503, payload: { error: { code: 'gateway_unavailable', message } } };
+    };
+    let routedProviderKey = resolveGatewayKey({
       activeGateway: activeGatewayKey,
       isRegistered: (key) => cfg.providers.has(key),
       defaultKey: cfg.defaultProviderKey,
     });
+    const isGhsCardOrBank = (body.currency ?? 'GHS') === 'GHS'
+      && (body.method === 'card' || body.method === 'bank_transfer');
+    if (isGhsCardOrBank) {
+      const methodGateways = sql
+        ? await getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null }))
+        : { cardGateway: null, bankGateway: null };
+      const selected = body.method === 'card' ? methodGateways.cardGateway : methodGateways.bankGateway;
+      const label = body.method === 'card' ? 'Card' : 'Bank';
+      if (!selected) {
+        return refuseGateway(`${label} payments are not enabled yet. An admin can enable them in Settings → Gateway routing.`);
+      }
+      routedProviderKey = selected;
+    }
+    if (routedProviderKey === 'paystack' || activeGatewayKey === 'paystack') {
+      // Lazy-ensure so keys saved after boot work without reload.
+      if (!cfg.providers.has('paystack')) {
+        await ensurePaystackProvider(
+          { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+          { sql, vault: cfg.vault ?? null },
+        ).catch(() => undefined);
+      }
+      if (activeGatewayKey === 'paystack' && body.method === 'mobile_money') {
+        routedProviderKey = 'paystack';
+      }
+      if (routedProviderKey === 'paystack') {
+        if (!cfg.providers.has('paystack')) {
+          return refuseGateway('Paystack is selected but its keys are not saved yet. An admin must save them in Settings → Paystack. No other gateway was substituted.');
+        }
+        const toggles = sql
+          ? await getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
+          : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
+        const methodOn = body.method === 'mobile_money' ? toggles.momoEnabled
+          : body.method === 'card' ? toggles.cardEnabled
+          : body.method === 'bank_transfer' ? toggles.bankEnabled
+          : false;
+        if (!methodOn) {
+          const label = body.method === 'mobile_money' ? 'MoMo' : body.method === 'card' ? 'Card' : 'Bank';
+          return refuseGateway(`${label} payments via Paystack are switched off in Settings → Paystack. No other gateway was substituted.`);
+        }
+        log('info', '[PM-PAYSTACK] charge routed to Paystack', { method: body.method, merchantId: ctx.merchantId });
+      }
+    }
     // Yebeck defers initiation (2026-11-27): when it is the
     // routed gateway, this function creates the intent + charge
     // WITHOUT calling initiateCollection — charge status
@@ -1460,7 +1691,7 @@ export async function executeCreateIntent(
     // Scoped narrowly to the resolved provider being Yebeck
     // (same resolution as the rest of this path — no new toggle);
     // any other gateway initiates here, exactly as before.
-    const deferInitiation = routedProviderKey === 'yebeck';
+    const deferInitiation = routedProviderKey === 'yebeck' || (routedProviderKey === 'paystack' && body.method === 'mobile_money');
     const accountCheck = cfg.accountHolderCheckForGateway?.(routedProviderKey) ?? cfg.accountHolderCheck;
 
     // Phone blockade (migration 021, owner decision 2026-10-08): a
@@ -1709,7 +1940,7 @@ export async function executeCreateIntent(
         created_at: new Date().toISOString(),
       };
       await cfg.identity.completeIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode, 201, deferredResponse);
-      log('info', 'payment intent created (Yebeck initiation deferred to checkout)', { intentId: created.intentPublicId, merchantId: ctx.merchantPublicId, amount: Number(chargeAmount.amount) });
+      log('info', 'payment intent created (initiation deferred to checkout)', { intentId: created.intentPublicId, merchantId: ctx.merchantPublicId, amount: Number(chargeAmount.amount) });
       return { status: 201, payload: deferredResponse };
     }
 
@@ -1928,8 +2159,12 @@ function validateCreateIntent(b: CreateIntentBody): { code: string; message: str
       return { code: 'bank_code_required', message: 'ussd requires bank_code: your bank\'s numeric code (3+ digits), e.g. "058" for GTBank.' };
     }
   }
-  if (b.method === 'bank_transfer' && currency !== 'NGN') {
-    return { code: 'invalid_method_for_currency', message: 'bank_transfer is only available for NGN.' };
+  // bank_transfer: NGN rides the virtual-account rail; GHS rides
+  // the bank gateway selected in Admin Settings (Paystack hosted
+  // bank_transfer channel, migration 043) — routing below refuses
+  // plainly when no bank gateway is selected.
+  if (b.method === 'bank_transfer' && !['NGN', 'GHS'].includes(currency)) {
+    return { code: 'invalid_method_for_currency', message: 'bank_transfer is only available for GHS or NGN.' };
   }
   return null;
 }
@@ -2190,8 +2425,55 @@ async function getCheckoutIntent(req: IncomingMessage, res: ServerResponse, cfg:
     });
   }
 
+  // Method availability (migration 043): which methods the payer
+  // can actually use right now, and which MoMo flow drives the
+  // prompt. Gateway names stay server-side except the flow kind
+  // the page needs to render the right steps.
+  let methods = { mobile_money: true, card: false, bank: false };
+  let momoFlow: 'yebeck' | 'direct' = 'yebeck';
+  try {
+    const active = cfg.resolveActiveGatewayKey
+      ? await cfg.resolveActiveGatewayKey().catch(() => null)
+      : null;
+    if (active === 'paystack') {
+      if (!cfg.providers.has('paystack')) {
+        await ensurePaystackProvider(
+          { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+          { sql, vault: cfg.vault ?? null },
+        ).catch(() => undefined);
+      }
+      const toggles = sql
+        ? await getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
+        : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
+      const registered = cfg.providers.has('paystack');
+      methods.mobile_money = registered && toggles.momoEnabled;
+      momoFlow = 'direct';
+      const gateways = sql
+        ? await getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null }))
+        : { cardGateway: null, bankGateway: null };
+      methods.card = gateways.cardGateway === 'paystack' && registered && toggles.cardEnabled;
+      methods.bank = gateways.bankGateway === 'paystack' && registered && toggles.bankEnabled;
+    } else if (sql) {
+      const gateways = await getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null }));
+      if (gateways.cardGateway === 'paystack' || gateways.bankGateway === 'paystack') {
+        if (!cfg.providers.has('paystack')) {
+          await ensurePaystackProvider(
+            { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+            { sql, vault: cfg.vault ?? null },
+          ).catch(() => undefined);
+        }
+        const toggles = await getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }));
+        const registered = cfg.providers.has('paystack');
+        methods.card = gateways.cardGateway === 'paystack' && registered && toggles.cardEnabled;
+        methods.bank = gateways.bankGateway === 'paystack' && registered && toggles.bankEnabled;
+      }
+    }
+  } catch { /* availability is advisory; the pay routes enforce */ }
+
   const customerFeeMinor = charge.primemarketpayFeeMinorPinned ?? 0n;
   return send(res, 200, {
+    methods,
+    momo_flow: momoFlow,
     id:            publicId,
     object:        'payment_intent',
     status,

@@ -166,6 +166,21 @@ export class CallbackWorker {
     }
     const event = parsed.value;
 
+    // Non-collection events (Paystack transfer.*/refund.* and any
+    // unrecognised event): recorded above, never treated as a
+    // collection. Payout truth comes from the dispatcher's
+    // pollProcessing re-query (GET /transfer/verify); refund truth
+    // from the refund row. Crediting a collection ledger entry off
+    // a transfer event would pay the merchant twice.
+    if (event.kind !== 'collection') {
+      this.log('info', '[PM-PAYSTACK] non-collection callback recorded', {
+        providerKey: p.providerKey, kind: event.kind,
+        providerRef: event.providerRef, status: event.status,
+      });
+      await this.deps.payments.markCallbackProcessed(rawCallbackId, null, `${event.kind} event`);
+      return { kind: 'ignored', reason: `${event.kind} event recorded` };
+    }
+
     // 4. Find the charge.
     const charge = await this.deps.payments.findChargeByProviderRef(p.providerKey, event.providerRef);
     if (!charge) {

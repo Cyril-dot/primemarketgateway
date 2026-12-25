@@ -17,9 +17,10 @@ import { GoldCoin } from "./GoldCoin";
  *
  * One component owns the flow so the two pages can never drift
  * apart: the amount hero (principal + service fee + total, in
- * GH₵ only, never a %), the MoMo form, verify → consent → prompt
- * → poll, waiting, success and failure. The payer never sees the
- * gateway's name anywhere, and no fee percentage is ever printed.
+ * GH₵ only, never a %), the MoMo form, consent → direct prompt
+ * → poll, hosted card/bank when enabled, waiting, success and
+ * failure. The payer never sees the gateway's name on the MoMo
+ * screen, and no fee percentage is ever printed.
  *
  * Lifecycle: created (intent exists, nothing submitted) ->
  * processing (prompt sent, awaiting PIN — do not create another
@@ -31,12 +32,12 @@ import { GoldCoin } from "./GoldCoin";
  * the server re-checks the gateway at most once per 3s per
  * charge, so a 2s poll is the fastest useful cadence).
  *
- * Flow, all in place — no hosted redirect anywhere:
- *   1. details: phone + network ->
- *      POST ${API_BASE}/v1/checkout/[id]/yebeck (201) looks the
- *      number up and returns the registered account name.
- *   2. consent: the payer checks the amount, the account name and
- *      the number, then confirms.
+ * MoMo flow, all in place — direct prompt, no hosted redirect:
+ *   1. details: phone + network. The Yebeck flow looks the number
+ *      up and returns the registered account name; the direct
+ *      Paystack flow skips that lookup.
+ *   2. consent: the payer checks the amount and number (plus the
+ *      account name when the lookup supplied one), then confirms.
  *   3. Confirm -> POST ${API_BASE}/v1/checkout/[id]/momo, which
  *      sends the prompt straight to the payer's phone -> waiting
  *      screen. The prompt is only sent after the payer confirms —
@@ -84,9 +85,11 @@ import { GoldCoin } from "./GoldCoin";
  * PrimeMarket red #D92D20 + deep green #052E22 on mint. Merchant
  * header + amount summary (branded coin inline, receipt rows) in
  * the deep-green panel; MoMo/Card/Bank tabs in the white form
- * card — MoMo live, card/bank designed + validated with an honest
- * not-enabled state (charging endpoint not wired, never a fake
- * charge). Step trail, trust footer, sticky mobile pay bar.
+ * card — method availability comes from the checkout API. MoMo is
+ * a direct prompt; card/bank use secure hosted checkout when the
+ * admin has selected and configured that rail, and keep the honest
+ * not-enabled state otherwise. Raw card/bank details are never
+ * collected here. Step trail, trust footer, sticky mobile pay bar.
  */
 
 interface Checkout {
@@ -108,6 +111,13 @@ interface Checkout {
       Absent on old intents — the hero then shows the total only. */
   merchant_amount?: number | null;
   fee_charged_to_customer?: number | null;
+  /** Live method availability from GET /v1/checkout/:id. Absent on
+      older API responses — MoMo then stays available and card/bank
+      keep their honest not-enabled state. */
+  methods?: { mobile_money: boolean; card: boolean; bank: boolean };
+  /** "yebeck" verifies the registered name first; "direct" sends
+      the MoMo prompt straight to the phone after consent. */
+  momo_flow?: "yebeck" | "direct";
   next_action: {
     type?: string;
     url?: string;
@@ -120,6 +130,8 @@ interface Checkout {
     expiresAt?: string;
     expires_at?: string;
     flw_ref?: string;
+    hint?: string;
+    message?: string;
   } | null;
   return_url: string | null;
   /** The payment link this intent was created from, when it was
@@ -192,6 +204,8 @@ function demoCheckout(id: string): Checkout {
     customer_hint: null,
     merchant_amount: 9800,
     fee_charged_to_customer: 200,
+    methods: { mobile_money: true, card: false, bank: false },
+    momo_flow: "yebeck",
     next_action: null,
     return_url: null,
     expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
@@ -655,6 +669,25 @@ function Body({ data, cs, onRefresh, isReturn, demo, direct, onDirectChange, onH
     autoVerifyStored,
   };
 
+  // A provider OTP step or an already-initialized hosted checkout
+  // outranks the generic waiting screen, including after a reload.
+  // Returning from hosted checkout is different: that return is not
+  // proof of payment, so the verified-status waiting screen stands.
+  if (
+    (data.status === "requires_action" || data.status === "processing") &&
+    data.next_action?.type === "submit_otp"
+  ) {
+    return <OtpCard data={data} cs={cs} onRefresh={onRefresh} />;
+  }
+  if (
+    !isReturn &&
+    (data.status === "requires_action" || data.status === "processing") &&
+    data.next_action?.type === "redirect" &&
+    data.next_action.url
+  ) {
+    return <RedirectCard data={data} url={data.next_action.url} onRefresh={onRefresh} />;
+  }
+
   switch (data.status) {
     case "succeeded":
       return <SucceededCard data={data} onStartNew={onStartNew && canStartNew(data) ? () => onStartNew(data) : undefined} />;
@@ -869,6 +902,142 @@ function WaitingCard({ merchantName, onRefresh, isReturn, promptExpiresAt = null
 }
 
 /* ------------------------------------------------------------------ *
+ * OTP + hosted-checkout continuation
+ * ------------------------------------------------------------------ */
+
+function OtpCard({ data, cs, hint, onRefresh, onDone }: {
+  data: Checkout;
+  cs: string | undefined;
+  hint?: string | null;
+  onRefresh: () => void;
+  onDone?: () => void;
+}) {
+  const [otp, setOtp] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cleanOtp = otp.trim();
+  const canSubmit = !busy && /^[A-Za-z0-9]{4,10}$/.test(cleanOtp);
+
+  const submit = async () => {
+    if (!canSubmit) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`${API_BASE}/v1/checkout/${data.id}/validate?cs=${encodeURIComponent(cs ?? "")}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ otp: cleanOtp }),
+      });
+      let body: {
+        status?: string;
+        next_action?: { type?: string; url?: string } | null;
+        error?: { message?: string };
+      } | null = null;
+      try { body = await res.json(); } catch { body = null; }
+      if (!res.ok || !body) {
+        setError(body?.error?.message || "That code couldn't be accepted. Check it and try again — nothing has been taken.");
+        return;
+      }
+      if (body.next_action?.type === "redirect" && body.next_action.url) {
+        window.location.assign(body.next_action.url);
+        return;
+      }
+      onDone?.();
+      onRefresh();
+    } catch {
+      setError("Couldn't reach the payment service. Check your connection and try again — nothing has been taken.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-[24px] p-5 sm:p-6 border border-[#DCE5DF] shadow-[0_24px_48px_-28px_rgba(5,46,34,0.35)]">
+      <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[#052E22] text-[#6CE9A6]">
+        <Lock size={22} weight="bold" aria-hidden="true" />
+      </span>
+      <h1 className="type-display text-[1.3rem] text-[#0C1210] mt-4">Enter the code sent to you</h1>
+      <p className="text-[0.95rem] text-[#55645C] leading-relaxed mt-1.5">
+        {hint || data.next_action?.message || "Your payment provider asked for a one-time code to continue this payment."}
+      </p>
+      <p className="mt-3 text-[0.92rem] font-semibold text-[#052E22]">
+        {amountString(data.amount_minor, data.currency)} to {data.merchant_name}
+      </p>
+      <label htmlFor="checkout-otp" className="block text-[0.9rem] font-bold text-[#0C1210] mt-5 mb-1.5">
+        One-time code
+      </label>
+      <input
+        id="checkout-otp"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        placeholder="Enter code"
+        value={otp}
+        onChange={(e) => { setOtp(e.target.value.replace(/[^A-Za-z0-9]/g, "").slice(0, 10)); setError(null); }}
+        onKeyDown={(e) => { if (e.key === "Enter") void submit(); }}
+        aria-invalid={error ? true : undefined}
+        className="w-full min-h-[54px] rounded-xl border border-[#D5E0D9] bg-[#FBFDFC] px-4 py-3.5 text-center type-mono text-[1.25rem] tracking-[0.28em] text-[#0C1210] placeholder:text-[0.95rem] placeholder:tracking-normal placeholder:text-[#8A978F] outline-none transition-all focus:border-[#0A7C42] focus:bg-white focus:ring-4 focus:ring-[#0A7C42]/15"
+      />
+      {error && (
+        <p className="flex items-start gap-2 text-[0.92rem] font-medium text-[#B42318] bg-[#FEF3F2] border border-[#F5C6C2] rounded-xl px-3.5 py-2.5 mt-4" role="alert">
+          <WarningCircle size={17} weight="fill" aria-hidden="true" className="mt-0.5 shrink-0" />{error}
+        </p>
+      )}
+      <button
+        type="button"
+        onClick={() => void submit()}
+        disabled={!canSubmit}
+        className="w-full py-4 min-h-[54px] rounded-[14px] bg-[#052E22] hover:bg-[#0A7C42] text-white type-label text-[1rem] transition-all active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-[0_14px_28px_-14px_rgba(5,46,34,0.6)] inline-flex items-center justify-center gap-2 mt-5"
+      >
+        {busy && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" aria-hidden="true" />}
+        {busy ? "Checking code…" : "Continue payment"}
+        {!busy && <ArrowRight size={17} weight="bold" aria-hidden="true" />}
+      </button>
+      <p className="flex items-center justify-center gap-1.5 text-[0.88rem] text-[#55645C] text-center leading-relaxed mt-3">
+        <ShieldCheck size={15} weight="bold" className="shrink-0 text-[#0A7C42]" aria-hidden="true" />
+        Never share this code with anyone calling or messaging you.
+      </p>
+    </div>
+  );
+}
+
+function RedirectCard({ data, url, onRefresh }: {
+  data: Checkout;
+  url: string;
+  onRefresh: () => void;
+}) {
+  const [checking, setChecking] = useState(false);
+  return (
+    <StatusCard tone="wait">
+      <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-[#052E22] text-[#6CE9A6]">
+        <Lock size={26} weight="bold" aria-hidden="true" />
+      </span>
+      <h1 className="type-display text-[1.3rem] text-[#052E22] mt-4 mb-1.5">Continue to secure payment</h1>
+      <p className="text-[0.95rem] text-[#3E4F45] leading-relaxed max-w-[42ch] mx-auto">
+        Your {amountString(data.amount_minor, data.currency)} payment to {data.merchant_name} is ready.
+        Card or bank details are entered only on the secure payment page — never here.
+      </p>
+      <a
+        href={url}
+        className="mt-5 inline-flex w-full items-center justify-center gap-2 px-6 py-4 min-h-[54px] rounded-[14px] bg-[#052E22] text-white type-label text-[1rem] hover:bg-[#0A7C42] transition-colors shadow-[0_14px_28px_-14px_rgba(5,46,34,0.6)]"
+      >
+        Continue securely <ArrowRight size={17} weight="bold" aria-hidden="true" />
+      </a>
+      <button
+        type="button"
+        onClick={async () => { setChecking(true); await onRefresh(); setChecking(false); }}
+        disabled={checking}
+        className="mt-2.5 inline-flex w-full items-center justify-center gap-2 px-6 py-3.5 min-h-[50px] rounded-[14px] border border-[#B9CFC2] bg-white text-[#052E22] type-label text-[0.95rem] hover:border-[#0A7C42] hover:bg-[#F2F8F4] transition-colors disabled:opacity-50 cursor-pointer"
+      >
+        {checking ? "Checking…" : "I already paid — check status"}
+      </button>
+      <p className="text-[0.88rem] text-[#55645C] leading-relaxed mt-4 max-w-[42ch] mx-auto">
+        Coming back to this page is not proof of payment. Success shows only after the payment is verified.
+      </p>
+    </StatusCard>
+  );
+}
+
+/* ------------------------------------------------------------------ *
  * Direct waiting — the MoMo prompt is on the payer's phone. The
  * payment stays processing until the poll verifies it successful
  * or failed; nothing here starts a new charge. After the poll
@@ -1022,7 +1191,7 @@ function normalizePhone(raw: string): string | null {
   return null;
 }
 
-type FormStep = "details" | "consent" | "waiting" | "paused" | "expired";
+type FormStep = "details" | "consent" | "otp" | "waiting" | "paused" | "expired";
 
 function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyPhone, autoVerifyNetwork, autoVerifyStored, onDirectChange, onRefresh, onHoldPollChange }: {
   data: Checkout;
@@ -1063,7 +1232,13 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
   const [err, setErr] = useState<string | null>(null);
   const [submitErr, setSubmitErr] = useState<string | null>(null);
   const [busyCooldown, setBusyCooldown] = useState(false);
-  const [method, setMethod] = useState<"momo" | "card" | "bank">("momo");
+  const methods = data.methods ?? { mobile_money: true, card: false, bank: false };
+  const directFlow = data.momo_flow === "direct";
+  const [method, setMethod] = useState<"momo" | "card" | "bank">(
+    methods.mobile_money ? "momo" : methods.card ? "card" : methods.bank ? "bank" : "momo",
+  );
+  const [email, setEmail] = useState("");
+  const [otpHint, setOtpHint] = useState<string | null>(null);
   const reduced = useReducedMotion();
 
   const normalizedPhone = normalizePhone(phone);
@@ -1076,7 +1251,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
   // before the payer can confirm. The hold lifts the moment the
   // step leaves consent (or loading ends).
   useEffect(() => {
-    onHoldPollChange(step === "consent" || loading);
+    onHoldPollChange(step === "consent" || step === "otp" || loading);
   }, [step, loading, onHoldPollChange]);
 
   // Auto-pick the network from the number's prefix until the payer
@@ -1100,6 +1275,15 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
       // Demo preview: there is no backend behind the proxy, so say
       // so straight away instead of waiting on a dead connection.
       setErr("Checkout isn't live yet — the payment service isn't connected. No money has been taken.");
+      setLoading(false);
+      return;
+    }
+    if (directFlow) {
+      // Direct MoMo push: no account-name lookup exists on this
+      // rail. Consent still shows the exact amount, number and
+      // network before the prompt is sent.
+      setVerified({ accountName: null, phone: normalizedPhone!, network: networkSel });
+      setStep("consent");
       setLoading(false);
       return;
     }
@@ -1287,17 +1471,25 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
   runVerifyStoredRef.current = runVerifyStored;
   const storedAutoVerifiedRef = useRef(false);
   useEffect(() => {
-    if (!autoVerifyStored || storedAutoVerifiedRef.current) return;
+    if (directFlow || !autoVerifyStored || storedAutoVerifiedRef.current) return;
     if (!data.network || !data.customer_hint) return;
     if (step !== "details" || verified) return;
     storedAutoVerifiedRef.current = true;
     void runVerifyStoredRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoVerifyStored, data.network, data.customer_hint, step, verified]);
+  }, [directFlow, autoVerifyStored, data.network, data.customer_hint, step, verified]);
 
   const handlePay = async () => {
+    if (!methods.mobile_money) {
+      setErr("Mobile Money is not available for this payment right now. Nothing has been taken.");
+      return;
+    }
     if (!normalizedPhone) {
       setErr("Enter your mobile money number — 10 digits starting with 0.");
+      return;
+    }
+    if (email.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) {
+      setErr("Enter a valid email for the receipt, or leave it blank.");
       return;
     }
     await runVerify();
@@ -1315,11 +1507,12 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
       const res = await fetch(`${API_BASE}/v1/checkout/${data.id}/momo?cs=${encodeURIComponent(cs ?? "")}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: normalizedPhone, network: networkSel }),
+        body: JSON.stringify({ phone: normalizedPhone, network: networkSel, ...(email.trim() ? { email: email.trim() } : {}) }),
       });
       let body: {
         status?: string;
         already_submitted?: boolean;
+        next_action?: { type?: string; url?: string; hint?: string; message?: string } | null;
         error?: { code?: string; message?: string };
       } | null = null;
       try {
@@ -1350,6 +1543,15 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
         setSubmitErr(message || "The prompt couldn't be sent. Check the number and try again — nothing has been taken.");
         return;
       }
+      if (body.next_action?.type === "submit_otp") {
+        setOtpHint(body.next_action.message ?? body.next_action.hint ?? null);
+        setStep("otp");
+        return;
+      }
+      if (body.next_action?.type === "redirect" && body.next_action.url) {
+        window.location.assign(body.next_action.url);
+        return;
+      }
       if (typeof body.status === "string") {
         // processing (fresh or already submitted) — straight to
         // the waiting screen, never a second charge. A terminal
@@ -1375,11 +1577,11 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
   const payLabel = busyCooldown
     ? "Network busy — try again shortly"
     : loading
-      ? "Checking the number…"
+      ? directFlow ? "Preparing confirmation…" : "Checking the number…"
       : "Continue";
   const payButtonCls =
     "w-full py-4 min-h-[54px] rounded-[14px] bg-[#052E22] hover:bg-[#0A7C42] text-white type-label text-[1rem] transition-all active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-[0_14px_28px_-14px_rgba(5,46,34,0.6)] inline-flex items-center justify-center gap-2";
-  const canPay = !loading && !busyCooldown && normalizedPhone !== null;
+  const canPay = !loading && !busyCooldown && methods.mobile_money && normalizedPhone !== null;
 
   let content: React.ReactNode;
 
@@ -1397,6 +1599,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
         ? [["Account name", verified.accountName, false] as [string, string, boolean]]
         : []),
       ["Number", `${normalizedPhone} (${networkFull})`, false],
+      ...(email.trim() ? [["Receipt email", email.trim(), false] as [string, string, boolean]] : []),
     ];
     content = (
       <div className="flex flex-col gap-3">
@@ -1406,7 +1609,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
           <p className="text-[0.95rem] text-[#55645C] leading-relaxed mt-1.5">
             A prompt for <span className="font-bold text-[#0C1210]">{amountString(data.amount_minor, data.currency)}</span> will
             be sent to <span className="font-bold text-[#0C1210]">{normalizedPhone}</span> ({networkFull}).
-            Approve it on your phone with your MoMo PIN.
+            Approve it on your phone with your MoMo PIN{directFlow ? " within 3 minutes" : ""}.
           </p>
           {verified.accountName && (
             <div className="mt-4 flex items-center gap-3 rounded-2xl border border-[#BFE3D2] bg-[#EAF6F0] px-4 py-3">
@@ -1452,6 +1655,22 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
           </p>
         </div>
       </div>
+    );
+  } else if (step === "otp" && verified) {
+    content = (
+      <OtpCard
+        data={data}
+        cs={cs}
+        hint={otpHint}
+        onRefresh={onRefresh}
+        onDone={() => {
+          const now = Date.now();
+          setSubmittedAt(now);
+          setAlreadySubmitted(false);
+          onDirectChange({ totalMinor: data.amount_minor, phone: normalizedPhone ?? phone, network: networkSel, submittedAt: now, alreadySubmitted: false });
+          setStep("waiting");
+        }}
+      />
     );
   } else if (step === "waiting" && verified) {
     /* --- Waiting: the prompt is on the phone --- */
@@ -1512,28 +1731,46 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
       </StatusCard>
     );
   } else {
-    /* --- Details: method tabs; MoMo number + network is live,
-           card/bank are designed with an honest not-enabled state --- */
+    /* --- Details: method tabs driven by live availability. MoMo
+           is a direct prompt; card/bank are secure hosted checkout
+           when enabled, otherwise an honest not-enabled state. --- */
     content = (
       <div className="flex flex-col gap-3 pb-28 sm:pb-0">
         <div className="bg-white rounded-[24px] border border-[#DCE5DF] px-5 py-6 sm:px-6 shadow-[0_24px_48px_-28px_rgba(5,46,34,0.35)]">
           <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-[#EEF4F0]" role="tablist" aria-label="Payment method">
             {([
-              ["momo", "MoMo", "Mobile Money", DeviceMobile],
-              ["card", "Card", "Card", CreditCard],
-              ["bank", "Bank", "Bank transfer", Bank],
-            ] as const).map(([k, label, full, Icon]) => (
-              <button key={k} type="button" role="tab" aria-selected={method === k} aria-label={full} onClick={() => setMethod(k)}
-                className={`relative flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl px-1 py-2.5 text-[0.92rem] font-bold transition-all cursor-pointer ${method === k ? "bg-[#052E22] text-white shadow-[0_8px_18px_-10px_rgba(5,46,34,0.7)]" : "text-[#55645C] hover:text-[#052E22] hover:bg-white"}`}>
-                <Icon size={17} weight="bold" aria-hidden="true" className="shrink-0" />
-                {label}
+              ["momo", "MoMo", "Mobile Money", DeviceMobile, methods.mobile_money],
+              ["card", "Card", "Card", CreditCard, methods.card],
+              ["bank", "Bank", "Bank transfer", Bank, methods.bank],
+            ] as const).map(([k, label, full, Icon, available]) => (
+              <button key={k} type="button" role="tab" aria-selected={method === k} aria-label={available ? full : `${full} unavailable`} onClick={() => setMethod(k)}
+                className={`relative flex min-h-[46px] items-center justify-center gap-1 rounded-xl px-1 py-2.5 text-[0.9rem] font-bold transition-all cursor-pointer ${method === k ? "bg-[#052E22] text-white shadow-[0_8px_18px_-10px_rgba(5,46,34,0.7)]" : available ? "text-[#55645C] hover:text-[#052E22] hover:bg-white" : "text-[#8A978F] hover:bg-white"}`}>
+                <Icon size={16} weight="bold" aria-hidden="true" className="shrink-0" />
+                <span className="whitespace-nowrap">{label}</span>
+                {!available && <span className="rounded-full bg-[#FDF6E3] px-1.5 py-0.5 text-[0.62rem] font-bold uppercase tracking-wide text-[#7A5510]">Off</span>}
                 {method === k && <span aria-hidden="true" className="absolute bottom-1 h-[3px] w-5 rounded-full bg-[#D92D20]" />}
               </button>
             ))}
           </div>
           {method !== "momo" ? (
             <div className="mt-6">
-              <CardBankForm method={method} amountLabel={amountString(data.amount_minor, data.currency)} merchantName={data.merchant_name} reference={data.reference} />
+              <CardBankForm
+                method={method}
+                amountLabel={amountString(data.amount_minor, data.currency)}
+                merchantName={data.merchant_name}
+                reference={data.reference}
+                enabled={method === "card" ? methods.card : methods.bank}
+                checkoutId={data.id}
+                cs={cs}
+                demo={demo}
+              />
+            </div>
+          ) : !methods.mobile_money ? (
+            <div className="mt-6 rounded-2xl border border-[#E8A13A]/50 bg-[#FDF6E3] px-4 py-4" role="status">
+              <p className="flex items-start gap-2 text-[0.95rem] font-semibold leading-relaxed text-[#7A5510]">
+                <WarningCircle size={18} weight="fill" aria-hidden="true" className="mt-0.5 shrink-0" />
+                <span>Mobile Money is not available for this payment right now. Nothing has been taken{methods.card || methods.bank ? " — choose Card or Bank above." : "."}</span>
+              </p>
             </div>
           ) : (<>
           <div className="mt-6">
@@ -1563,7 +1800,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
               <CheckCircle size={19} weight="fill" className="mr-3 shrink-0 text-[#0A7C42]" aria-hidden="true" />
             )}
           </div>
-          <p className="mt-1.5 text-[0.8rem] text-[#55645C]">The number the prompt will be sent to. We check the registered name next.</p>
+          <p className="mt-1.5 text-[0.8rem] text-[#55645C]">{directFlow ? "The prompt will be sent straight to this number after you confirm." : "The number the prompt will be sent to. We check the registered name next."}</p>
           </Rise>
           <Rise delay={0.12}>
           <p className="text-[0.9rem] font-bold text-[#0C1210] mt-5 mb-1.5" id="checkout-network-label">
@@ -1592,6 +1829,21 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
             ))}
           </div>
           </Rise>
+          <Rise delay={0.16}>
+          <label htmlFor="checkout-email" className="block text-[0.9rem] font-bold text-[#0C1210] mt-5 mb-1.5">
+            Email for receipt <span className="font-semibold text-[#55645C]">(optional)</span>
+          </label>
+          <input
+            id="checkout-email"
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            value={email}
+            onChange={(e) => { setEmail(e.target.value); setErr(null); }}
+            className="w-full min-h-[50px] rounded-xl border border-[#D5E0D9] bg-[#FBFDFC] px-3.5 py-3 text-[1rem] text-[#0C1210] placeholder:text-[#8A978F] outline-none transition-all hover:border-[#B9CFC2] focus:border-[#0A7C42] focus:bg-white focus:ring-4 focus:ring-[#0A7C42]/15"
+          />
+          </Rise>
           <Rise delay={0.19}>
           {err && (
             <p className="flex items-start gap-2 text-[0.92rem] font-medium text-[#B42318] bg-[#FEF3F2] border border-[#F5C6C2] rounded-xl px-3.5 py-2.5 mt-4" role="alert">
@@ -1607,7 +1859,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
           </button>
           <p className="flex items-center justify-center gap-1.5 text-[0.88rem] text-[#55645C] text-center leading-relaxed mt-3">
             <DeviceMobile size={15} weight="bold" className="shrink-0 text-[#0A7C42]" aria-hidden="true" />
-            We&apos;ll check the name first — the prompt is only sent after you confirm.
+            {directFlow ? "You confirm the amount and number first — then the prompt goes straight to your phone." : "We’ll check the name first — the prompt is only sent after you confirm."}
           </p>
           </Rise>
           </>)}
@@ -1617,7 +1869,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
 
         {/* Sticky pay action — small screens only; the total and
             the same button, pinned where the thumb already is. */}
-        {method === "momo" && (
+        {method === "momo" && methods.mobile_money && (
           <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#DCE5DF] bg-white/95 backdrop-blur px-4 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))] shadow-[0_-12px_32px_-16px_rgba(5,46,34,0.35)]">
             <div className="mx-auto flex w-full max-w-[480px] items-center gap-3">
               <span className="shrink-0">
@@ -1835,17 +2087,26 @@ function ClockIcon() {
  *  validates locally (Luhn, expiry in the future, account shape),
  *  shows the not-enabled state up front, and on submit says so
  *  plainly — it never fakes a charge or a success screen, and it
- *  never sends card/bank details anywhere. Exported for the
- *  payment-link page so both surfaces share one honest form. */
-export function CardBankForm({ method, amountLabel, merchantName, reference }: {
+ *  never sends card/bank details anywhere. When enabled, this
+ *  component collects only an email and redirects to secure hosted
+ *  checkout; raw details are entered there, never here. Exported
+ *  for the payment-link page so both surfaces share one honest form. */
+export function CardBankForm({ method, amountLabel, merchantName, reference, enabled = false, checkoutId, cs, demo = false }: {
   method: "card" | "bank";
   amountLabel: string;
   merchantName: string;
   reference?: string;
+  enabled?: boolean;
+  checkoutId?: string;
+  cs?: string;
+  demo?: boolean;
 }) {
   const [fields, setFields] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<string | null>(null);
+  const [hostedEmail, setHostedEmail] = useState("");
+  const [hostedBusy, setHostedBusy] = useState(false);
+  const [hostedError, setHostedError] = useState<string | null>(null);
 
   const formatNumber = (v: string) => v.replace(/\D/g, "").slice(0, 19).replace(/(\d{4})(?=\d)/g, "$1 ");
   const formatExpiry = (v: string) => {
@@ -1910,6 +2171,127 @@ export function CardBankForm({ method, amountLabel, merchantName, reference }: {
   const labelCls = "block text-[0.9rem] font-bold text-[#0C1210] mb-1.5 mt-4 first:mt-0";
   const errCls = "flex items-center gap-1.5 text-[0.8rem] font-medium text-[#B42318] mt-1.5";
   const brand = /^4/.test(fields.number ?? "") ? "VISA" : /^5[1-5]|^2[2-7]/.test(fields.number ?? "") ? "Mastercard" : "Card";
+
+  if (enabled) {
+    const label = method === "card" ? "Card" : "Bank transfer";
+    const startHosted = async () => {
+      const cleanEmail = hostedEmail.trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) {
+        setHostedError("Enter your email for the receipt.");
+        return;
+      }
+      if (demo || !checkoutId) {
+        setHostedError("Checkout isn't live yet — the payment service isn't connected. No money has been taken.");
+        return;
+      }
+      setHostedBusy(true);
+      setHostedError(null);
+      try {
+        const res = await fetch(`${API_BASE}/v1/checkout/${checkoutId}/paystack?cs=${encodeURIComponent(cs ?? "")}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ method, email: cleanEmail }),
+        });
+        let body: {
+          status?: string;
+          next_action?: { type?: string; url?: string } | null;
+          error?: { message?: string };
+        } | null = null;
+        try { body = await res.json(); } catch { body = null; }
+        if (!res.ok || !body) {
+          setHostedError(body?.error?.message || "Secure checkout couldn't be started. Nothing has been taken.");
+          return;
+        }
+        if (body.next_action?.url) {
+          window.location.assign(body.next_action.url);
+          return;
+        }
+        if (body.status === "succeeded") {
+          window.location.reload();
+          return;
+        }
+        setHostedError("Secure checkout couldn't be started. Nothing has been taken.");
+      } catch {
+        setHostedError("Couldn't reach the payment service. Check your connection and try again — nothing has been taken.");
+      } finally {
+        setHostedBusy(false);
+      }
+    };
+
+    return (
+      <div>
+        <div className="relative overflow-hidden rounded-[20px] bg-[#052E22] px-5 py-5 text-white shadow-[0_20px_40px_-20px_rgba(5,46,34,0.65)]">
+          <div className="bg-dotgrid absolute inset-0 opacity-40 [mask-image:radial-gradient(ellipse_80%_80%_at_80%_0%,black,transparent)]" />
+          <div className="absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[#D92D20] to-[#0A7C42]" />
+          <div className="relative flex items-start gap-3.5">
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-white/10 ring-1 ring-white/20 text-[#6CE9A6]">
+              {method === "card" ? <CreditCard size={22} weight="bold" aria-hidden="true" /> : <Bank size={22} weight="bold" aria-hidden="true" />}
+            </span>
+            <span className="min-w-0">
+              <span className="type-display block text-[1.08rem] leading-tight">Secure {label.toLowerCase()} payment</span>
+              <span className="mt-1 block text-[0.9rem] leading-relaxed text-white/85">
+                {method === "card" ? "Card details" : "Bank details"} are entered only on the secure payment page — never on this page.
+              </span>
+            </span>
+          </div>
+          <ol className="relative mt-5 grid gap-2 text-[0.88rem] leading-relaxed text-white/90">
+            {[
+              "Enter your email for the receipt.",
+              `Continue to the secure ${label.toLowerCase()} page and confirm there.`,
+              "Return here — success shows only after verification.",
+            ].map((step, i) => (
+              <li key={step} className="flex items-start gap-2.5">
+                <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#D92D20] text-[0.68rem] font-bold text-white" aria-hidden="true">{i + 1}</span>
+                <span>{step}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+
+        <label className={labelCls} htmlFor={`pm-hosted-${method}-email`}>Email for receipt</label>
+        <input
+          id={`pm-hosted-${method}-email`}
+          type="email"
+          inputMode="email"
+          autoComplete="email"
+          placeholder="you@example.com"
+          className={inputCls("hostedEmail")}
+          value={hostedEmail}
+          onChange={(e) => { setHostedEmail(e.target.value); setHostedError(null); }}
+          onKeyDown={(e) => { if (e.key === "Enter") void startHosted(); }}
+          aria-invalid={hostedError ? true : undefined}
+        />
+        {reference && (
+          <p className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-dashed border-[#B9CFC2] bg-[#F2F8F4] px-3.5 py-3">
+            <span className="text-[0.85rem] font-semibold text-[#55645C]">Payment reference</span>
+            <span className="type-mono min-w-0 truncate text-[0.85rem] font-bold text-[#052E22]">{reference}</span>
+          </p>
+        )}
+        {hostedError && (
+          <p className="flex items-start gap-2 text-[0.92rem] font-medium leading-relaxed text-[#B42318] bg-[#FEF3F2] border border-[#F5C6C2] rounded-2xl px-4 py-3 mt-4" role="alert">
+            <WarningCircle size={17} weight="fill" aria-hidden="true" className="mt-0.5 shrink-0" />{hostedError}
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={() => void startHosted()}
+          disabled={hostedBusy}
+          className="w-full py-4 min-h-[54px] rounded-[14px] bg-[#052E22] hover:bg-[#0A7C42] text-white type-label text-[1rem] transition-all active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer mt-5 inline-flex items-center justify-center gap-2 shadow-[0_14px_28px_-14px_rgba(5,46,34,0.6)]"
+        >
+          {hostedBusy ? (
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" aria-hidden="true" />
+          ) : (
+            <Lock size={16} weight="bold" aria-hidden="true" />
+          )}
+          {hostedBusy ? "Opening secure checkout…" : `Continue securely — ${amountLabel}`}
+        </button>
+        <p className="flex items-center justify-center gap-1.5 text-[0.86rem] text-[#55645C] text-center mt-3">
+          <ShieldCheck size={15} weight="bold" className="shrink-0 text-[#0A7C42]" aria-hidden="true" />
+          Secured by PrimeMarket Pay. Nothing is taken until you confirm.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div>

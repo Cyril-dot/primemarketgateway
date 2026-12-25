@@ -22,7 +22,13 @@ import {
   yebeckWebhookUrl,
   upsertYebeckSettings,
   YEBECK_API_BASE_URL,
+  getPaystackSettings,
+  getPaystackSettingsMasked,
+  getPaystackToggles,
+  paystackWebhookUrl,
+  upsertPaystackSettings,
 } from "@primemarketpay/db";
+import { PaystackClient, modeFromSecretKey } from "@primemarketpay/provider-paystack";
 import { presentPayoutStatus, SweepRepo, DEFAULT_SWEEP_THRESHOLD_MINOR } from "@primemarketpay/db";
 import {
   getActiveGateway,
@@ -78,6 +84,15 @@ export interface AuthDeps {
   readonly reloadYebeckProvider?: () => Promise<{
     registered: boolean;
     source: string;
+    error?: string;
+  }>;
+  /** Rebuild the Paystack adapter from current credentials without
+   *  a deploy (providers.ts ensurePaystackProvider). Absent → the
+   *  reload endpoint answers 501. */
+  readonly reloadPaystackProvider?: () => Promise<{
+    registered: boolean;
+    source: string;
+    mode: "test" | "live" | null;
     error?: string;
   }>;
   /** Yebeck account-name lookup, for verifying a sweep wallet at
@@ -624,6 +639,352 @@ export async function handleAuthRoutes(
       });
     }
 
+    /* ---- Paystack admin payout (owner order, 2026-12-25) ----
+     * Admin-triggered disbursement to a merchant's MoMo/bank,
+     * money moved by Paystack transfer. The payout OPENS only
+     * when the money is ready for disbursement:
+     *   ready   = payout-account balance − amounts already
+     *             committed to approved/pending payouts
+     *   pending = collections not yet settled (never payable)
+     *   settled = main balance, not yet moved to payout account
+     * The endpoint rejects plainly when the amount is not ready,
+     * when Paystack payouts are switched off / keys missing, or
+     * when the Paystack balance cannot cover it. The row rides
+     * the SAME dispatcher as every payout (claim, re-query
+     * before resend, deterministic transfer reference) — debit
+     * once, never blind-resent, status tracked to completion. */
+    const paystackPayoutClient = async (): Promise<PaystackClient | null> => {
+      const stored = deps.vault
+        ? await getPaystackSettings(deps.sql, deps.vault).catch(() => null)
+        : null;
+      const secretKey = stored?.secretKey ?? process.env.PAYSTACK_SECRET_KEY;
+      if (!secretKey) return null;
+      return new PaystackClient({ secretKey, baseUrl: process.env.PAYSTACK_BASE_URL || undefined });
+    };
+
+    const payoutReadiness = async (merchantPublicId: string) => {
+      const [merchant] = (await deps.sql`
+        SELECT id, public_id, legal_name, trading_name, status
+        FROM merchants WHERE public_id = ${merchantPublicId}
+      `) as Array<{ id: string; public_id: string; legal_name: string; trading_name: string | null; status: string }>;
+      if (!merchant) return null;
+      const stored = deps.vault
+        ? await getPaystackSettings(deps.sql, deps.vault).catch(() => null)
+        : null;
+      const mode = modeFromSecretKey(stored?.secretKey ?? process.env.PAYSTACK_SECRET_KEY) ?? "live";
+      const balanceOf = async (code: string): Promise<bigint> => {
+        const [row] = (await deps.sql`
+          SELECT COALESCE(SUM(ab.balance_minor), 0)::text AS balance
+          FROM account_balances ab
+          JOIN ledger_accounts la ON la.id = ab.account_id
+          WHERE la.merchant_id = ${merchant.id}::uuid
+            AND la.code = ${code} AND la.currency = 'GHS'
+            AND la.mode = ${mode}::api_mode
+        `) as Array<{ balance: string }>;
+        return BigInt(row?.balance ?? "0");
+      };
+      const [payableMinor, payoutMinor, reserveMinor] = await Promise.all([
+        balanceOf("merchant_payable"),
+        balanceOf("merchant_payout"),
+        balanceOf("merchant_reserve"),
+      ]);
+      const [resv] = (await deps.sql`
+        SELECT COALESCE(SUM(amount_minor), 0)::text AS reserved
+        FROM payouts
+        WHERE merchant_id = ${merchant.id}::uuid
+          AND source = 'payout_account'
+          AND status IN ('awaiting_code'::payout_status, 'approved'::payout_status,
+                         'requested'::payout_status, 'pending_approval'::payout_status)
+          AND mode = ${mode}::api_mode
+      `) as Array<{ reserved: string }>;
+      const reservedMinor = BigInt(resv?.reserved ?? "0");
+      const readyMinor = payoutMinor - reservedMinor > 0n ? payoutMinor - reservedMinor : 0n;
+      const [pend] = (await deps.sql`
+        SELECT COALESCE(SUM(amount_minor - COALESCE(akwapay_fee_minor, 0)), 0)::text AS pending
+        FROM charges
+        WHERE merchant_id = ${merchant.id}::uuid
+          AND mode = ${mode}::api_mode
+          AND status::text IN ('created', 'requires_action', 'processing', 'unknown', 'manual_review')
+      `) as Array<{ pending: string }>;
+      const pendingMinor = BigInt(pend?.pending ?? "0");
+      const toggles = await getPaystackToggles(deps.sql);
+      const client = await paystackPayoutClient();
+      let paystackBalanceMinor: bigint | null = null;
+      let paystackMessage: string | null = null;
+      if (client) {
+        try {
+          const balances = await client.getBalances();
+          paystackMessage = balances.message;
+          const ghs = balances.balances.find((b) => b.currency === "GHS");
+          paystackBalanceMinor = balances.ok && ghs ? BigInt(ghs.balanceMinor) : null;
+        } catch (err) {
+          paystackMessage = String(err);
+        }
+      }
+      const open = Boolean(client) && toggles.payoutsEnabled && readyMinor > 0n;
+      const reason = !client
+        ? "Paystack keys are not saved yet — add them in Settings → Paystack."
+        : !toggles.payoutsEnabled
+          ? "Paystack payouts are switched off in Settings → Paystack."
+          : readyMinor <= 0n
+            ? pendingMinor > 0n
+              ? "Nothing is ready yet — collections are still pending settlement."
+              : payableMinor > 0n
+                ? "Money is settled in the main balance but not moved to the payout account yet."
+                : "Nothing is ready for disbursement yet."
+            : null;
+      return {
+        merchant, mode, payableMinor, payoutMinor, reserveMinor,
+        reservedMinor, readyMinor, pendingMinor, toggles,
+        configured: Boolean(client), paystackBalanceMinor, paystackMessage,
+        open, reason,
+      };
+    };
+
+    const readinessJson = (r: NonNullable<Awaited<ReturnType<typeof payoutReadiness>>>) => ({
+      merchant: {
+        id: r.merchant.public_id,
+        name: r.merchant.trading_name ?? r.merchant.legal_name,
+        status: r.merchant.status,
+      },
+      currency: "GHS",
+      mode: r.mode,
+      ready_minor: Number(r.readyMinor),
+      pending_minor: Number(r.pendingMinor),
+      settled_minor: Number(r.payableMinor),
+      payout_account_minor: Number(r.payoutMinor),
+      reserved_minor: Number(r.reservedMinor),
+      reserve_minor: Number(r.reserveMinor),
+      paystack_configured: r.configured,
+      paystack_payouts_enabled: r.toggles.payoutsEnabled,
+      paystack_balance_minor: r.paystackBalanceMinor != null ? Number(r.paystackBalanceMinor) : null,
+      paystack_message: r.paystackMessage,
+      open: r.open,
+      reason: r.reason,
+    });
+
+    if (req.method === "GET" && path === "/v1/admin/payouts/readiness") {
+      const denied = guard("payouts.read"); if (denied) return true;
+      const url = new URL(req.url ?? "/", "http://x");
+      const merchantId = url.searchParams.get("merchant_id") ?? "";
+      if (!merchantId) {
+        return send(res, 400, { error: { code: "invalid_input", message: "merchant_id is required." } });
+      }
+      const readiness = await payoutReadiness(merchantId);
+      if (!readiness) {
+        return send(res, 404, { error: { code: "merchant_not_found", message: "No merchant with that id." } });
+      }
+      return send(res, 200, readinessJson(readiness));
+    }
+
+    if (req.method === "POST" && path === "/v1/admin/payouts/paystack") {
+      const denied = guard("payouts.approve"); if (denied) return true;
+      const body = await readJson(req);
+      const merchantPublicId = String(body.merchant_id ?? "").trim();
+      const amount = BigInt(Number(body.amount_minor ?? 0));
+      const destinationKind = String(body.destination_kind ?? "mobile_money");
+      const accountRaw = String(body.account ?? "").trim();
+      const accountName = String(body.account_name ?? "").trim();
+      const network = body.network ? String(body.network) : null;
+      const bankCode = body.bank_code ? String(body.bank_code).trim() : null;
+      const narration = String(body.narration ?? "").trim() || null;
+      const idempotencyKey = typeof req.headers["idempotency-key"] === "string" && req.headers["idempotency-key"].trim()
+        ? req.headers["idempotency-key"].trim()
+        : null;
+      const fmt = (minor: bigint) => `GH₵${minor / 100n}.${String(minor % 100n).padStart(2, "0")}`;
+
+      if (!merchantPublicId) {
+        return send(res, 400, { error: { code: "invalid_input", message: "merchant_id is required." } });
+      }
+      if (amount <= 0n) {
+        return send(res, 400, { error: { code: "invalid_amount", message: "Amount must be a positive integer in pesewas." } });
+      }
+      if (destinationKind !== "mobile_money" && destinationKind !== "bank") {
+        return send(res, 400, { error: { code: "invalid_input", message: "destination_kind must be mobile_money or bank." } });
+      }
+      if (!accountRaw || !accountName) {
+        return send(res, 400, { error: { code: "destination_required", message: "Destination account and account name are required." } });
+      }
+      if (destinationKind === "mobile_money" && (!network || !["MTN", "TELECEL", "AIRTELTIGO"].includes(network))) {
+        return send(res, 400, { error: { code: "invalid_network", message: "network must be MTN, TELECEL or AIRTELTIGO." } });
+      }
+      if (destinationKind === "bank" && !bankCode) {
+        return send(res, 400, { error: { code: "invalid_input", message: "bank_code is required for a bank payout (Paystack Ghana bank code)." } });
+      }
+      const digits = accountRaw.replace(/\D/g, "");
+      const account = destinationKind === "mobile_money"
+        ? (digits.startsWith("233") ? digits : digits.startsWith("0") ? `233${digits.slice(1)}` : digits)
+        : accountRaw;
+      if (destinationKind === "mobile_money" && !/^233\d{9}$/.test(account)) {
+        return send(res, 400, { error: { code: "invalid_phone", message: "account must be a valid Ghana mobile money number." } });
+      }
+
+      // Idempotent replay: same key returns the original payout.
+      if (idempotencyKey) {
+        try {
+          const [existing] = (await deps.sql`
+            SELECT public_id, status::text AS status, provider_ref,
+                   amount_minor::text AS amount, net_minor::text AS net
+            FROM payouts
+            WHERE source = 'payout_account' AND provider_key = 'paystack'
+              AND idempotency_key = ${idempotencyKey}
+            LIMIT 1
+          `) as Array<{ public_id: string; status: string; provider_ref: string | null; amount: string; net: string }>;
+          if (existing) {
+            return send(res, 200, {
+              id: existing.public_id,
+              status: presentPayoutStatus(existing.status),
+              provider: "paystack",
+              provider_ref: existing.provider_ref,
+              amount_minor: Number(BigInt(existing.amount)),
+              net_minor: Number(BigInt(existing.net)),
+              message: "This payout was already created — returning it, nothing sent twice.",
+            });
+          }
+        } catch { /* pre-041 column: proceed without replay protection */ }
+      }
+
+      const readiness = await payoutReadiness(merchantPublicId);
+      if (!readiness) {
+        return send(res, 404, { error: { code: "merchant_not_found", message: "No merchant with that id." } });
+      }
+      if (readiness.merchant.status !== "active") {
+        return send(res, 403, { error: { code: "not_active", message: "Disbursements open once the merchant's verification is approved." } });
+      }
+      if (!readiness.configured) {
+        return send(res, 503, {
+          error: { code: "gateway_not_configured", message: "Paystack keys are not saved yet — add them in Settings → Paystack. Nothing was sent." },
+          readiness: readinessJson(readiness),
+        });
+      }
+      if (!readiness.toggles.payoutsEnabled) {
+        return send(res, 503, {
+          error: { code: "gateway_disabled", message: "Paystack payouts are switched off in Settings → Paystack. Nothing was sent, and no other gateway was substituted." },
+          readiness: readinessJson(readiness),
+        });
+      }
+      // THE GATE: only ready money moves. Pending collections and
+      // unmoved settled balance do not count.
+      if (amount > readiness.readyMinor) {
+        return send(res, 400, {
+          error: {
+            code: "funds_not_ready",
+            message: `${fmt(readiness.readyMinor)} is ready for disbursement; ${fmt(amount)} was requested. ${fmt(readiness.pendingMinor)} is still pending settlement and ${fmt(readiness.payableMinor)} is settled but not moved to the payout account. Payout opens when the money is ready — nothing was sent.`,
+          },
+          readiness: readinessJson(readiness),
+        });
+      }
+      if (readiness.paystackBalanceMinor == null) {
+        return send(res, 503, {
+          error: {
+            code: "float_unavailable",
+            message: `Could not read the Paystack balance${readiness.paystackMessage ? ` — ${readiness.paystackMessage}` : ""}. Nothing was sent.`,
+          },
+          readiness: readinessJson(readiness),
+        });
+      }
+      if (readiness.paystackBalanceMinor < amount) {
+        return send(res, 400, {
+          error: {
+            code: "insufficient_paystack_balance",
+            message: `The Paystack balance holds ${fmt(readiness.paystackBalanceMinor)} — not enough for ${fmt(amount)}. Top up / wait for settlement into Paystack, then retry. Nothing was sent.`,
+          },
+          readiness: readinessJson(readiness),
+        });
+      }
+      if (!deps.providers?.has("paystack")) {
+        return send(res, 503, {
+          error: { code: "gateway_unavailable", message: "Paystack is not registered on this server yet — save the keys in Settings → Paystack (saving reloads it). Nothing was sent." },
+          readiness: readinessJson(readiness),
+        });
+      }
+
+      const id = randomUUID();
+      const publicId = `po_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      try {
+        await deps.sql`
+          INSERT INTO payouts (id, public_id, merchant_id, mode, amount_minor, currency, status, source,
+                               destination_kind, destination_account, destination_name, destination_network,
+                               requested_by_admin, commission_minor, net_minor, provider_key,
+                               narration, idempotency_key)
+          VALUES (${id}::uuid, ${publicId}, ${readiness.merchant.id}::uuid, ${readiness.mode}::api_mode,
+                  ${amount.toString()}::bigint, 'GHS', 'approved'::payout_status, 'payout_account',
+                  ${destinationKind}, ${account}, ${accountName},
+                  ${destinationKind === "bank" ? bankCode : network},
+                  ${adminId}::uuid, 0::bigint, ${amount.toString()}::bigint, 'paystack',
+                  ${narration}, ${idempotencyKey})
+        `;
+      } catch (err) {
+        const msg = String((err as Error)?.message ?? err);
+        if (/does not exist/i.test(msg)) {
+          return send(res, 409, {
+            error: { code: "migration_required", message: "Admin Paystack payouts need the latest migrations (they run automatically on deploy). Redeploy the backend, then try again." },
+          });
+        }
+        throw err;
+      }
+
+      let status = "approved";
+      let providerRef: string | null = null;
+      let failureReason: string | null = null;
+      if (deps.dispatchPayoutNow) {
+        try {
+          await deps.dispatchPayoutNow({
+            id,
+            publicId,
+            merchantId: readiness.merchant.id,
+            mode: readiness.mode,
+            amountMinor: amount,
+            netMinor: amount,
+            currency: "GHS",
+            source: "payout_account",
+            status: "approved",
+            providerRef: null,
+            destination: {
+              kind: destinationKind as "mobile_money" | "bank",
+              accountNumber: account,
+              accountName,
+              bankCode: destinationKind === "bank" ? bankCode : null,
+              network: destinationKind === "mobile_money" ? network : null,
+            },
+            providerKey: "paystack",
+            providerFeeMinor: null,
+            dispatchAttempts: 0,
+          });
+          const [row] = (await deps.sql`
+            SELECT status::text AS status, provider_ref, failure_reason FROM payouts WHERE id = ${id}::uuid
+          `) as Array<{ status: string; provider_ref: string | null; failure_reason: string | null }>;
+          if (row?.status) {
+            status = row.status;
+            providerRef = row.provider_ref;
+            failureReason = row.failure_reason;
+          }
+        } catch (err) {
+          deps.log("error", "[PM-PAYSTACK] admin payout instant dispatch failed; the sweep will retry", { adminId, publicId, error: String(err) });
+        }
+      }
+      deps.log("info", "[PM-PAYSTACK] admin payout created", {
+        adminId, publicId, merchantId: readiness.merchant.public_id,
+        amountMinor: amount.toString(), destinationKind, status,
+      });
+      const after = await payoutReadiness(merchantPublicId).catch(() => null);
+      return send(res, 201, {
+        id: publicId,
+        status: presentPayoutStatus(status),
+        currency: "GHS",
+        provider: "paystack",
+        provider_ref: providerRef,
+        amount_minor: Number(amount),
+        net_minor: Number(amount),
+        message: status === "paid" || status === "succeeded"
+          ? `Sent. ${fmt(amount)} has been paid via Paystack.`
+          : status === "failed"
+            ? `Could not be sent${failureReason ? ` — ${failureReason}` : ""}. No money left the payout account.`
+            : `Sending via Paystack. ${fmt(amount)} is on its way — status is tracked until it lands.`,
+        ...(after ? { readiness: readinessJson(after) } : {}),
+      });
+    }
+
     /* ---- admin direct withdrawal (owner order, 2026-11-28) ----
      * The admin withdraws straight from the gateway float (the
      * Yebeck available balance — the same source the auto-sweep
@@ -1102,7 +1463,7 @@ export async function handleAuthRoutes(
       const denied = guard("*"); if (denied) return true;
       const [row] = await deps.sql`
         SELECT * FROM platform_settings LIMIT 1
-      ` as Array<{ payments_enabled?: boolean; withdrawals_enabled?: boolean; payouts_enabled?: boolean; gateway_message?: string | null; active_gateway?: string | null; updated_at?: string }>;
+      ` as Array<{ payments_enabled?: boolean; withdrawals_enabled?: boolean; payouts_enabled?: boolean; gateway_message?: string | null; active_gateway?: string | null; card_gateway?: string | null; bank_gateway?: string | null; updated_at?: string }>;
       return send(res, 200, {
         payments_enabled: row?.payments_enabled ?? true,
         withdrawals_enabled: row?.withdrawals_enabled ?? true,
@@ -1111,6 +1472,10 @@ export async function handleAuthRoutes(
         // Pre-migration 027 there is no column; 'blupay' is the
         // standing default, so the console shows today's behaviour.
         active_gateway: row?.active_gateway ?? "blupay",
+        // Per-method selectors (migration 043): null = card/bank
+        // not enabled, said plainly at checkout.
+        card_gateway: row?.card_gateway ?? null,
+        bank_gateway: row?.bank_gateway ?? null,
         updated_at: row?.updated_at ?? null,
       });
     }
@@ -1123,11 +1488,24 @@ export async function handleAuthRoutes(
       const payoutsEnabled = body.payouts_enabled !== undefined ? Boolean(body.payouts_enabled) : undefined;
       const message = body.gateway_message !== undefined ? (body.gateway_message ? String(body.gateway_message) : null) : undefined;
       const activeGateway = body.active_gateway !== undefined ? String(body.active_gateway) : undefined;
+      const cardGateway = body.card_gateway !== undefined
+        ? (body.card_gateway === null || body.card_gateway === "" ? null : String(body.card_gateway))
+        : undefined;
+      const bankGateway = body.bank_gateway !== undefined
+        ? (body.bank_gateway === null || body.bank_gateway === "" ? null : String(body.bank_gateway))
+        : undefined;
 
-      if (activeGateway !== undefined && !["blupay", "mojopay", "yebeck"].includes(activeGateway)) {
+      if (activeGateway !== undefined && !["blupay", "mojopay", "yebeck", "paystack"].includes(activeGateway)) {
         return send(res, 400, {
-          error: { code: "invalid_input", message: "active_gateway must be blupay, mojopay or yebeck." },
+          error: { code: "invalid_input", message: "active_gateway must be blupay, mojopay, yebeck or paystack." },
         });
+      }
+      for (const [field, value] of [["card_gateway", cardGateway], ["bank_gateway", bankGateway]] as const) {
+        if (value !== undefined && value !== null && value !== "paystack") {
+          return send(res, 400, {
+            error: { code: "invalid_input", message: `${field} must be paystack or null (not enabled).` },
+          });
+        }
       }
 
       if (withdrawalsEnabled !== undefined && !(await hasSettingsColumn("withdrawals_enabled"))) {
@@ -1161,12 +1539,27 @@ export async function handleAuthRoutes(
           // answer, not a 500, so the console can say what to do.
           deps.log("warn", "active_gateway update failed", { adminId, activeGateway, error: String(err) });
           return send(res, 409, {
-            error: { code: "migration_required", message: "Setting the active gateway to yebeck needs database migrations 033–034. Run `npm run migrate` once, then try again." },
+            error: { code: "migration_required", message: "Setting that active gateway needs the latest database migrations (they run automatically on deploy). Redeploy the backend, then try again." },
+          });
+        }
+      }
+      for (const [field, value] of [["card_gateway", cardGateway], ["bank_gateway", bankGateway]] as const) {
+        if (value === undefined) continue;
+        try {
+          if (field === "card_gateway") {
+            await deps.sql`UPDATE platform_settings SET card_gateway = ${value} WHERE id = TRUE`;
+          } else {
+            await deps.sql`UPDATE platform_settings SET bank_gateway = ${value} WHERE id = TRUE`;
+          }
+        } catch (err) {
+          deps.log("warn", "method gateway update failed", { adminId, field, error: String(err) });
+          return send(res, 409, {
+            error: { code: "migration_required", message: "Card/bank gateway selection needs database migration 043 (runs automatically on deploy). Redeploy the backend, then try again." },
           });
         }
       }
       await deps.sql`UPDATE platform_settings SET updated_at = NOW(), updated_by = ${adminId}::uuid WHERE id = TRUE`;
-      deps.log("info", "platform settings updated", { adminId, enabled, withdrawalsEnabled, payoutsEnabled, message, activeGateway });
+      deps.log("info", "platform settings updated", { adminId, enabled, withdrawalsEnabled, payoutsEnabled, message, activeGateway, cardGateway, bankGateway });
       return send(res, 200, { ok: true });
     }
 
@@ -1415,6 +1808,206 @@ export async function handleAuthRoutes(
       const result = await deps.reloadYebeckProvider();
       deps.log("info", "yebeck provider reload", { adminId, ...result });
       return send(res, 200, { ok: result.registered, ...result, environment: yebeckEnv });
+    }
+
+    /* ---- Paystack gateway settings (migration 043) ----
+     *
+     * Owner order 2026-12-25: Paystack as a gateway option —
+     * direct MoMo push collections, card/bank hosted checkout,
+     * transfer payouts. Keys are admin-set here, encrypted at
+     * rest, masked on read; blank keeps existing; a masked value
+     * sent back is rejected. Mode comes from the secret-key
+     * prefix (sk_test_ / sk_live_). Per-method toggles gate each
+     * leg plainly — a method switched off is disabled, never
+     * rerouted to another gateway. */
+    const paystackBase = deps.callbackBaseUrl
+      ?? process.env.CALLBACK_BASE_URL
+      ?? "http://localhost:3001";
+
+    const paystackClient = async (): Promise<PaystackClient | null> => {
+      const stored = deps.vault
+        ? await getPaystackSettings(deps.sql, deps.vault).catch(() => null)
+        : null;
+      const secretKey = stored?.secretKey ?? process.env.PAYSTACK_SECRET_KEY;
+      if (!secretKey) return null;
+      return new PaystackClient({
+        secretKey,
+        baseUrl: process.env.PAYSTACK_BASE_URL || undefined,
+      });
+    };
+
+    const paystackSettingsView = async () => {
+      const masked = await getPaystackSettingsMasked(deps.sql);
+      const webhookUrl = await paystackWebhookUrl(deps.sql, deps.vault, paystackBase).catch(() => null);
+      const stored = deps.vault
+        ? await getPaystackSettings(deps.sql, deps.vault).catch(() => null)
+        : null;
+      const envToken = process.env.PAYSTACK_CALLBACK_TOKEN ?? "";
+      return {
+        configured: masked.configured,
+        secret_key_masked: masked.secretKeyMasked,
+        public_key_masked: masked.publicKeyMasked,
+        webhook_secret_masked: masked.webhookSecretMasked,
+        callback_token_masked: masked.callbackTokenMasked,
+        mode: stored ? modeFromSecretKey(stored.secretKey) : modeFromSecretKey(process.env.PAYSTACK_SECRET_KEY),
+        momo_enabled: masked.momoEnabled,
+        card_enabled: masked.cardEnabled,
+        bank_enabled: masked.bankEnabled,
+        payouts_enabled: masked.payoutsEnabled,
+        webhook_url: webhookUrl,
+        updated_at: masked.updatedAt,
+        registered: Boolean(deps.providers?.has("paystack")),
+        ingress_token_env_set: envToken.length > 0,
+        ingress_token_matches_env: stored ? stored.callbackToken === envToken : null,
+      };
+    };
+
+    if (req.method === "GET" && path === "/v1/admin/settings/paystack") {
+      const denied = guard("*"); if (denied) return true;
+      return send(res, 200, await paystackSettingsView());
+    }
+
+    if (req.method === "PUT" && path === "/v1/admin/settings/paystack") {
+      const denied = guard("*"); if (denied) return true;
+      if (!deps.vault) {
+        return send(res, 501, {
+          error: {
+            code: "not_configured",
+            message: "Paystack settings need a credential vault (CREDENTIAL_VAULT_KEY is unset).",
+          },
+        });
+      }
+      const body = await readJson(req);
+      const secretKey = body.secret_key !== undefined ? String(body.secret_key).trim() : undefined;
+      const publicKey = body.public_key !== undefined ? String(body.public_key).trim() : undefined;
+      const webhookSecret = body.webhook_secret !== undefined ? String(body.webhook_secret).trim() : undefined;
+      for (const [field, value] of [["secret_key", secretKey], ["public_key", publicKey], ["webhook_secret", webhookSecret]] as const) {
+        if (value !== undefined && value.includes("•")) {
+          return send(res, 400, {
+            error: { code: "invalid_input", message: `${field} looks like a masked value — paste the full key, or leave it empty to keep the stored one.` },
+          });
+        }
+      }
+      if (secretKey && !/^sk_(test|live)_/.test(secretKey)) {
+        return send(res, 400, {
+          error: { code: "invalid_input", message: "secret_key must start with sk_test_ or sk_live_ (Paystack dashboard → Settings → API Keys & Webhooks)." },
+        });
+      }
+      if (publicKey && !/^pk_(test|live)_/.test(publicKey)) {
+        return send(res, 400, {
+          error: { code: "invalid_input", message: "public_key must start with pk_test_ or pk_live_." },
+        });
+      }
+      const existing = await getPaystackSettingsMasked(deps.sql);
+      if (!existing.configured && !secretKey) {
+        return send(res, 400, {
+          error: {
+            code: "invalid_input",
+            message: "First save needs secret_key. Later saves can omit it to keep the stored one.",
+          },
+        });
+      }
+      try {
+        await upsertPaystackSettings(deps.sql, deps.vault, {
+          secretKey: secretKey || undefined,
+          publicKey: publicKey || undefined,
+          webhookSecret: webhookSecret || undefined,
+          momoEnabled: body.momo_enabled !== undefined ? Boolean(body.momo_enabled) : undefined,
+          cardEnabled: body.card_enabled !== undefined ? Boolean(body.card_enabled) : undefined,
+          bankEnabled: body.bank_enabled !== undefined ? Boolean(body.bank_enabled) : undefined,
+          payoutsEnabled: body.payouts_enabled !== undefined ? Boolean(body.payouts_enabled) : undefined,
+        }, adminId, paystackBase);
+      } catch (err) {
+        deps.log("warn", "[PM-PAYSTACK] settings save failed", { adminId, error: String(err) });
+        return send(res, 409, {
+          error: { code: "migration_required", message: "Paystack settings need database migration 043 (runs automatically on deploy). Redeploy the backend, then try again." },
+        });
+      }
+      deps.log("info", "[PM-PAYSTACK] settings updated", { adminId });
+      // Saving applies the credentials: re-register in place.
+      let registration: { registered: boolean; source: string; mode: "test" | "live" | null; error?: string } | null = null;
+      if (deps.reloadPaystackProvider) {
+        try {
+          registration = await deps.reloadPaystackProvider();
+        } catch (err) {
+          registration = { registered: false, source: "reload", mode: null, error: String(err) };
+        }
+        deps.log("info", "[PM-PAYSTACK] provider reload after save", { adminId, ...registration });
+      }
+      return send(res, 200, { ...(await paystackSettingsView()), registration });
+    }
+
+    // POST /v1/admin/settings/paystack/test — GET /balance with
+    // the stored secret key. Paystack's own message comes back
+    // verbatim; balances are pesewas.
+    if (req.method === "POST" && path === "/v1/admin/settings/paystack/test") {
+      const denied = guard("*"); if (denied) return true;
+      const client = await paystackClient();
+      if (!client) {
+        return send(res, 409, {
+          error: { code: "not_configured", message: "No Paystack secret key is stored yet. Save the keys first, then test the connection." },
+        });
+      }
+      try {
+        const result = await client.getBalances();
+        deps.log("info", "[PM-PAYSTACK] connection test", { adminId, ok: result.ok, status: result.status, message: result.message });
+        return send(res, 200, {
+          ok: result.ok,
+          status: result.status,
+          message: result.message,
+          balances: result.balances.map((b) => ({ currency: b.currency, balance_minor: b.balanceMinor })),
+        });
+      } catch (err) {
+        deps.log("warn", "[PM-PAYSTACK] connection test failed", { adminId, error: String(err) });
+        return send(res, 200, {
+          ok: false,
+          status: null,
+          message: `Could not reach Paystack: ${String(err)}`,
+          balances: [],
+        });
+      }
+    }
+
+    if (req.method === "POST" && path === "/v1/admin/settings/paystack/reload") {
+      const denied = guard("*"); if (denied) return true;
+      if (!deps.reloadPaystackProvider) {
+        return send(res, 501, {
+          error: { code: "not_configured", message: "Provider reload is not wired on this server." },
+        });
+      }
+      const result = await deps.reloadPaystackProvider();
+      deps.log("info", "[PM-PAYSTACK] provider reload", { adminId, ...result });
+      return send(res, 200, { ok: result.registered, ...result });
+    }
+
+    // POST /v1/admin/settings/paystack/finalize-transfer —
+    // { transfer_code, otp }: confirm a transfer Paystack parked
+    // at status `otp` (transfer-approval OTP enabled on the
+    // business). The payout row itself resolves through the
+    // dispatcher's verify poll; this only releases the hold.
+    if (req.method === "POST" && path === "/v1/admin/settings/paystack/finalize-transfer") {
+      const denied = guard("payouts.approve"); if (denied) return true;
+      const body = await readJson(req);
+      const transferCode = String(body.transfer_code ?? "").trim();
+      const otp = String(body.otp ?? "").trim();
+      if (!transferCode || !otp) {
+        return send(res, 400, {
+          error: { code: "invalid_input", message: "transfer_code and otp are required." },
+        });
+      }
+      const client = await paystackClient();
+      if (!client) {
+        return send(res, 409, {
+          error: { code: "not_configured", message: "No Paystack secret key is stored yet." },
+        });
+      }
+      try {
+        const result = await client.finalizeTransfer(transferCode, otp);
+        deps.log("info", "[PM-PAYSTACK] transfer finalize answered", { adminId, transferCode, ok: result.ok, message: result.message });
+        return send(res, 200, { ok: result.ok, status: result.status, message: result.message });
+      } catch (err) {
+        return send(res, 200, { ok: false, status: null, message: `Could not reach Paystack: ${String(err)}` });
+      }
     }
 
     /* ---------------- Auto-sweep (owner order, 2026-11-27) ----------------

@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readCookie, hashToken, MERCHANT_COOKIE, mintApiKey } from "@primemarketpay/identity";
 import type { SessionRepo, IdentityRepo, Vault, DispatchablePayout } from "@primemarketpay/db";
-import { calculatePayoutSplit, PAYOUT_PLATFORM_FEE_BPS, resolveWithdrawalCommissionBps, LedgerRepo, providerSendFeeMinor, sendFeeBpsForProvider, presentPayoutStatus } from "@primemarketpay/db";
+import { calculatePayoutSplit, PAYOUT_PLATFORM_FEE_BPS, resolveWithdrawalCommissionBps, LedgerRepo, providerSendFeeMinor, sendFeeBpsForProvider, presentPayoutStatus, getPaystackToggles } from "@primemarketpay/db";
 import { payoutAccountMove } from "@primemarketpay/ledger";
 import { handleWebhookEndpointRoutes } from "./me-webhooks.js";
 import { handlePaymentLinkMeRoutes } from "./me-payment-links.js";
@@ -981,9 +981,15 @@ export async function handleMeRoutes(
     // per request from the live provider map; when no capability
     // lookup is wired, today's behaviour stands (every resolved
     // provider auto-sends).
-    const canSend = deps.providerCanSendPayouts
+    let canSend = deps.providerCanSendPayouts
       ? deps.providerCanSendPayouts(providerKey)
       : true;
+    // Paystack payouts toggle (migration 043): selected rail with
+    // payouts switched off refuses plainly — never rerouted.
+    if (canSend && providerKey === "paystack") {
+      const toggles = await getPaystackToggles(deps.sql).catch(() => null);
+      if (toggles && !toggles.payoutsEnabled) canSend = false;
+    }
     if (!canSend) {
       return send(res, 503, {
         error: { code: "gateway_unavailable", message: `Withdrawals cannot be sent on the ${providerKey} rail right now. Try again later.` },
