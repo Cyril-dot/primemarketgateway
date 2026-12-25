@@ -81,23 +81,33 @@ const RECOVER_EVERY_MS = 60_000;
  * BluPay confirms the block is lifted. Overridable via
  * POLL_SWEEP_INTERVAL_MS.
  */
-const POLL_SWEEP_EVERY_MS = Number(process.env.POLL_SWEEP_INTERVAL_MS ?? 15_000);
+function intervalMs(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 250) {
+    console.error(`[worker] ${name}=${raw} is not a valid interval — using ${fallback}ms`);
+    return fallback;
+  }
+  return n;
+}
+const POLL_SWEEP_EVERY_MS = intervalMs('POLL_SWEEP_INTERVAL_MS', 15_000);
 const WEBHOOK_SWEEP_EVERY_MS = 3_000;
 /** A job held longer than this is presumed abandoned by a dead consumer. */
 const STALE_AFTER_MS = 300_000;
 /** How often to check for approved payouts (manual or auto-withdrawal) ready to send. Overridable — see .env.example. */
-const PAYOUT_SWEEP_EVERY_MS = Number(process.env.AUTO_WITHDRAWAL_SWEEP_INTERVAL_MS ?? 60_000);
+const PAYOUT_SWEEP_EVERY_MS = intervalMs('AUTO_WITHDRAWAL_SWEEP_INTERVAL_MS', 60_000);
 /** How often the reconciliation sweep re-verifies ALL of today's charges (owner order 2026-10-21). Overridable — see .env.example.
  * Was 30m (2026-11-09 BluPay 403 storm, temporary — it re-asks the
  * gateway about every charge created today, pure load while BluPay
  * rejected everything). Restored to 5m on 2026-11-27: Yebeck is the
  * live rail and the sweep is the backstop that catches anything the
  * poller missed, so a 30-minute backstop was a 30-minute credit delay. */
-const RECONCILE_EVERY_MS = Number(process.env.RECONCILE_SWEEP_INTERVAL_MS ?? 300_000);
+const RECONCILE_EVERY_MS = intervalMs('RECONCILE_SWEEP_INTERVAL_MS', 300_000);
 /** How often the auto-sweep is re-evaluated on a timer (owner order,
  * 2026-11-27 — a failed sweep must not wait for the next settlement
  * to retry; see onSweepTick above). Overridable — see .env.example. */
-const SWEEP_RETRY_EVERY_MS = Number(process.env.SWEEP_RETRY_INTERVAL_MS ?? 300_000);
+const SWEEP_RETRY_EVERY_MS = intervalMs('SWEEP_RETRY_INTERVAL_MS', 300_000);
 /**
  * Stuck-charge alarm (owner order, 2026-11-27 — never again): how many
  * consecutive poll sweeps may examine charges and resolve none before
@@ -218,8 +228,9 @@ export async function dispatchPayoutNow(
   await dispatcher.pollProcessing().catch(() => {});
 }
 
-export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
+export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<void> {
   let running = true;
+  let loopDone: Promise<void> = Promise.resolve();
   const jobOn = (name: string): boolean => deps.jobs?.[name] !== false;
   console.log(
     '[worker] jobs: ' +
@@ -228,7 +239,11 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
       .join(' '),
   );
 
-  void (async () => {
+  // Setup-crash isolation (audit 2026-12-25): a throw during setup
+  // (bad env, constructor) used to be an unhandled rejection that
+  // killed API+ingress+worker after "listening". Now the loop
+  // restarts with backoff and the HTTP service stays up.
+  const runLoop = async (): Promise<void> => {
     // The queue is OPTIONAL. Only the callback consumer needs it; the
     // poller, webhook sender and payout dispatcher below run without it.
     // See the header: gating the whole loop on Redis once silently turned
@@ -546,7 +561,23 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
     }
 
     console.log('[worker] embedded loop stopped');
+  };
+  loopDone = (async () => {
+    let backoffMs = 1_000;
+    while (running) {
+      try {
+        await runLoop();
+        return;
+      } catch (err) {
+        console.error(`[worker] loop crashed — restarting in ${backoffMs}ms: ${String(err)}`);
+        await new Promise((r) => setTimeout(r, backoffMs));
+        backoffMs = Math.min(backoffMs * 2, 60_000);
+      }
+    }
   })();
 
-  return () => { running = false; };
+  return async () => {
+    running = false;
+    await loopDone;
+  };
 }

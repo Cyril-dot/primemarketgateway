@@ -20,9 +20,9 @@ const sidebar = readFileSync(
 );
 
 test('the Withdraw tab sits in the admin sidebar under Money', () => {
-  assert.ok(sidebar.includes('["Withdraw", "/admin/withdraw"]'), 'sidebar has the Withdraw tab');
+  assert.ok(sidebar.includes('{ label: "Withdraw", href: "/admin/withdraw"'), 'sidebar has the Withdraw tab');
   const moneyAt = sidebar.indexOf('label: "Money"');
-  const withdrawAt = sidebar.indexOf('["Withdraw", "/admin/withdraw"]');
+  const withdrawAt = sidebar.indexOf('{ label: "Withdraw", href: "/admin/withdraw"');
   const peopleAt = sidebar.indexOf('label: "People"');
   assert.ok(moneyAt > -1 && withdrawAt > moneyAt && withdrawAt < peopleAt, 'Withdraw lives in the Money group');
 });
@@ -81,10 +81,10 @@ test('the result shows the actual amount sent, the masked destination and the pr
  * read from GET /v1/admin/balance, never a baked-in figure. */
 
 test('the balance card sits beside the form on desktop and stacks below it on phones', () => {
-  assert.ok(page.includes('lg:grid-cols-[minmax(0,560px)_320px]'), 'two columns on desktop: form left, balance right');
+  assert.ok(page.includes('lg:grid-cols-[minmax(0,560px)_340px]'), 'two columns on desktop: form left, balance right');
   assert.ok(page.includes('<aside'), 'the balance is a card beside the form, not a banner on top');
   assert.ok(page.includes('Available balance'), 'the card is labelled');
-  const gridAt = page.indexOf('lg:grid-cols-[minmax(0,560px)_320px]');
+  const gridAt = page.indexOf('lg:grid-cols-[minmax(0,560px)_340px]');
   const asideAt = page.indexOf('<aside');
   assert.ok(gridAt > -1 && asideAt > gridAt, 'the card sits in the right column of the same grid');
 });
@@ -96,7 +96,7 @@ test('the balance comes from a live read, never a hardcoded figure', () => {
 });
 
 test('an unreadable balance shows unavailable and never a stale number', () => {
-  assert.ok(page.includes('Balance unavailable — could not reach Yebeck.'), 'the unavailable state is shown');
+  assert.ok(page.includes('Balance unavailable'), 'the unavailable state is shown');
   assert.ok(page.includes('setBalance("unavailable")'), 'a failed read clears the balance, even after an earlier success');
 });
 

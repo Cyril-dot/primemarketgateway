@@ -358,7 +358,7 @@ test('admin logout redirects a browser form POST to /admin/login, JSON for API c
  * set before routing, so they ride on error responses too.
  * ------------------------------------------------------------------ */
 
-test('session routes reflect a listed frontend origin with credentials; others keep *', async () => {
+test('session routes reflect a listed frontend origin with credentials; unlisted origins get no ACAO', async () => {
   await withApi({}, async (base) => {
     const listed = await fetch(`${base}/v1/auth/logout`, {
       method: 'POST',
@@ -372,7 +372,7 @@ test('session routes reflect a listed frontend origin with credentials; others k
       method: 'POST',
       headers: { accept: 'application/json', origin: 'https://evil.example' },
     });
-    assert.equal(other.headers.get('access-control-allow-origin'), '*');
+    assert.equal(other.headers.get('access-control-allow-origin'), null, 'no ACAO for unlisted origin on session route (audit 2026-12-25)');
     assert.equal(other.headers.get('access-control-allow-credentials'), null);
 
     // A public route keeps `*` even from a listed origin.

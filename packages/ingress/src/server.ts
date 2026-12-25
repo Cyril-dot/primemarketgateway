@@ -221,16 +221,21 @@ function readBody(req: IncomingMessage, limit: number): Promise<string> {
     const chunks: Buffer[] = [];
     let size = 0;
 
+    let tooLarge = false;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (size > limit) {
-        req.destroy();
-        reject(new Error('too_large'));
+        // Drain and discard, then reject at end: destroying the
+        // socket mid-upload gives the caller a reset, not a 413
+        // (audit 2026-12-25). Hard-abort only on absurd volume.
+        tooLarge = true;
+        chunks.length = 0;
+        if (size > Math.max(limit * 8, 4 * 1024 * 1024)) req.destroy();
         return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => tooLarge ? reject(new Error('too_large')) : resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
 }
@@ -261,6 +266,13 @@ function clientIp(req: IncomingMessage): string {
   // x-forwarded-for only because ingress is expected to sit behind one — and
   // note that it means IP allowlisting here is advisory, not a security
   // boundary. The path token is the actual control.
+  // Edge-set headers first (Render CF-Connecting-IP unforgeable,
+  // Railway overwrites X-Real-IP); XFF leftmost is forgeable on
+  // append-style edges. See packages/service gateway clientIp.
+  const cf = req.headers['cf-connecting-ip'];
+  if (typeof cf === 'string' && cf.trim()) return cf.trim();
+  const real = req.headers['x-real-ip'];
+  if (typeof real === 'string' && real.trim()) return real.trim();
   const fwd = req.headers['x-forwarded-for'];
   if (typeof fwd === 'string' && fwd.length) return fwd.split(',')[0].trim();
   return req.socket.remoteAddress ?? 'unknown';

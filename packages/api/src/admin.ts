@@ -2212,6 +2212,10 @@ function redirectBrowserToLogin(req: IncomingMessage, res: ServerResponse, login
 }
 
 function clientIp(req: IncomingMessage): string {
+  const cf = req.headers["cf-connecting-ip"];
+  if (typeof cf === "string" && cf.trim()) return cf.trim();
+  const real = req.headers["x-real-ip"];
+  if (typeof real === "string" && real.trim()) return real.trim();
   const fwd = req.headers["x-forwarded-for"];
   if (typeof fwd === "string" && fwd) return fwd.split(",")[0].trim();
   return req.socket.remoteAddress ?? "unknown";

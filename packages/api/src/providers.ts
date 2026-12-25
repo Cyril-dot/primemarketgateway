@@ -121,16 +121,24 @@ export function buildProviders(
 
   /* ---------------- EXPRESSPAY ---------------- */
   if (has(env.EXPRESSPAY_MERCHANT_ID, env.EXPRESSPAY_API_KEY)) {
-    providers.set(
-      "expresspay",
-      new ExpressPayProviderV1(
-        base("expresspay", "v1", 3, env.EXPRESSPAY_BASE_URL ?? "https://sandbox.expresspaygh.com/api", {
-          merchantId: env.EXPRESSPAY_MERCHANT_ID!,
-          apiKey:     env.EXPRESSPAY_API_KEY!,
-        }),
-      ),
-    );
-    summary.push({ key: "expresspay", mode, priority: 3, source: "EXPRESSPAY_* env" });
+    if (!has(env.EXPRESSPAY_CALLBACK_TOKEN)) {
+      console.warn(
+        "EXPRESSPAY_MERCHANT_ID is set but EXPRESSPAY_CALLBACK_TOKEN is not. ExpressPay is NOT registered — " +
+          "generate one with:  node -e \"console.log(require('crypto').randomBytes(32).toString('base64url'))\"",
+      );
+    } else {
+      providers.set(
+        "expresspay",
+        new ExpressPayProviderV1(
+          base("expresspay", "v1", 3, env.EXPRESSPAY_BASE_URL ?? "https://sandbox.expresspaygh.com/api", {
+            merchantId: env.EXPRESSPAY_MERCHANT_ID!,
+            apiKey:     env.EXPRESSPAY_API_KEY!,
+            callbackToken: env.EXPRESSPAY_CALLBACK_TOKEN!,
+          }),
+        ),
+      );
+      summary.push({ key: "expresspay", mode, priority: 3, source: "EXPRESSPAY_* env" });
+    }
   }
 
   /* ---------------- RUSHPAY ---------------- */

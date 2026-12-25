@@ -227,3 +227,38 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   webhook bad token 404 x8 never 429, good token no-redis 500 (retry),
   CORS preflight credentialed from Vercel origin, 404 shape, rate-limit
   429 burst, SIGTERM clean drain. Deploy still his tap.
+
+## v12 — deep double-check + hardening of the ONE service (25 Dec, "double chck impress me, go all out")
+- CRITICAL found+fixed: Docker build never compiled packages/worker
+  (tsc -b packages/service only; API dynamic-imports worker) — deployed
+  service would look healthy with callbacks/payouts dead. Dockerfile
+  now builds worker+service, service tsconfig references worker, drops
+  apps/web/package.json (image node_modules 672MB -> 1.7MB), prunes dev.
+- Readiness truth: /health/ready now reports actual worker-started +
+  migration outcome and 503s on either failure; Railway/Render
+  health-check /health/ready, timeout 300, one replica/instance in
+  config, Render sync:false env prompts + frankfurt + paid-plan note.
+- Worker: setup-crash restart with backoff (bad env no longer kills
+  API+ingress), SIGTERM drains HTTP + worker loop, interval/FEE cap
+  env validation. Stored Paystack/Yebeck callback tokens adopted into
+  ingress at boot + 60s refresh (admin-displayed webhook URL works
+  without env copy). Atomic admin seed.
+- Ingress/gateway: log mask covers malformed callback paths (token
+  leak), client IP from CF-Connecting-IP/X-Real-IP before forgeable
+  XFF (auth rate-limit bypass), /stats token-gated (STATS_TOKEN),
+  CSRF origin guard on session mutations, CORS no-ACAO for unlisted
+  session origins, /v1/debug/my-ip removed, clean 413s (drain not
+  reset), request-id unified gateway/API.
+- Money: selected-but-unregistered gateway refuses plainly for EVERY
+  gateway (was Paystack-only; others silently fell back to default).
+  ExpressPay callbackToken wired + fail-closed registration.
+  Hardcoded BluPay portal credentials removed (env-only) — ROTATE the
+  portal password, it is in git history.
+- Tests: 4 pre-existing stale-string fails fixed; suite 750 tests,
+  745 pass, 0 fail, 5 skipped (no local test DB). Clean-copy Docker simulation boots
+  with worker loop started, ready 503 honest on dead DB, canary token
+  absent from logs, CSRF 403, stats/debug 404/401.
+- Honest limits: no Docker daemon / no Postgres-Neon here, so real
+  image build + boot-twice migrate/seed not proven; webhook-sender
+  claim + sweep unique index (deploy-overlap double-delivery) still
+  open — one instance only. Deploy still his tap.

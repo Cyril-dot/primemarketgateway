@@ -115,6 +115,18 @@ export async function queueAutoWithdrawalOnSuccess(
 }
 
 /** Reads AUTO_WITHDRAWAL_* from the environment. Returns null (feature off) if the provider key isn't set. */
+function parseCapMinor(raw: string | undefined): bigint | null {
+  if (!raw || raw.trim() === '') return null;
+  try {
+    const v = BigInt(raw.trim());
+    if (v < 0n) throw new Error('negative');
+    return v;
+  } catch {
+    console.error(`[worker] FEE_WITHDRAWAL_CAP_MINOR=${raw} is not a valid minor-unit amount — cap ignored`);
+    return null;
+  }
+}
+
 export function autoWithdrawConfigFromEnv(env: NodeJS.ProcessEnv = process.env): AutoWithdrawConfig {
   return {
     enabled: env.AUTO_WITHDRAWAL_ENABLED !== 'false' && env.WORKER_AUTO_WITHDRAWAL !== 'false',
@@ -123,7 +135,7 @@ export function autoWithdrawConfigFromEnv(env: NodeJS.ProcessEnv = process.env):
       // The cap stays an env-configured platform-wide safety ceiling.
       // The rate is NOT read from env anymore (FEE_WITHDRAWAL_BPS is
       // retired): it is resolved per merchant at queue time.
-      capMinor: env.FEE_WITHDRAWAL_CAP_MINOR ? BigInt(env.FEE_WITHDRAWAL_CAP_MINOR) : null,
+      capMinor: parseCapMinor(env.FEE_WITHDRAWAL_CAP_MINOR),
     },
   };
 }

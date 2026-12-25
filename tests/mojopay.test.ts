@@ -289,7 +289,7 @@ test('collection: Gabi carries GABI-prefixed references; everyone else keeps PRI
   const body = jsonBody(calls.find((c) => c.url.endsWith('/collections'))!);
   assert.equal(body.merchant_reference, mintMojoReference('chg_mojo_1|idem-mojo-1', 'GABI'));
   assert.match(String(body.merchant_reference), /^GABI[A-Z0-9]{12}$/);
-  assert.equal(mintMojoReference('chg_mojo_1|idem-mojo-1', 'GABI').slice(4), mintMojoReference('chg_mojo_1|idem-mojo-1').slice(8), 'same seed, same suffix — only the prefix differs');
+  assert.equal(mintMojoReference('chg_mojo_1|idem-mojo-1', 'GABI').slice(4), mintMojoReference('chg_mojo_1|idem-mojo-1').slice(14), 'same seed, same suffix — only the prefix differs');
   assert.equal(res.value.providerRef, body.merchant_reference);
 });
 

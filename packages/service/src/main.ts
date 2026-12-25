@@ -26,10 +26,10 @@
 
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createApiRuntime } from '@primemarketpay/api';
+import { createApiRuntime, frontendOrigins } from '@primemarketpay/api';
 import { createIngressHandler, callbackTokensFromEnv } from '@primemarketpay/ingress';
 import { RedisQueue } from '@primemarketpay/queue';
-import { AdminRepo } from '@primemarketpay/db';
+import { Vault, getPaystackSettings, getYebeckSettings } from '@primemarketpay/db';
 import { hashPassword } from '@primemarketpay/identity';
 import { createGatewayServer, type ReadinessReport } from './gateway.js';
 
@@ -89,19 +89,22 @@ async function seedAdminFromEnv(sql: unknown): Promise<void> {
     return;
   }
   try {
-    const rows = (await (sql as (s: TemplateStringsArray) => Promise<Array<{ n: number }>>)`
-      SELECT count(*)::int AS n FROM admin_users`) as Array<{ n: number }>;
-    if (rows[0].n > 0) {
+    // Atomic: INSERT ... WHERE NOT EXISTS, so two instances booting
+    // together cannot both create an owner (audit 2026-12-25).
+    const { randomUUID } = await import('node:crypto');
+    const passwordHash = await hashPassword(password);
+    const rows = (await (sql as never as (
+      s: TemplateStringsArray, ...v: unknown[]
+    ) => Promise<Array<{ id: string }>>)`
+      INSERT INTO admin_users (id, email, name, password_hash, role)
+      SELECT ${randomUUID()}::uuid, lower(${email}), ${process.env.ADMIN_SEED_NAME ?? 'Owner'},
+             ${passwordHash}, 'owner'::admin_role
+      WHERE NOT EXISTS (SELECT 1 FROM admin_users)
+      RETURNING id`) as Array<{ id: string }>;
+    if (rows.length === 0) {
       log('info', 'admin seed skipped: an admin already exists');
       return;
     }
-    const admin = new AdminRepo(sql as never);
-    await admin.createAdmin({
-      email,
-      name: process.env.ADMIN_SEED_NAME ?? 'Owner',
-      passwordHash: await hashPassword(password),
-      role: 'owner',
-    });
     log('info', 'owner admin created from ADMIN_SEED_EMAIL (password not logged)');
   } catch (err) {
     log('error', 'admin seed failed', { error: String(err) });
@@ -116,6 +119,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export async function main(): Promise<void> {
+  // Last-resort guard: a stray rejection must log, not kill the
+  // one service that holds API + ingress + worker.
+  process.on('unhandledRejection', (err) => {
+    log('error', 'unhandled rejection (service stays up)', { error: String(err) });
+  });
   loadEnv();
 
   if (!process.env.DATABASE_URL) {
@@ -163,6 +171,35 @@ export async function main(): Promise<void> {
 
   await seedAdminFromEnv(runtime.sql);
 
+  // Stored callback-token adoption (audit 2026-12-25): Admin Settings
+  // mints/stores the Paystack/Yebeck callback token and displays a
+  // webhook URL carrying it, but ingress only knew env tokens — save
+  // keys before setting env and the displayed URL 404'd. One process
+  // holds DB+vault+ingress, so merge stored tokens into the live map
+  // at boot and refresh every minute (a fresh admin save starts
+  // working without a restart or env copy). Stored wins over env:
+  // the stored token is the one in the URL admin displays.
+  const adoptStoredTokens = async (): Promise<void> => {
+    let vault: Vault | null = null;
+    try { vault = Vault.fromEnv(); } catch { return; }
+    for (const [key, load] of [
+      ['paystack', () => getPaystackSettings(runtime.sql, vault)],
+      ['yebeck', () => getYebeckSettings(runtime.sql, vault)],
+    ] as const) {
+      try {
+        const creds = await load();
+        if (creds?.callbackToken && tokens[key] !== creds.callbackToken) {
+          if (tokens[key]) log('warn', `stored ${key} callback token differs from env — using the stored one (it is the URL Admin Settings displays)`);
+          tokens[key] = creds.callbackToken;
+          log('info', `ingress: adopted stored ${key} callback token from Admin Settings`);
+        }
+      } catch { /* DB not ready / pre-migration: env tokens still apply */ }
+    }
+  };
+  await adoptStoredTokens();
+  const tokenRefresh = setInterval(() => { void adoptStoredTokens(); }, 60_000);
+  tokenRefresh.unref();
+
   const queueForIngress = queue ?? ({
     enqueue: async () => { throw new Error('redis_not_configured'); },
   } as unknown as RedisQueue);
@@ -193,7 +230,8 @@ export async function main(): Promise<void> {
     return {
       db,
       redis,
-      worker: workerOn ? 'on' : 'off',
+      worker: !workerOn ? 'off' : runtime.workerStarted ? 'on' : 'failed',
+      migration: runtime.migrationStatus,
       ingressProviders: Object.keys(tokens),
     };
   };
@@ -203,6 +241,7 @@ export async function main(): Promise<void> {
     ingressHandler: ingress.handler,
     ingressStats: () => ingress.stats,
     readiness,
+    allowedOrigins: frontendOrigins(),
     log,
   });
 
@@ -227,8 +266,16 @@ export async function main(): Promise<void> {
     if (shuttingDown) process.exit(1);
     shuttingDown = true;
     log('info', `${signal} — draining (finishing in-flight requests, stopping worker)`);
-    runtime.stopWorker();
-    server.close(() => {
+    clearInterval(tokenRefresh);
+    // Drain BOTH: HTTP connections and the worker loop (a payout
+    // dispatch mid-flight must finish, not die at provider-send).
+    void Promise.allSettled([
+      runtime.stopWorker(),
+      new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+        server.closeIdleConnections();
+      }),
+    ]).then(() => {
       log('info', 'stopped cleanly', { ingress: ingress.stats });
       process.exit(0);
     });

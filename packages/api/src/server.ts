@@ -135,6 +135,12 @@ function setCorsHeaders(req: IncomingMessage, res: ServerResponse, path: string)
     res.setHeader('Vary', 'Origin');
     return true;
   }
+  if (isSessionRoute(path) && origin) {
+    // Non-allowlisted origin on a session route: no ACAO at all
+    // (audit 2026-12-25 — a bare * invited credentialed probing).
+    res.setHeader('Vary', 'Origin');
+    return false;
+  }
   res.setHeader('Access-Control-Allow-Origin', '*');
   return false;
 }
@@ -309,8 +315,16 @@ export function createApiHandler(cfg: ApiConfig): ApiHandler {
     // who hits a 500 can quote the id and the exact throw is findable
     // in the Railway api logs. Random hex: no internals leak through
     // it, and it is the ONLY new field on that error shape.
-    const requestId = `req_${randomBytes(8).toString('hex')}`;
+    // Reuse the gateway's id when present so the body request_id,
+    // the X-Request-Id header and both log lines all match.
+    const inboundId = req.headers['x-request-id'];
+    const requestId = (typeof inboundId === 'string' && inboundId.slice(0, 64))
+      || `req_${randomBytes(8).toString('hex')}`;
     route(req, res, cfg, log).catch((err) => {
+      if (!res.headersSent && ((err as Error).message === 'body too large' || (err as Error).message === 'too_large')) {
+        sendError(res, 413, 'payload_too_large', 'Request body too large.', requestId);
+        return;
+      }
       log('error', 'unhandled api error', { requestId, error: String(err), stack: (err as Error).stack });
       if (!res.headersSent) {
         sendError(res, 500, 'internal_error', 'Something went wrong on our side. If this persists, contact support.', requestId);
@@ -364,6 +378,8 @@ async function route(
       headers['Access-Control-Allow-Origin'] = origin;
       headers['Access-Control-Allow-Credentials'] = 'true';
       headers['Vary'] = 'Origin';
+    } else if (isSessionRoute(path) && origin) {
+      headers['Vary'] = 'Origin'; // no ACAO: browser blocks it
     } else {
       headers['Access-Control-Allow-Origin'] = '*';
     }
@@ -402,22 +418,6 @@ async function route(
       checkoutRecheck: recheckEnabled ? 'enabled' : 'disabled',
       degraded: !recheckEnabled,
     });
-  }
-
-  // TEMPORARY — reports this server's outbound IP so it can be added to
-  // Flutterwave's mandatory IP whitelist (Settings > Whitelisted IP
-  // addresses on the Flutterwave dashboard). Remove this route once the
-  // IP is confirmed whitelisted and payouts are working — it has no auth
-  // and no sensitive data, but there's no reason to leave a debug route
-  // live longer than needed.
-  if (req.method === 'GET' && path === '/v1/debug/my-ip') {
-    try {
-      const ipRes = await fetch('https://api.ipify.org?format=json');
-      const data = await ipRes.json();
-      return send(res, 200, data);
-    } catch (err) {
-      return send(res, 500, { error: String(err) });
-    }
   }
 
   // Public — no auth, no client_secret. This is reference data (a list of
@@ -1728,6 +1728,16 @@ export async function executeCreateIntent(
         log('info', '[PM-PAYSTACK] charge routed to Paystack', { method: body.method, merchantId: ctx.merchantId });
       }
     }
+    // Selected = active for EVERY gateway, not just Paystack
+    // (audit 2026-12-25): an explicitly selected gateway that is
+    // not registered/configured refuses plainly — never a silent
+    // substitution with the default rail.
+    if (!cfg.providers.has(routedProviderKey)) {
+      return refuseGateway(`The selected gateway (${routedProviderKey}) is not configured on this service. An admin must configure it or select another gateway in Settings. No other gateway was substituted.`);
+    }
+    if (body.method === 'mobile_money' && activeGatewayKey && activeGatewayKey !== routedProviderKey) {
+      return refuseGateway(`The selected gateway (${activeGatewayKey}) is not configured on this service. An admin must configure it or select another gateway in Settings. No other gateway was substituted.`);
+    }
     // Yebeck defers initiation (2026-11-27): when it is the
     // routed gateway, this function creates the intent + charge
     // WITHOUT calling initiateCollection — charge status
@@ -2614,16 +2624,21 @@ function readBody(req: IncomingMessage, limit: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (c: Buffer) => {
       size += c.length;
       if (size > limit) {
-        req.destroy();
-        reject(new Error('too_large'));
+        // Drain and discard, then reject at end: destroying the
+        // socket mid-upload gives the caller a reset, not a 413
+        // (audit 2026-12-25). Hard-abort only on absurd volume.
+        tooLarge = true;
+        chunks.length = 0;
+        if (size > Math.max(limit * 8, 4 * 1024 * 1024)) req.destroy();
         return;
       }
-      chunks.push(c);
+      if (!tooLarge) chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => tooLarge ? reject(new Error('too_large')) : resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
 }

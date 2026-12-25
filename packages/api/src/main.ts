@@ -102,15 +102,18 @@ export function resolveMode(): 'test' | 'live' {
  * its friendly "migration needed" error in that case.
  * AUTO_MIGRATE=false skips it (escape hatch for a manual run).
  */
-async function autoMigrate(): Promise<void> {
+export type MigrationStatus = 'ok' | 'skipped' | 'failed';
+
+async function autoMigrate(): Promise<MigrationStatus> {
   if (process.env.AUTO_MIGRATE === 'false') {
     console.log('auto-migrate: skipped (AUTO_MIGRATE=false)');
-    return;
+    return 'skipped';
   }
   console.log('auto-migrate: checking for pending migrations…');
   try {
     await migrate({ directUrl: directUrl() });
     console.log('auto-migrate: up to date.');
+    return 'ok';
   } catch (err) {
     const detail = (err as Error).message || (err as Error).name || String(err);
     console.error(
@@ -118,6 +121,7 @@ async function autoMigrate(): Promise<void> {
         'Run `npm run migrate` by hand and check the error. ' +
         `Error: ${detail}`,
     );
+    return 'failed';
   }
 }
 
@@ -145,7 +149,11 @@ export interface ApiRuntime {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   readonly sql: any;
   readonly providers: Map<string, unknown>;
-  readonly stopWorker: () => void;
+  /** Stops the worker loop; resolves when it has drained. */
+  readonly stopWorker: () => Promise<void>;
+  /** True only when the embedded worker actually started. */
+  readonly workerStarted: boolean;
+  readonly migrationStatus: MigrationStatus;
 }
 
 /**
@@ -158,7 +166,7 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
   loadEnv();
   const sql = neon(requireDatabaseUrl());
 
-  await autoMigrate();
+  const migrationStatus = await autoMigrate();
 
   const port = opts.port ?? Number(process.env.API_PORT || process.env.PORT || 3000);
   const callbackBaseUrl = normalizeCallbackBaseUrl(
@@ -181,16 +189,15 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
   // order 2026-10-15; made OPT-IN 2026-10-17 — see below): every
   // payout-account move funds the move's NET into the BluPay
   // payout wallet, so merchant sends are backed by real wallet
-  // money. The portal values are HARDCODED
-  // at the owner's explicit order (2026-10-16: "hard code them,
-  // they wont change") — the BluPay merchant account is a single
-  // fixed platform account. An env var of the same name still
-  // overrides a default when set. The password is never logged.
+  // money. Portal values are ENV-ONLY (audit 2026-12-25 removed
+  // the hardcoded defaults — a portal password in git history is
+  // a credential leak; rotate it). Unset = funding/portal
+  // verification disabled, plainly logged below. Never logged.
   const portalFundingCfg = {
-    email: process.env.BLUPAY_PORTAL_EMAIL || 'cybstech67@gmail.com',
-    password: process.env.BLUPAY_PORTAL_PASSWORD || 'cybsActive123$$.',
-    merchantCode: process.env.BLUPAY_PORTAL_MERCHANT_CODE || 'BLU000000003719',
-    fundingMsisdn: process.env.BLUPAY_FUNDING_MSISDN || '233536064739',
+    email: process.env.BLUPAY_PORTAL_EMAIL || '',
+    password: process.env.BLUPAY_PORTAL_PASSWORD || '',
+    merchantCode: process.env.BLUPAY_PORTAL_MERCHANT_CODE || '',
+    fundingMsisdn: process.env.BLUPAY_FUNDING_MSISDN || '',
     fundingName: process.env.BLUPAY_FUNDING_NAME || undefined,
     apiBase: process.env.BLUPAY_PORTAL_API_BASE || undefined,
   };
@@ -492,7 +499,8 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
     console.log('yebeck: registered but no account-name lookup — disbursements will proceed unverified until the adapter exposes lookupAccountName');
   }
 
-  let stopWorker: () => void = () => {};
+  let stopWorker: () => Promise<void> = async () => {};
+  let workerStarted = false;
   const workerEnabled = opts.worker ?? (process.env.WORKER_IN_API !== 'false' && process.env.WORKER_ENABLED !== 'false');
   if (workerEnabled) {
     try {
@@ -509,7 +517,7 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
           // sweep, fired on a timer by the worker loop — a failed
           // sweep must not wait for the next settlement to retry.
           onSweepTick?: () => Promise<void>;
-        }) => () => void;
+        }) => () => Promise<void>;
       };
       // Auto-sweep (owner order, 2026-11-27): after a collection
       // settles, the embedded worker checks the Yebeck float and
@@ -556,6 +564,7 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
         onCollectionSettled: onCollectionSettledHandler,
         onSweepTick: () => onCollectionSettledHandler({ id: 'periodic', merchantId: 'periodic' }),
       });
+      workerStarted = true;
     } catch (err) {
       console.error(
         `[worker] failed to start in-process: ${(err as Error).message} — ` +
@@ -820,6 +829,8 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
     sql,
     providers: built.providers as Map<string, unknown>,
     stopWorker,
+    workerStarted,
+    migrationStatus,
   };
 }
 
@@ -854,7 +865,7 @@ export async function main(): Promise<void> {
   });
 
   const shutdown = () => {
-    stopWorker();
+    void stopWorker();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 10_000).unref();
   };

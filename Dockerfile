@@ -1,13 +1,20 @@
 # PrimeMarket Pay — ONE backend service (ingress + API + worker).
 # The web app deploys separately on Vercel; this image is backend only.
+# NOTE: packages/worker MUST be named in the tsc build — the API loads
+# it via dynamic import, so tsc -b packages/service alone never emits
+# worker/dist and the deployed worker silently never runs (audit
+# 2026-12-25). apps/web/package.json is deliberately NOT copied:
+# copying it makes npm install the whole Next.js tree (678MB image
+# for a ~9MB backend); npm ci tolerates the absent workspace dir.
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages ./packages
-COPY apps/web/package.json ./apps/web/package.json
 COPY tsconfig.json tsconfig.base.json ./
 RUN npm ci --ignore-scripts
-RUN npx tsc -b packages/service
+RUN npx tsc -b packages/worker packages/service
+RUN npm prune --omit=dev --ignore-scripts
+RUN find packages -name '*.bak' -delete
 
 FROM node:22-alpine
 ENV NODE_ENV=production
@@ -15,7 +22,6 @@ WORKDIR /app
 COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages ./packages
-COPY --from=build /app/apps/web/package.json ./apps/web/package.json
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

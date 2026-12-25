@@ -1,21 +1,40 @@
 # PrimeMarket Pay — ONE backend service on Render (ingress + API + worker).
 # Web stays on Vercel. Create ONE Web Service from this repo; Render
 # reads this blueprint, or set the same values by hand.
+# plan: starter is PAID always-on (free sleeps and delays webhooks).
 services:
   - type: web
     name: primemarketpay
     runtime: docker
     dockerfilePath: ./Dockerfile
     plan: starter
-    healthCheckPath: /health
+    region: frankfurt
+    numInstances: 1
+    healthCheckPath: /health/ready
     envVars:
       - key: NODE_ENV
         value: production
       - key: PRIMEMARKETPAY_MODE
         value: live
-      # Everything else is pasted once in the dashboard (see DEPLOY.md):
-      # DATABASE_URL, UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN,
-      # CREDENTIAL_VAULT_KEY, ADMIN_SEED_EMAIL, ADMIN_SEED_PASSWORD,
-      # PAYSTACK_CALLBACK_TOKEN, YEBECK_CALLBACK_TOKEN,
-      # BLUPAY_CALLBACK_TOKEN, MOJOPAY_CALLBACK_TOKEN,
-      # CHECKOUT_BASE_URL, CORS_ORIGINS
+      # Prompted at Blueprint creation (sync: false) so the first
+      # deploy does not crash-loop on missing env. See DEPLOY.md.
+      - key: DATABASE_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: CREDENTIAL_VAULT_KEY
+        sync: false
+      - key: ADMIN_SEED_EMAIL
+        sync: false
+      - key: ADMIN_SEED_PASSWORD
+        sync: false
+      - key: PAYSTACK_CALLBACK_TOKEN
+        sync: false
+      - key: YEBECK_CALLBACK_TOKEN
+        sync: false
+      - key: CHECKOUT_BASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

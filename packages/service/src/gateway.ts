@@ -31,7 +31,11 @@ export type ServiceHandler = (req: IncomingMessage, res: ServerResponse) => void
 export interface ReadinessReport {
   readonly db: 'ok' | 'error' | 'unknown';
   readonly redis: 'ok' | 'error' | 'not_configured';
-  readonly worker: 'on' | 'off';
+  /** Actual worker state, not the env flag: 'failed' = enabled but
+   *  the embedded worker did not start (deploy must not go healthy). */
+  readonly worker: 'on' | 'off' | 'failed';
+  /** Boot migration outcome: 'failed' = schema may be behind. */
+  readonly migration?: 'ok' | 'skipped' | 'failed' | 'unknown';
   readonly ingressProviders: readonly string[];
 }
 
@@ -46,13 +50,26 @@ export interface GatewayConfig {
   readonly authRateLimitPerMinute?: number;
   /** Body ceiling in bytes (default 12MB — identity documents are 8MB). */
   readonly maxBodyBytes?: number;
+  /** Credentialed frontend origins (CSRF guard on session routes). */
+  readonly allowedOrigins?: ReadonlySet<string>;
+  /** Token for GET /stats (env STATS_TOKEN). Unset = /stats 404s. */
+  readonly statsToken?: string;
   readonly log?: (level: 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
 }
 
 const WEBHOOK_PREFIX = '/provider/';
 const AUTH_PREFIXES = ['/v1/auth/', '/v1/admin/auth/'];
 
-function clientIp(req: IncomingMessage): string {
+export function clientIp(req: IncomingMessage): string {
+  // Platform edge headers first: Render appends to a client-supplied
+  // X-Forwarded-For (leftmost entry forgeable — rotating it bypassed
+  // the auth rate limit in audit), but its Cloudflare edge sets
+  // CF-Connecting-IP unforgeably; Railway's edge overwrites both
+  // X-Forwarded-For and X-Real-IP. Prefer those, then XFF, then socket.
+  const cf = req.headers['cf-connecting-ip'];
+  if (typeof cf === 'string' && cf.trim()) return cf.trim();
+  const real = req.headers['x-real-ip'];
+  if (typeof real === 'string' && real.trim()) return real.trim();
   const fwd = req.headers['x-forwarded-for'];
   if (typeof fwd === 'string' && fwd.length) return fwd.split(',')[0].trim();
   return req.socket.remoteAddress ?? 'unknown';
@@ -60,7 +77,12 @@ function clientIp(req: IncomingMessage): string {
 
 /** /provider/paystack/callback/<token> → /provider/paystack/callback/*** */
 export function maskPath(path: string): string {
-  return path.replace(/^(\/provider\/[^/]+\/callback\/).+$/, '$1***');
+  // Mask ANY callback-token-shaped segment, not just the exact mounted
+  // shape: malformed variants (//provider/…, /PROVIDER/…, extra prefix)
+  // 404 at ingress but used to log the full token (audit 2026-12-25).
+  return path
+    .replace(/(\/callback\/)[^/]+/gi, '$1***')
+    .replace(/(\/provider\/[^/]+\/)(?!callback(?:\/|$))[^/]+/gi, '$1***');
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -150,6 +172,21 @@ export function createGatewayHandler(cfg: GatewayConfig): ServiceHandler {
       }
     }
 
+    // CSRF guard: session-cookie routes reject cross-site mutations.
+    // The cookie is SameSite=None in production (cross-origin web),
+    // so a form POST from any site would otherwise ride it. Browsers
+    // always send Origin on POST; server-to-server callers send none
+    // and pass. Only allowlisted frontend origins may mutate.
+    const isSessionRoute = path.startsWith('/v1/auth/') || path.startsWith('/v1/admin/')
+      || path.startsWith('/v1/me') || path.startsWith('/v1/apply');
+    if (isSessionRoute && req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      const origin = req.headers.origin;
+      if (origin && cfg.allowedOrigins && !cfg.allowedOrigins.has(origin)) {
+        log('warn', 'cross-site session mutation refused', { requestId, path: maskPath(path), origin });
+        return sendJson(res, 403, { error: { code: 'forbidden_origin', message: 'Cross-site request refused.' } });
+      }
+    }
+
     if (req.method === 'GET' && path === '/health') {
       return sendJson(res, 200, {
         status: 'ok',
@@ -162,7 +199,7 @@ export function createGatewayHandler(cfg: GatewayConfig): ServiceHandler {
     if (req.method === 'GET' && path === '/health/ready') {
       cfg.readiness()
         .then((report) => {
-          const ready = report.db === 'ok';
+          const ready = report.db === 'ok' && report.worker !== 'failed' && report.migration !== 'failed';
           sendJson(res, ready ? 200 : 503, { status: ready ? 'ready' : 'not_ready', ...report });
         })
         .catch((err) => {
@@ -173,6 +210,12 @@ export function createGatewayHandler(cfg: GatewayConfig): ServiceHandler {
     }
 
     if (req.method === 'GET' && path === '/stats') {
+      // Ingress counters are ops data, not public. Token-gated; with
+      // no STATS_TOKEN configured the route does not exist.
+      const token = cfg.statsToken ?? process.env.STATS_TOKEN;
+      if (!token || req.headers['x-stats-token'] !== token) {
+        return sendJson(res, 404, { error: { code: 'not_found', message: 'No such endpoint.' } });
+      }
       return sendJson(res, 200, cfg.ingressStats());
     }
 

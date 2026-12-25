@@ -13,7 +13,7 @@ import { createGatewayHandler, maskPath } from '@primemarketpay/service';
 import { publicBaseUrl, workerJobsFromEnv } from '@primemarketpay/service';
 
 async function withGateway(
-  opts: { rateLimitPerMinute?: number; authRateLimitPerMinute?: number; maxBodyBytes?: number },
+  opts: { rateLimitPerMinute?: number; authRateLimitPerMinute?: number; maxBodyBytes?: number; allowedOrigins?: ReadonlySet<string>; statsToken?: string },
   fn: (base: string, seen: string[]) => Promise<void>,
 ): Promise<void> {
   const seen: string[] = [];
@@ -58,7 +58,7 @@ test('health + readiness + stats answer on the one port', async () => {
     assert.deepEqual(body.ingressProviders, ['paystack']);
 
     const stats = await fetch(`${base}/stats`);
-    assert.deepEqual(await stats.json(), { received: 3 });
+    assert.equal(stats.status, 404, 'stats is token-gated, not public');
   });
 });
 
@@ -129,4 +129,49 @@ test('worker job toggles default on, false turns one off', () => {
   assert.equal(jobs.payoutDispatcher, false);
   assert.equal(jobs.callbacks, true);
   assert.equal(jobs.autoWithdrawal, true);
+});
+
+test('stats answers only with the ops token', async () => {
+  await withGateway({ statsToken: 'ops-secret' }, async (base) => {
+    assert.equal((await fetch(`${base}/stats`)).status, 404);
+    const ok = await fetch(`${base}/stats`, { headers: { 'x-stats-token': 'ops-secret' } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { received: 3 });
+  });
+});
+
+test('maskPath hides tokens on malformed variants too', () => {
+  for (const p of [
+    '//provider/paystack/callback/s3cret',
+    '/PROVIDER/paystack/callback/s3cret',
+    '/x/provider/paystack/callback/s3cret',
+    '/provider/paystack/s3cret',
+    '/provider//callback/s3cret',
+  ]) {
+    assert.ok(!maskPath(p).includes('s3cret'), p);
+  }
+});
+
+test('cross-site session mutation refused; allowlisted + no-origin pass', async () => {
+  await withGateway({ allowedOrigins: new Set(['https://primemarketgateway-murex.vercel.app']) }, async (base, seen) => {
+    const evil = await fetch(`${base}/v1/me/logout`, { method: 'POST', headers: { origin: 'https://evil.example' } });
+    assert.equal(evil.status, 403);
+    const good = await fetch(`${base}/v1/me/logout`, { method: 'POST', headers: { origin: 'https://primemarketgateway-murex.vercel.app' } });
+    assert.equal(good.status, 200);
+    const serverSide = await fetch(`${base}/v1/me/logout`, { method: 'POST' });
+    assert.equal(serverSide.status, 200);
+    assert.equal(seen.filter((s) => s.includes('logout')).length, 2, 'evil request never reached the API');
+  });
+});
+
+test('rate limit keys on edge-set client IP, not forgeable XFF', async () => {
+  await withGateway({ authRateLimitPerMinute: 2 }, async (base) => {
+    const hit = (xff: string) => fetch(`${base}/v1/auth/login`, {
+      method: 'POST', body: '{}',
+      headers: { 'x-forwarded-for': xff, 'cf-connecting-ip': '198.51.100.9' },
+    });
+    assert.equal((await hit('10.0.0.1')).status, 200);
+    assert.equal((await hit('10.0.0.2')).status, 200);
+    assert.equal((await hit('10.0.0.3')).status, 429, 'rotating XFF does not mint fresh buckets');
+  });
 });
