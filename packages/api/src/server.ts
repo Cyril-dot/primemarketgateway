@@ -81,10 +81,28 @@ const YEBECK_LOOKUP_DEADLINE_MS = 2_500;
  * ------------------------------------------------------------------ */
 const FRONTEND_ORIGINS = new Set([
   'https://primemarketpay.example.com',
-  'https://primemarketpay.example.com',
+  'https://primemarketgateway-murex.vercel.app',
   'http://localhost:3000',
   'http://localhost:3002',
 ]);
+
+/**
+ * Credentialed (session-cookie) origins: the built-in list above plus
+ * whatever the deployment sets in CORS_ORIGINS / WEB_ORIGIN
+ * (comma-separated exact origins). The combined service sets these
+ * once; a custom domain then needs no code change.
+ */
+export function frontendOrigins(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const origins = new Set(FRONTEND_ORIGINS);
+  for (const raw of [env.CORS_ORIGINS, env.WEB_ORIGIN]) {
+    if (!raw) continue;
+    for (const part of raw.split(',')) {
+      const origin = part.trim().replace(/\/$/, '');
+      if (origin) origins.add(origin);
+    }
+  }
+  return origins;
+}
 
 /**
  * Routes that read the session cookie (login, logout, the
@@ -111,7 +129,7 @@ function isSessionRoute(path: string): boolean {
  */
 function setCorsHeaders(req: IncomingMessage, res: ServerResponse, path: string): boolean {
   const origin = req.headers.origin;
-  if (isSessionRoute(path) && origin && FRONTEND_ORIGINS.has(origin)) {
+  if (isSessionRoute(path) && origin && frontendOrigins().has(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
@@ -275,10 +293,17 @@ interface AuthedRequest {
   apiKeyId: string;
 }
 
-export function createApiServer(cfg: ApiConfig): Server {
+export type ApiHandler = (req: IncomingMessage, res: ServerResponse) => void;
+
+/**
+ * The API request handler on its own, so the combined service
+ * (packages/service) can mount the API behind the ingress layer on
+ * one port. Behaviour is identical to the standalone server below.
+ */
+export function createApiHandler(cfg: ApiConfig): ApiHandler {
   const log = cfg.log ?? ((level, msg, fields) => console.log(JSON.stringify({ level, msg, ...fields })));
 
-  const server = createServer((req, res) => {
+  return (req, res) => {
     // One short id per request, returned on the generic 500 below and
     // logged on the matching 'unhandled api error' line — so a caller
     // who hits a 500 can quote the id and the exact throw is findable
@@ -291,10 +316,14 @@ export function createApiServer(cfg: ApiConfig): Server {
         sendError(res, 500, 'internal_error', 'Something went wrong on our side. If this persists, contact support.', requestId);
       }
     });
-  });
+  };
+}
 
+export function createApiServer(cfg: ApiConfig): Server {
+  const server = createServer(createApiHandler(cfg));
   server.headersTimeout = 20_000;
   server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 65_000;
   return server;
 }
 
@@ -331,7 +360,7 @@ async function route(
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key',
       'Access-Control-Max-Age': '86400',
     };
-    if (isSessionRoute(path) && origin && FRONTEND_ORIGINS.has(origin)) {
+    if (isSessionRoute(path) && origin && frontendOrigins().has(origin)) {
       headers['Access-Control-Allow-Origin'] = origin;
       headers['Access-Control-Allow-Credentials'] = 'true';
       headers['Vary'] = 'Origin';

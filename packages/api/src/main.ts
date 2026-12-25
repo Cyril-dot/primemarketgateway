@@ -14,7 +14,8 @@ import { SmileIdVendor } from './smile-id.js';
 import { makeCheckoutRechecker, type RecheckOutcome } from './checkout-recheck.js';
 import { buildProviders, describeProviders, ensureYebeckProvider, applyYebeckDefault, ensurePaystackProvider, applyPaystackDefault } from './providers.js';
 import { PaystackClient } from '@primemarketpay/provider-paystack';
-import { createApiServer, type AccountHolderCheck } from './server.js';
+import { createServer, type Server } from 'node:http';
+import { createApiHandler, type AccountHolderCheck, type ApiHandler } from './server.js';
 import { makeChargeResolutionHandler, type ChargeResolutionStatus } from './phone-guard.js';
 import { BluPayChainCashout, BluPayChainValidation, BluPayPortalFunding, BluPayPortalValidation } from '@primemarketpay/provider-blupay';
 import { MojoPayCashout, MojoPayValidation } from '@primemarketpay/provider-mojopay';
@@ -120,14 +121,52 @@ async function autoMigrate(): Promise<void> {
   }
 }
 
-export async function main(): Promise<void> {
+export interface ApiRuntimeOptions {
+  /** Port the host will listen on (combined service passes its one PORT). */
+  readonly port?: number;
+  /**
+   * Public base URL provider callbacks are sent to. The combined
+   * service passes its own public origin, so webhook URLs displayed
+   * in admin and sent to gateways point at the one host.
+   */
+  readonly callbackBaseUrl?: string;
+  /** Run the embedded worker in this process (default: WORKER_IN_API). */
+  readonly worker?: boolean;
+  /** Per-job worker toggles, forwarded to startEmbeddedWorker. */
+  readonly workerJobs?: Readonly<Record<string, boolean>>;
+}
+
+export interface ApiRuntime {
+  readonly server: Server;
+  readonly handler: ApiHandler;
+  readonly port: number;
+  readonly callbackBaseUrl: string;
+  readonly mode: 'test' | 'live';
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly sql: any;
+  readonly providers: Map<string, unknown>;
+  readonly stopWorker: () => void;
+}
+
+/**
+ * Build the whole API (providers, embedded worker, routes) WITHOUT
+ * listening. main() below is the standalone entry; the combined
+ * service (packages/service) mounts `handler` behind its ingress
+ * layer on the same port. Wiring is identical either way.
+ */
+export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<ApiRuntime> {
   loadEnv();
   const sql = neon(requireDatabaseUrl());
 
   await autoMigrate();
 
-  const port = Number(process.env.API_PORT || process.env.PORT || 3000);
-  const callbackBaseUrl = normalizeCallbackBaseUrl(process.env.CALLBACK_BASE_URL ?? `http://localhost:${process.env.INGRESS_PORT ?? 3001}`);
+  const port = opts.port ?? Number(process.env.API_PORT || process.env.PORT || 3000);
+  const callbackBaseUrl = normalizeCallbackBaseUrl(
+    opts.callbackBaseUrl
+      ?? process.env.CALLBACK_BASE_URL
+      ?? process.env.PUBLIC_CALLBACK_BASE_URL
+      ?? `http://localhost:${process.env.INGRESS_PORT ?? 3001}`,
+  );
 
   // Active gateway at boot (migration 027): read once here so the
   // provider builder knows whether Yebeck is the live rail — the
@@ -454,7 +493,8 @@ export async function main(): Promise<void> {
   }
 
   let stopWorker: () => void = () => {};
-  if (process.env.WORKER_IN_API !== 'false') {
+  const workerEnabled = opts.worker ?? (process.env.WORKER_IN_API !== 'false' && process.env.WORKER_ENABLED !== 'false');
+  if (workerEnabled) {
     try {
       const workerEntry = '@primemarketpay/worker/embedded-worker';
       const { startEmbeddedWorker } = (await import(workerEntry)) as {
@@ -462,6 +502,7 @@ export async function main(): Promise<void> {
           sql: unknown;
           providers: unknown;
           mode: 'test' | 'live';
+          jobs?: Readonly<Record<string, boolean>>;
           onChargeResolved?: (charge: { id: string; merchantId: string }, status: ChargeResolutionStatus) => Promise<void>;
           onCollectionSettled?: (charge: { id: string; merchantId: string }) => Promise<void>;
           // Auto-sweep RETRY (owner order, 2026-11-27): the same
@@ -506,6 +547,7 @@ export async function main(): Promise<void> {
         sql: sql as never,
         providers: built.providers,
         mode: resolveMode(),
+        jobs: opts.workerJobs,
         // Phone blockade feed (2026-10-17): charges the embedded
         // worker resolves strike/reset their number's prefix.
         onChargeResolved: makeChargeResolutionHandler(sql, (level, msg, fields) =>
@@ -521,7 +563,7 @@ export async function main(): Promise<void> {
       );
     }
   } else {
-    console.log('[worker] WORKER_IN_API=false — expecting a standalone worker process');
+    console.log('[worker] disabled in this process (WORKER_IN_API/WORKER_ENABLED=false) — expecting a standalone worker process');
   }
 
   // Shared ledger repo — used by authDeps for mark-paid ledger writes
@@ -614,7 +656,7 @@ export async function main(): Promise<void> {
     );
   }
 
-  const server = createApiServer({
+  const handler = createApiHandler({
     port,
     mode: resolveMode(),
     sql: sql as never,
@@ -763,6 +805,27 @@ export async function main(): Promise<void> {
     // Never-again guardrail: surfaced on GET /version.
     checkoutRecheckEnabled: recheckEnabled,
   });
+
+  const server = createServer(handler);
+  server.headersTimeout = 20_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 65_000;
+
+  return {
+    server,
+    handler,
+    port,
+    callbackBaseUrl,
+    mode: resolveMode(),
+    sql,
+    providers: built.providers as Map<string, unknown>,
+    stopWorker,
+  };
+}
+
+export async function main(): Promise<void> {
+  const runtime = await createApiRuntime();
+  const { server, port, callbackBaseUrl, stopWorker } = runtime;
 
   server.listen(port, () => {
     console.log(`api listening on http://localhost:${port}`);

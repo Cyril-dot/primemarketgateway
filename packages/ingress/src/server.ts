@@ -61,7 +61,14 @@ export interface IngressStats {
   duplicates: number;
 }
 
-export function createIngressServer(cfg: IngressConfig): { server: Server; stats: IngressStats } {
+export type IngressHandler = (req: IncomingMessage, res: ServerResponse) => void;
+
+/**
+ * The ingress request handler on its own, so the combined service
+ * (packages/service) can mount webhook ingress and the API behind one
+ * port. Behaviour is identical to the standalone server below.
+ */
+export function createIngressHandler(cfg: IngressConfig): { handler: IngressHandler; stats: IngressStats } {
   const log = cfg.log ?? defaultLog;
   const stats: IngressStats = {
     received: 0,
@@ -73,14 +80,21 @@ export function createIngressServer(cfg: IngressConfig): { server: Server; stats
     duplicates: 0,
   };
 
-  const server = createServer((req, res) => {
+  const handler: IngressHandler = (req, res) => {
     handle(req, res, cfg, stats, log).catch((err) => {
       log('error', 'unhandled ingress error', { error: String(err) });
       // A 500 makes the gateway retry, which is what we want if we genuinely
       // failed to durably record the callback.
       if (!res.headersSent) send(res, 500, { error: 'internal' });
     });
-  });
+  };
+
+  return { handler, stats };
+}
+
+export function createIngressServer(cfg: IngressConfig): { server: Server; stats: IngressStats } {
+  const { handler, stats } = createIngressHandler(cfg);
+  const server = createServer(handler);
 
   // Gateways over slow links still need to finish. Node's 5s default header
   // timeout is too aggressive for a mobile-network-adjacent caller.

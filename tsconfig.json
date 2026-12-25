@@ -60,6 +60,9 @@
     },
     {
       "path": "packages/providers/paystack"
+    },
+    {
+      "path": "packages/service"
     }
   ]
 }

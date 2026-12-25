@@ -33,6 +33,8 @@ export function nextPayoutCutoff(now: Date, cutoffHourUtc: number): Date {
 }
 
 export interface AutoWithdrawConfig {
+  /** Combined-service job toggle: false = never queue auto-withdrawals. */
+  readonly enabled?: boolean;
   readonly cutoffHourUtc: number;
   /**
    * Only the CAP is global config. The commission RATE is per merchant
@@ -69,6 +71,7 @@ export async function queueAutoWithdrawalOnSuccess(
   input: QueueOnSuccessInput,
   log: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void,
 ): Promise<void> {
+  if (cfg.enabled === false) return;
   if (input.creditedMinor <= 0n) return; // nothing settled to this merchant on this entry (e.g. fee-only correction)
 
   try {
@@ -114,6 +117,7 @@ export async function queueAutoWithdrawalOnSuccess(
 /** Reads AUTO_WITHDRAWAL_* from the environment. Returns null (feature off) if the provider key isn't set. */
 export function autoWithdrawConfigFromEnv(env: NodeJS.ProcessEnv = process.env): AutoWithdrawConfig {
   return {
+    enabled: env.AUTO_WITHDRAWAL_ENABLED !== 'false' && env.WORKER_AUTO_WITHDRAWAL !== 'false',
     cutoffHourUtc: Number(env.AUTO_WITHDRAWAL_CUTOFF_HOUR_UTC ?? 22),
     commission: {
       // The cap stays an env-configured platform-wide safety ceiling.

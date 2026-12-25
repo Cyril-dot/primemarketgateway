@@ -24,7 +24,8 @@
     "packages/ingress",
     "packages/worker",
     "packages/api",
-    "apps/web"
+    "apps/web",
+    "packages/service"
   ],
   "engines": {
     "node": ">=20.10"
@@ -56,7 +57,10 @@
     "api:start": "node packages/api/dist/main.js",
     "ingress:start": "node packages/ingress/dist/main.js",
     "worker:start": "node packages/worker/dist/main.js",
-    "dev:clean": "npm run build:clean && concurrently -n api,ingress,worker,web -c green,yellow,blue,magenta \"npm run api:start\" \"npm run ingress:start\" \"npm run worker:start\" \"npm run dev:web\""
+    "dev:clean": "npm run build:clean && concurrently -n api,ingress,worker,web -c green,yellow,blue,magenta \"npm run api:start\" \"npm run ingress:start\" \"npm run worker:start\" \"npm run dev:web\"",
+    "start": "node packages/service/dist/main.js",
+    "service": "npm run build && node packages/service/dist/main.js",
+    "service:start": "node packages/service/dist/main.js"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

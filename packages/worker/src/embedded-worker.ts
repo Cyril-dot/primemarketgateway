@@ -147,6 +147,13 @@ export interface EmbeddedWorkerDeps {
    * onCollectionSettled; the charge argument is ignored there.
    */
   readonly onSweepTick?: () => Promise<void>;
+  /**
+   * Per-job toggles (combined service): a job set to false never runs.
+   * Absent/true = on, exactly as before. Keys: callbacks,
+   * statusPoller, webhookSender, payoutDispatcher, reconciliation,
+   * autoWithdrawal, sweepRetry.
+   */
+  readonly jobs?: Readonly<Record<string, boolean>>;
 }
 
 /**
@@ -213,6 +220,13 @@ export async function dispatchPayoutNow(
 
 export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
   let running = true;
+  const jobOn = (name: string): boolean => deps.jobs?.[name] !== false;
+  console.log(
+    '[worker] jobs: ' +
+    ['callbacks', 'statusPoller', 'webhookSender', 'payoutDispatcher', 'reconciliation', 'autoWithdrawal', 'sweepRetry']
+      .map((name) => `${name}=${jobOn(name) ? 'on' : 'OFF'}`)
+      .join(' '),
+  );
 
   void (async () => {
     // The queue is OPTIONAL. Only the callback consumer needs it; the
@@ -255,19 +269,23 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
     // cheap config, not a connection — but only ever DOES anything for a
     // merchant with merchants.auto_withdraw_enabled = true. See
     // ./auto-withdrawal.ts.
-    const autoWithdraw = autoWithdrawConfigFromEnv();
+    const autoWithdraw = { ...autoWithdrawConfigFromEnv(), enabled: jobOn('autoWithdrawal') && autoWithdrawConfigFromEnv().enabled !== false };
 
     // Without a vault key the sender cannot sign, so deliveries would pile up
     // undeliverable. Say so at startup rather than letting a merchant discover
     // it when they ask why they were never notified.
     let sender: WebhookSender | null = null;
-    try {
-      sender = new WebhookSender({ webhooks, vault: Vault.fromEnv(), mode: deps.mode });
-    } catch (err) {
-      console.warn(`[worker] webhook sending DISABLED: ${(err as Error).message}`);
+    if (!jobOn('webhookSender')) {
+      console.log('[worker] webhook sending OFF (job toggle)');
+    } else {
+      try {
+        sender = new WebhookSender({ webhooks, vault: Vault.fromEnv(), mode: deps.mode });
+      } catch (err) {
+        console.warn(`[worker] webhook sending DISABLED: ${(err as Error).message}`);
+      }
     }
 
-    const worker = queue
+    const worker = queue && jobOn('callbacks')
       ? new CallbackWorker({
           queue, webhooks, payments, ledger,
           providers: deps.providers,
@@ -384,7 +402,7 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
     while (running) {
       // Reclaim anything a previous consumer died holding. This is what
       // rescues jobs stranded by the exact failure this file exists for.
-      if (queue && Date.now() - lastRecovery > RECOVER_EVERY_MS) {
+      if (queue && jobOn('callbacks') && Date.now() - lastRecovery > RECOVER_EVERY_MS) {
         lastRecovery = Date.now();
         try {
           const recovered = await queue.recoverStale(QUEUES.CALLBACKS, STALE_AFTER_MS);
@@ -395,7 +413,7 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
         }
       }
 
-      if (Date.now() - lastSweep > POLL_SWEEP_EVERY_MS) {
+      if (jobOn('statusPoller') && Date.now() - lastSweep > POLL_SWEEP_EVERY_MS) {
         lastSweep = Date.now();
         try {
           const swept = await poller.sweep();
@@ -444,7 +462,7 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
       // a whole day of charges) and never overlaps itself. First run
       // happens on the loop's first pass, so a restarted worker
       // re-verifies today immediately.
-      if (!reconcileRunning && Date.now() - lastReconcile > RECONCILE_EVERY_MS) {
+      if (jobOn('reconciliation') && !reconcileRunning && Date.now() - lastReconcile > RECONCILE_EVERY_MS) {
         lastReconcile = Date.now();
         reconcileRunning = true;
         void reconciliation.run()
@@ -476,7 +494,7 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
         }
       }
 
-      if (Date.now() - lastPayoutSweep > PAYOUT_SWEEP_EVERY_MS) {
+      if (jobOn('payoutDispatcher') && Date.now() - lastPayoutSweep > PAYOUT_SWEEP_EVERY_MS) {
         lastPayoutSweep = Date.now();
         try {
           const swept = await dispatcher.sweep();
@@ -504,7 +522,7 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => void {
       // read when below threshold) and never throws: maybeSweep
       // already swallows its own errors, and this catch is the belt
       // to those braces.
-      if (deps.onSweepTick && Date.now() - lastSweepRetry > SWEEP_RETRY_EVERY_MS) {
+      if (jobOn('sweepRetry') && deps.onSweepTick && Date.now() - lastSweepRetry > SWEEP_RETRY_EVERY_MS) {
         lastSweepRetry = Date.now();
         try {
           await deps.onSweepTick();

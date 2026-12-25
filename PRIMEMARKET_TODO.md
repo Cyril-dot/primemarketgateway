@@ -193,3 +193,37 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   reference prefix).
 - Still on Chuks: redeploy Vercel + backend, Paystack test keys/webhook/
   routing, small real test per method, pricing + domain confirmation.
+
+
+## v11 — ONE backend service (25 Dec, Chuks: "combine ingress and api into one full service, one hosting covers all")
+- packages/service: single process/port — ingress hardening layer (request
+  IDs, [PM-SERVICE] logs with callback tokens masked, security headers,
+  12MB body ceiling, per-IP rate limit 1200/min + auth 60/min, provider
+  webhook paths exempt from rate limit but token/signature-verified) ->
+  webhook ingress /provider/*/callback/* + API /v1/* unchanged + worker
+  jobs in-process with per-job env toggles (WORKER_CALLBACKS,
+  WORKER_STATUS_POLLER, WORKER_WEBHOOK_SENDER, WORKER_PAYOUT_DISPATCHER,
+  WORKER_RECONCILIATION, WORKER_AUTO_WITHDRAWAL, WORKER_SWEEP_RETRY;
+  WORKER_ENABLED=false for all). Run ONE instance (sweeps assume a
+  single scheduler).
+- /health liveness (no DB/Redis touch), /health/ready detail (db/redis/
+  worker/providers, no secrets), /stats ingress counters. Auto-migrate
+  on boot (existing), first admin seeded from ADMIN_SEED_EMAIL/PASSWORD
+  only when no admin exists, missing DATABASE_URL exits naming it,
+  graceful SIGTERM drain. Public origin auto-detected on Railway/Render
+  (PUBLIC_BASE_URL override) so admin webhook URLs point at the one host;
+  CORS now allowlists the live Vercel origin + CORS_ORIGINS/WEB_ORIGIN env.
+- Hosting: Dockerfile (multi-stage, backend only, non-root, healthcheck),
+  railway.json, render.yaml (one service each), .dockerignore, root
+  `npm start` = combined service; old api/ingress/worker scripts kept.
+  DEPLOY.md: exact Railway + Render taps, one env block (key lines only,
+  gateway keys stay in Admin Settings), Vercel PRIMEMARKETPAY_API_URL +
+  NEXT_PUBLIC_PRIMEMARKETPAY_API_URL wiring.
+- Verified: backend tsc -b, web tsc, next build; new
+  tests/service-gateway.test.ts (7) + ingress tests; clean-copy Docker
+  steps simulated (npm ci + tsc -b packages/service — no Docker daemon
+  here); real boot with stub DB/Redis: /health 200 + headers,
+  /health/ready 503 naming db error/redis not_configured, /version 200,
+  webhook bad token 404 x8 never 429, good token no-redis 500 (retry),
+  CORS preflight credentialed from Vercel origin, 404 shape, rate-limit
+  429 burst, SIGTERM clean drain. Deploy still his tap.

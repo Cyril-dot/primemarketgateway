@@ -1,0 +1,21 @@
+# PrimeMarket Pay — ONE backend service on Render (ingress + API + worker).
+# Web stays on Vercel. Create ONE Web Service from this repo; Render
+# reads this blueprint, or set the same values by hand.
+services:
+  - type: web
+    name: primemarketpay
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PRIMEMARKETPAY_MODE
+        value: live
+      # Everything else is pasted once in the dashboard (see DEPLOY.md):
+      # DATABASE_URL, UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN,
+      # CREDENTIAL_VAULT_KEY, ADMIN_SEED_EMAIL, ADMIN_SEED_PASSWORD,
+      # PAYSTACK_CALLBACK_TOKEN, YEBECK_CALLBACK_TOKEN,
+      # BLUPAY_CALLBACK_TOKEN, MOJOPAY_CALLBACK_TOKEN,
+      # CHECKOUT_BASE_URL, CORS_ORIGINS

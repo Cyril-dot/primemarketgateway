@@ -1,0 +1,251 @@
+/**
+ * PrimeMarket Pay — ONE backend service (owner order, 2026-12-25).
+ *
+ * One process, one port (PORT), one hosting bill:
+ *
+ *   ingress layer (gateway.ts: request IDs, logs, security headers,
+ *   body ceiling, rate limit — webhooks exempt)
+ *     → webhook ingress   POST /provider/{provider}/callback/{token}
+ *     → API               /v1/* (auth, admin, me, checkout, links…)
+ *     → worker jobs       in-process (callbacks, status poller,
+ *                         webhook sender, payout dispatcher,
+ *                         reconciliation, auto-withdrawal, sweep retry)
+ *
+ * Env is set ONCE on this service and assigned to its parts here:
+ * DATABASE_URL / CREDENTIAL_VAULT_KEY → api+worker,
+ * UPSTASH_REDIS_* → ingress queue + callback consumer,
+ * *_CALLBACK_TOKEN → ingress, CORS_ORIGINS/WEB_ORIGIN → api CORS,
+ * PUBLIC_BASE_URL → callback/webhook URLs shown in admin.
+ * Gateway keys are NOT env: they are set in Admin Settings.
+ *
+ * Standalone api/ingress/worker entries still exist for local dev;
+ * this is the deployable. Run ONE instance: worker claims are atomic
+ * and payout dispatch is lease-guarded, but job sweeps assume a
+ * single scheduler — do not scale replicas without a leader lock.
+ */
+
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createApiRuntime } from '@primemarketpay/api';
+import { createIngressHandler, callbackTokensFromEnv } from '@primemarketpay/ingress';
+import { RedisQueue } from '@primemarketpay/queue';
+import { AdminRepo } from '@primemarketpay/db';
+import { hashPassword } from '@primemarketpay/identity';
+import { createGatewayServer, type ReadinessReport } from './gateway.js';
+
+function loadEnv(): void {
+  const path = resolve(process.cwd(), '.env');
+  if (!existsSync(path)) return;
+  try {
+    (process as unknown as { loadEnvFile?: (p: string) => void }).loadEnvFile?.(path);
+  } catch {
+    /* the named missing-env errors below are clearer */
+  }
+}
+
+function log(level: 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>): void {
+  console.log(JSON.stringify({ level, msg: `[PM-SERVICE] ${msg}`, ts: new Date().toISOString(), ...fields }));
+}
+
+/** The one public origin of this service — webhook URLs point here. */
+export function publicBaseUrl(port: number, env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.PUBLIC_BASE_URL ?? env.CALLBACK_BASE_URL ?? env.PUBLIC_CALLBACK_BASE_URL;
+  if (explicit) return explicit.replace(/\/$/, '');
+  if (env.RAILWAY_PUBLIC_DOMAIN) return `https://${env.RAILWAY_PUBLIC_DOMAIN}`;
+  if (env.RENDER_EXTERNAL_URL) return env.RENDER_EXTERNAL_URL.replace(/\/$/, '');
+  return `http://localhost:${port}`;
+}
+
+const JOB_ENV: Record<string, string> = {
+  callbacks: 'WORKER_CALLBACKS',
+  statusPoller: 'WORKER_STATUS_POLLER',
+  webhookSender: 'WORKER_WEBHOOK_SENDER',
+  payoutDispatcher: 'WORKER_PAYOUT_DISPATCHER',
+  reconciliation: 'WORKER_RECONCILIATION',
+  autoWithdrawal: 'WORKER_AUTO_WITHDRAWAL',
+  sweepRetry: 'WORKER_SWEEP_RETRY',
+};
+
+export function workerJobsFromEnv(env: NodeJS.ProcessEnv = process.env): Record<string, boolean> {
+  const jobs: Record<string, boolean> = {};
+  for (const [job, envName] of Object.entries(JOB_ENV)) {
+    jobs[job] = env[envName] !== 'false';
+  }
+  return jobs;
+}
+
+/**
+ * First admin from env, only when NO admin exists (same rule as
+ * seed-admin): ADMIN_SEED_EMAIL + ADMIN_SEED_PASSWORD (+ optional
+ * ADMIN_SEED_NAME). The password is never logged; remove the env
+ * vars after first boot if you like — they are ignored thereafter.
+ */
+async function seedAdminFromEnv(sql: unknown): Promise<void> {
+  const email = process.env.ADMIN_SEED_EMAIL;
+  const password = process.env.ADMIN_SEED_PASSWORD;
+  if (!email && !password) return;
+  if (!email || !password) {
+    log('warn', 'admin seed skipped: set BOTH ADMIN_SEED_EMAIL and ADMIN_SEED_PASSWORD');
+    return;
+  }
+  try {
+    const rows = (await (sql as (s: TemplateStringsArray) => Promise<Array<{ n: number }>>)`
+      SELECT count(*)::int AS n FROM admin_users`) as Array<{ n: number }>;
+    if (rows[0].n > 0) {
+      log('info', 'admin seed skipped: an admin already exists');
+      return;
+    }
+    const admin = new AdminRepo(sql as never);
+    await admin.createAdmin({
+      email,
+      name: process.env.ADMIN_SEED_NAME ?? 'Owner',
+      passwordHash: await hashPassword(password),
+      role: 'owner',
+    });
+    log('info', 'owner admin created from ADMIN_SEED_EMAIL (password not logged)');
+  } catch (err) {
+    log('error', 'admin seed failed', { error: String(err) });
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms).unref()),
+  ]);
+}
+
+export async function main(): Promise<void> {
+  loadEnv();
+
+  if (!process.env.DATABASE_URL) {
+    console.error('[PM-SERVICE] DATABASE_URL is not set — the one required env var. Set it on this service and redeploy.');
+    process.exit(1);
+  }
+
+  const port = Number(process.env.PORT || 3000);
+  const baseUrl = publicBaseUrl(port);
+  const tokens = callbackTokensFromEnv();
+  const workerOn = process.env.WORKER_ENABLED !== 'false' && process.env.WORKER_IN_API !== 'false';
+  const jobs = workerJobsFromEnv();
+
+  // Redis queue: ingress writes, callback consumer reads. Optional
+  // at boot (poller still settles), loud when missing.
+  let queue: RedisQueue | null = null;
+  try {
+    queue = RedisQueue.fromEnv();
+    const latency = await withTimeout(queue.ping(), 5_000);
+    log('info', 'redis connected', { latencyMs: latency });
+  } catch (err) {
+    log('error', 'redis NOT connected — webhook callbacks cannot be queued (providers will retry); status polling still settles payments', {
+      error: String(err).split('\n')[0],
+    });
+    queue = null;
+  }
+
+  if (Object.keys(tokens).length === 0) {
+    log('error', 'no callback tokens configured (PAYSTACK_CALLBACK_TOKEN, YEBECK_CALLBACK_TOKEN, …) — webhook ingress will 404 every callback until at least one is set');
+  }
+  if (!process.env.CREDENTIAL_VAULT_KEY) {
+    log('warn', 'CREDENTIAL_VAULT_KEY not set — gateway keys/documents/webhook signing that need the vault stay disabled');
+  }
+  if (process.env.PRIMEMARKETPAY_MODE === undefined) {
+    log('warn', "PRIMEMARKETPAY_MODE not set — booting in 'test' mode; set PRIMEMARKETPAY_MODE=live for real money");
+  }
+
+  // API + embedded worker (auto-migrates on boot, no manual SQL).
+  const runtime = await createApiRuntime({
+    port,
+    callbackBaseUrl: baseUrl,
+    worker: workerOn,
+    workerJobs: jobs,
+  });
+
+  await seedAdminFromEnv(runtime.sql);
+
+  const queueForIngress = queue ?? ({
+    enqueue: async () => { throw new Error('redis_not_configured'); },
+  } as unknown as RedisQueue);
+  const ingress = createIngressHandler({
+    port,
+    queue: queueForIngress,
+    callbackTokens: tokens,
+    log: (level, msg, fields) => log(level, `ingress: ${msg}`, fields),
+  });
+
+  const readiness = async (): Promise<ReadinessReport> => {
+    let db: ReadinessReport['db'] = 'unknown';
+    try {
+      await withTimeout(runtime.sql`SELECT 1`, 2_000);
+      db = 'ok';
+    } catch {
+      db = 'error';
+    }
+    let redis: ReadinessReport['redis'] = queue ? 'error' : 'not_configured';
+    if (queue) {
+      try {
+        await withTimeout(queue.ping(), 2_000);
+        redis = 'ok';
+      } catch {
+        redis = 'error';
+      }
+    }
+    return {
+      db,
+      redis,
+      worker: workerOn ? 'on' : 'off',
+      ingressProviders: Object.keys(tokens),
+    };
+  };
+
+  const server = createGatewayServer({
+    apiHandler: runtime.handler,
+    ingressHandler: ingress.handler,
+    ingressStats: () => ingress.stats,
+    readiness,
+    log,
+  });
+
+  server.listen(port, () => {
+    log('info', 'PrimeMarket Pay ONE service listening', {
+      port,
+      publicBaseUrl: baseUrl,
+      mode: runtime.mode,
+      api: 'on (/v1/*)',
+      ingress: `on (/provider/*/callback/*, providers: ${Object.keys(tokens).join(', ') || 'NONE'})`,
+      worker: workerOn
+        ? Object.entries(jobs).map(([k, v]) => `${k}=${v ? 'on' : 'OFF'}`).join(' ')
+        : 'OFF',
+      health: '/health',
+      readiness: '/health/ready',
+    });
+    log('info', `webhook URLs look like: ${baseUrl}/provider/paystack/callback/<PAYSTACK_CALLBACK_TOKEN> (exact URL is shown in Admin Settings)`);
+  });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) process.exit(1);
+    shuttingDown = true;
+    log('info', `${signal} — draining (finishing in-flight requests, stopping worker)`);
+    runtime.stopWorker();
+    server.close(() => {
+      log('info', 'stopped cleanly', { ingress: ingress.stats });
+      process.exit(0);
+    });
+    setTimeout(() => {
+      log('error', 'drain timed out — forcing exit');
+      process.exit(1);
+    }, 10_000).unref();
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+const isMain = process.argv[1] !== undefined && import.meta.url === (await import('node:url')).pathToFileURL(process.argv[1]).href;
+
+if (isMain) {
+  main().catch((err) => {
+    console.error(`[PM-SERVICE] failed to start: ${(err as Error).message}`);
+    process.exit(1);
+  });
+}
