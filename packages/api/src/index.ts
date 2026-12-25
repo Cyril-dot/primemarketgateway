@@ -14,3 +14,4 @@ export type { ApplyDeps, IdentityVendor, MissingRequirement } from './apply.js';
 export { SmileIdVendor } from './smile-id.js';
 export { buildProviders, describeProviders, ensureYebeckProvider, applyYebeckDefault, ensurePaystackProvider, applyPaystackDefault, type BuiltProviders } from './providers.js';
 export { handleRefundRoutes, createRefundRequest, listRefunds, decideRefund, refundReference, makeBluPayRefundSender, makeMojoPayRefundSender, makeGatewayRefundSender, makePaystackRefundSender, type RefundDeps, type RefundSender, type RefundRow } from './refunds.js';
+export { handlePaymentLinkRoutes, type PaymentLinkDeps } from './payment-links.js';

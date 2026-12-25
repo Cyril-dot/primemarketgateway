@@ -33,6 +33,8 @@ interface LinkDbRow {
   amount_minor: string | null;
   currency: string;
   is_active: boolean;
+  payments_count?: number;
+  collected_minor?: string | number | null;
   created_at: string;
   updated_at: string;
 }
@@ -71,11 +73,21 @@ export async function handlePaymentLinkMeRoutes(
 
   if (req.method === "GET" && LIST.test(path)) {
     const rows = (await deps.sql`
-      SELECT id, slug, title, description, amount_minor::text AS amount_minor,
-             currency, is_active, created_at, updated_at
-      FROM payment_links
-      WHERE merchant_id = ${merchantId}::uuid
-      ORDER BY created_at DESC
+      SELECT l.id, l.slug, l.title, l.description, l.amount_minor::text AS amount_minor,
+             l.currency, l.is_active, l.created_at, l.updated_at,
+             COALESCE(stats.payments_count, 0)::int AS payments_count,
+             COALESCE(stats.collected_minor, 0)::text AS collected_minor
+      FROM payment_links l
+      LEFT JOIN LATERAL (
+        SELECT COUNT(DISTINCT pi.id) AS payments_count,
+               COALESCE(SUM(c.amount_minor - COALESCE(c.akwapay_fee_minor, 0)), 0) AS collected_minor
+        FROM payment_intents pi
+        JOIN charges c ON c.intent_id = pi.id AND c.status = 'succeeded'
+        WHERE pi.merchant_id = l.merchant_id
+          AND pi.metadata->>'payment_link_id' = l.id::text
+      ) stats ON true
+      WHERE l.merchant_id = ${merchantId}::uuid
+      ORDER BY l.created_at DESC
       LIMIT 200
     `) as Array<LinkDbRow>;
     return send(res, 200, { data: rows.map(view) }), true;
@@ -167,6 +179,8 @@ function view(r: LinkDbRow) {
     currency: r.currency,
     is_active: r.is_active,
     path: `/pay/${r.slug}`,
+    ...(typeof r.payments_count === "number" ? { payments_count: r.payments_count } : {}),
+    ...(r.collected_minor !== undefined && r.collected_minor !== null ? { collected_minor: Number(r.collected_minor) } : {}),
     created_at: r.created_at,
     updated_at: r.updated_at,
   };

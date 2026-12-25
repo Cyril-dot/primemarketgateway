@@ -9,7 +9,7 @@ import {
 import { Wordmark } from "@/components/ui/Mark";
 import { NetworkLogo } from "@/components/dashboard/NetworkLogo";
 import { GoldCoin } from "@/components/checkout/GoldCoin";
-import { CheckoutFlow, CardBankForm, Rise, type MomoNetwork } from "@/components/checkout/CheckoutFlow";
+import { CheckoutFlow, CardBankForm, Rise, pmLog, type MomoNetwork } from "@/components/checkout/CheckoutFlow";
 import { LockGlyph } from "@/components/checkout/LockGlyph";
 import { api, ApiError } from "@/lib/api";
 
@@ -52,6 +52,7 @@ interface LinkInfo {
   description: string | null;
   amount_minor: number | null;
   currency: string;
+  methods?: { mobile_money: boolean; card: boolean; bank: boolean };
 }
 
 const INPUT =
@@ -152,6 +153,8 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
   // The inline direct push, once its intent exists: the shared
   // checkout flow renders here, in place of the options.
   const [intent, setIntent] = useState<{ id: string; cs: string } | null>(null);
+  const [returned, setReturned] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [flowPhone, setFlowPhone] = useState("");
   const [flowNet, setFlowNet] = useState<MomoNetwork>("MTN");
   const idemRef = useRef<string>("");
@@ -168,6 +171,8 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
   // without one.
   const startNewPayment = useCallback(() => {
     if (typeof crypto !== "undefined") idemRef.current = crypto.randomUUID();
+    try { sessionStorage.removeItem(`pm-pay-intent-${slug}`); } catch { /* storage unavailable */ }
+    setReturned(false);
     setIntent(null);
     setPhone("");
     setAmount("");
@@ -177,7 +182,7 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
     setError(null);
     setPaying(null);
     setMethod("momo");
-  }, []);
+  }, [slug]);
 
   useEffect(() => {
     let live = true;
@@ -190,6 +195,26 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
         if (!live) return;
         setInfo(d);
         setState("ready");
+        pmLog("paylink_loaded", { slug, methods: d.methods ? `momo:${d.methods.mobile_money},card:${d.methods.card},bank:${d.methods.bank}` : "unknown" });
+        const m = d.methods;
+        if (m && !m.mobile_money) setMethod(m.card ? "card" : m.bank ? "bank" : "momo");
+        // Return from hosted card/bank (or a reopened link within
+        // 30 minutes): reattach to the intent created before the
+        // redirect and show only its VERIFIED outcome. The return
+        // params themselves are never proof of payment.
+        try {
+          const raw = sessionStorage.getItem(`pm-pay-intent-${slug}`);
+          if (raw) {
+            const stored = JSON.parse(raw) as { id?: string; cs?: string; at?: number };
+            if (stored.id && stored.cs && stored.at && Date.now() - stored.at < 30 * 60_000) {
+              pmLog("paylink_reattach", { slug });
+              setReturned(true);
+              setIntent({ id: stored.id, cs: stored.cs });
+            } else {
+              sessionStorage.removeItem(`pm-pay-intent-${slug}`);
+            }
+          }
+        } catch { /* storage unavailable — fresh form stands */ }
       })
       .catch((e) => {
         if (!live) return;
@@ -218,6 +243,7 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
     setError(null);
     setRetryAt(null);
     setPaying(choice);
+    pmLog("paylink_momo_start", { slug, choice, phone: phone.trim() });
     try {
       // Public route (slug + idempotency key) — no session, so no
       // credentials: the server answers `*` and a credentialed
@@ -315,13 +341,71 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
     }
   };
 
+  /** Card/bank pre-intent fix (v10): create the intent for the
+      chosen method on this link, stash it for the return, then go
+      to the secure hosted page from next_action. Errors verbatim;
+      duplicate taps guarded by `paying`. */
+  const startHostedMethod = async (m: "card" | "bank", email: string, name: string): Promise<string | null> => {
+    if (!info || paying) return "Please wait — your payment is already starting.";
+    if (openAmount && !amountValid) return "Enter an amount of at least GH\u20b51.00.";
+    setPaying("hosted");
+    setError(null);
+    pmLog("paylink_hosted_start", { slug, method: m, amount_minor: amountMinor });
+    try {
+      const res = await api<{ id: string; client_secret: string; status?: string; next_action?: { type?: string; url?: string } | null }>(
+        `/payment_links/${slug}/pay`,
+        {
+          method: "POST",
+          credentials: "omit",
+          headers: { "Idempotency-Key": idemRef.current },
+          body: JSON.stringify({
+            method: m,
+            email,
+            ...(name ? { name } : {}),
+            ...(phone.trim() ? { phone: phone.trim() } : {}),
+            ...(openAmount ? { amount_minor: amountMinor } : {}),
+          }),
+        },
+      );
+      try {
+        sessionStorage.setItem(`pm-pay-intent-${slug}`, JSON.stringify({ id: res.id, cs: res.client_secret, at: Date.now() }));
+      } catch { /* return reattach is best-effort */ }
+      if (res.next_action?.url) {
+        pmLog("paylink_hosted_redirect", { slug, method: m });
+        window.location.assign(res.next_action.url);
+        return null;
+      }
+      // No redirect came back: land on the shared flow, which polls
+      // the verified status instead of claiming anything.
+      setIntent({ id: res.id, cs: res.client_secret });
+      setPaying(null);
+      return null;
+    } catch (e) {
+      idemRef.current = crypto.randomUUID();
+      setPaying(null);
+      const message = e instanceof ApiError ? e.message : "The payment could not be started. Please try again.";
+      pmLog("paylink_hosted_failed", { slug, method: m, message });
+      return message;
+    }
+  };
+
+  const copyPageLink = async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: info?.title ?? "Payment link", url: window.location.href });
+      else await navigator.clipboard.writeText(window.location.href);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch { /* dismissed */ }
+  };
+
+
   return (
     <main className="relative min-h-dvh bg-[#F2F8F4] text-[#0C1210] px-4 pb-28 pt-0 sm:pb-14">
       <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-56 bg-[radial-gradient(ellipse_75%_100%_at_50%_0%,rgba(10,124,66,0.12),transparent)]" />
-      <div className="relative mx-auto w-full max-w-[520px]">
+      <div className="relative mx-auto w-full max-w-[1060px]">
         <Rise delay={0}>
         <header className="sticky top-0 z-30 -mx-4 border-b border-[#DCE5DF] bg-white/92 px-4 backdrop-blur mb-5">
-          <div className="mx-auto w-full max-w-[520px] flex items-center gap-3 py-3">
+          <div className="mx-auto w-full max-w-[1060px] flex items-center gap-3 py-3">
             <Wordmark size={26} />
             <span className="ml-auto inline-flex items-center gap-1.5 shrink-0 rounded-full bg-[#EAF6F0] px-3 py-1.5 ring-1 ring-[#BFE3D2]">
               <LockGlyph />
@@ -396,12 +480,20 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
                 </p>
               </div>
             )}
-            <CheckoutFlow id={intent.id} cs={intent.cs} autoVerifyPhone={flowPhone} autoVerifyNetwork={flowNet} onStartNew={startNewPayment} />
+            {returned && (
+              <div className="flex items-start gap-2.5 rounded-[20px] border border-[#BFE3D2] bg-[#EAF6F0] px-5 py-4 mb-4" role="status">
+                <ShieldCheck size={18} weight="bold" className="mt-0.5 shrink-0 text-[#0A7C42]" aria-hidden="true" />
+                <p className="text-[0.95rem] text-[#052E22] leading-relaxed">
+                  Confirming your payment — success shows only after verification. Please do not pay again.
+                </p>
+              </div>
+            )}
+            <CheckoutFlow id={intent.id} cs={intent.cs} isReturn={returned} autoVerifyPhone={returned ? null : flowPhone} autoVerifyNetwork={flowNet} onStartNew={startNewPayment} layout="split" />
           </>
         )}
 
         {state === "ready" && info && !intent && (
-          <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,430px)_minmax(0,1fr)] lg:gap-6 [&>*]:min-w-0">
             {/* Merchant + amount — deep-green summary panel,
                 branded coin inline with the amount. */}
             <section className="relative overflow-hidden rounded-[24px] bg-[#052E22] px-5 pt-6 pb-6 text-white shadow-[0_24px_48px_-24px_rgba(5,46,34,0.55)] sm:px-6" aria-label="Payment details">
@@ -417,9 +509,9 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
                 </span>
                 <span className="min-w-0">
                   <span className="block text-[0.72rem] font-bold uppercase tracking-[0.08em] text-[#9DB3A8]">Pay to</span>
-                  <h1 className="type-label truncate text-[1rem] text-white">{info.merchant_name}</h1>
+                  <h1 className="type-label break-words text-[1rem] leading-tight text-white">{info.merchant_name}</h1>
                 </span>
-                <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[0.72rem] font-bold text-[#C8E6D5] ring-1 ring-white/15">
+                <span className="ml-auto hidden shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[0.72rem] font-bold text-[#C8E6D5] ring-1 ring-white/15 min-[420px]:inline-flex">
                   <Storefront size={12} weight="bold" aria-hidden="true" /> Payment link
                 </span>
               </div>
@@ -438,12 +530,20 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
               <Rise delay={0.19}>
               <p className="relative mt-4 truncate font-semibold text-white">{info.title}</p>
               {info.description && <p className="relative mt-1 text-[0.95rem] text-white/85 leading-relaxed">{info.description}</p>}
-              {openAmount && <p className="relative mt-1 text-[0.95rem] text-white/85 leading-relaxed">Enter the amount below, then pay by Mobile Money.</p>}
+              {openAmount && <p className="relative mt-1 text-[0.95rem] text-white/85 leading-relaxed">Enter the amount below, then choose how to pay.</p>}
               </Rise>
+              <div className="relative mt-5 flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[0.72rem] font-bold text-[#C8E6D5] ring-1 ring-white/15">
+                  <ShieldCheck size={12} weight="bold" aria-hidden="true" /> Verified merchant
+                </span>
+                <button type="button" onClick={() => void copyPageLink()} className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-[0.82rem] font-bold text-[#052E22] transition-colors hover:bg-[#EAF6F0] cursor-pointer">
+                  {copiedLink ? "Link copied" : "Share this link"}
+                </button>
+              </div>
             </section>
 
             {inProgress ? (
-              <div className="rounded-[24px] border border-[#E8A13A]/50 bg-[#FDF6E3] px-5 py-6 text-center">
+              <div className="rounded-[24px] border border-[#E8A13A]/50 bg-[#FDF6E3] px-5 py-6 text-center lg:col-start-2">
                 <span className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-[#052E22] text-white">
                   <DeviceMobile size={26} weight="regular" aria-hidden="true" />
                 </span>
@@ -463,14 +563,15 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
               <section className="rounded-[24px] bg-white border border-[#DCE5DF] px-5 py-6 sm:px-6 shadow-[0_24px_48px_-28px_rgba(5,46,34,0.35)]" aria-label="Choose how to pay">
                 <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-[#EEF4F0]" role="tablist" aria-label="Payment method">
                   {([
-                    ["momo", "MoMo", "Mobile Money", DeviceMobile],
-                    ["card", "Card", "Card", CreditCard],
-                    ["bank", "Bank", "Bank transfer", Bank],
-                  ] as const).map(([k, label, full, Icon]) => (
-                    <button key={k} type="button" role="tab" aria-selected={method === k} aria-label={full} onClick={() => setMethod(k)}
-                      className={`relative flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl px-1 py-2.5 text-[0.92rem] font-bold transition-all cursor-pointer ${method === k ? "bg-[#052E22] text-white shadow-[0_8px_18px_-10px_rgba(5,46,34,0.7)]" : "text-[#55645C] hover:text-[#052E22] hover:bg-white"}`}>
-                      <Icon size={17} weight="bold" aria-hidden="true" className="shrink-0" />
-                      {label}
+                    ["momo", "MoMo", "Mobile Money", DeviceMobile, info.methods?.mobile_money ?? true],
+                    ["card", "Card", "Card", CreditCard, info.methods?.card ?? false],
+                    ["bank", "Bank", "Bank transfer", Bank, info.methods?.bank ?? false],
+                  ] as const).map(([k, label, full, Icon, available]) => (
+                    <button key={k} type="button" role="tab" aria-selected={method === k} aria-label={available ? full : `${full} unavailable`} onClick={() => { setMethod(k); pmLog("paylink_method_select", { slug, method: k, available }); }}
+                      className={`relative flex min-h-[46px] items-center justify-center gap-1 rounded-xl px-1 py-2.5 text-[0.9rem] font-bold transition-all cursor-pointer ${method === k ? "bg-[#052E22] text-white shadow-[0_8px_18px_-10px_rgba(5,46,34,0.7)]" : available ? "text-[#55645C] hover:text-[#052E22] hover:bg-white" : "text-[#8A978F] hover:bg-white"}`}>
+                      <Icon size={16} weight="bold" aria-hidden="true" className="shrink-0" />
+                      <span className="whitespace-nowrap">{label}</span>
+                      {!available && <span className="rounded-full bg-[#FDF6E3] px-1.5 py-0.5 text-[0.62rem] font-bold uppercase tracking-wide text-[#7A5510]">Off</span>}
                       {method === k && <span aria-hidden="true" className="absolute bottom-1 h-[3px] w-5 rounded-full bg-[#D92D20]" />}
                     </button>
                   ))}
@@ -498,6 +599,8 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
                       method={method}
                       amountLabel={openAmount ? (amountValid && amountMinor > 0 ? amountString(amountMinor) : "GH₵0.00") : amountString(info.amount_minor!)}
                       merchantName={info.merchant_name}
+                      enabled={method === "card" ? (info.methods?.card ?? false) : (info.methods?.bank ?? false)}
+                      onHostedSubmit={(email, name) => startHostedMethod(method, email, name)}
                     />
                   </div>
                 ) : (<>
@@ -607,7 +710,7 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
               </section>
 
               {method === "momo" && (
-              <section aria-label="Hosted checkout">
+              <section aria-label="Hosted checkout" className="lg:col-start-2">
                 <Rise delay={0.47}>
                 <button
                   type="button"

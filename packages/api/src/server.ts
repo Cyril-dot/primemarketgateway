@@ -1232,6 +1232,28 @@ async function route(
       log,
       readBody: (r) => readBody(r, MAX_BODY_BYTES),
       executeCreateIntent: (ctx, raw, idem) => executeCreateIntent(cfg, ctx, raw, idem, log),
+      methods: async () => {
+        const sql = (cfg as any).sql;
+        if (!sql) return { mobile_money: true, card: false, bank: false };
+        const [gateways, toggles, active] = await Promise.all([
+          getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null })),
+          getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true })),
+          cfg.resolveActiveGatewayKey ? cfg.resolveActiveGatewayKey().catch(() => null) : Promise.resolve(null),
+        ]);
+        const paystackSelected = active === 'paystack' || gateways.cardGateway === 'paystack' || gateways.bankGateway === 'paystack';
+        if (paystackSelected && !cfg.providers.has('paystack')) {
+          await ensurePaystackProvider(
+            { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+            { sql, vault: cfg.vault ?? null },
+          ).catch(() => undefined);
+        }
+        const paystackReady = cfg.providers.has('paystack');
+        return {
+          mobile_money: active === 'paystack' ? paystackReady && toggles.momoEnabled : true,
+          card: gateways.cardGateway === 'paystack' && paystackReady && toggles.cardEnabled,
+          bank: gateways.bankGateway === 'paystack' && paystackReady && toggles.bankEnabled,
+        };
+      },
     });
     if (handled) return;
   }
@@ -1897,6 +1919,9 @@ export async function executeCreateIntent(
       network: body.network as 'MTN' | 'TELECEL' | 'AIRTELTIGO' | undefined,
       bankCode: body.bank_code,
       customerMsisdn: body.customer?.phone,
+      customerEmail: body.customer?.email,
+      customerName: body.customer?.name,
+      returnUrl: body.return_url,
       providerKey: provider.key,
       adapterVersion: provider.version,
       providerRef,

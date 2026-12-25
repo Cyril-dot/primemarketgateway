@@ -40,6 +40,9 @@ export interface PaymentLinkDeps {
     raw: string,
     idempotencyKey: string | undefined,
   ) => Promise<IntentExecutionLike>;
+  /** Live method availability for the pay page tabs. Absent/failing
+      means MoMo only — card/bank keep their honest not-enabled state. */
+  readonly methods?: () => Promise<{ mobile_money: boolean; card: boolean; bank: boolean }>;
 }
 
 const INFO = /^\/v1\/payment_links\/([a-z0-9][a-z0-9-]{2,62})$/;
@@ -99,7 +102,10 @@ export async function handlePaymentLinkRoutes(
     if (!allow(ip, 120)) return tooMany(res);
     const link = await findLinkSafe(deps, slug);
     if (!link) return notFound(res);
-    return send(res, 200, publicView(link)), true;
+    const methods = deps.methods
+      ? await deps.methods().catch(() => ({ mobile_money: true, card: false, bank: false }))
+      : { mobile_money: true, card: false, bank: false };
+    return send(res, 200, { ...publicView(link), methods }), true;
   }
 
   if (req.method === "POST" && payMatch) {
@@ -118,20 +124,36 @@ export async function handlePaymentLinkRoutes(
     } catch {
       return send(res, 413, { error: { code: "payload_too_large", message: "Request body too large." } }), true;
     }
-    let body: { phone?: string; network?: string; name?: string; email?: string; amount_minor?: number };
+    let body: { phone?: string; network?: string; name?: string; email?: string; amount_minor?: number; method?: string };
     try {
       body = JSON.parse(raw) as typeof body;
     } catch {
       return send(res, 400, { error: { code: "invalid_json", message: "Request body is not valid JSON." } }), true;
     }
 
+    // Method (v10): MoMo is the default for old clients; card/bank
+    // create the intent here too, so the pay page's tabs are fully
+    // working pre-intent — the hosted page is initialized by intent
+    // creation and its redirect rides back in next_action.
+    const methodRaw = String(body.method ?? "mobile_money").toLowerCase();
+    const method = methodRaw === "momo" ? "mobile_money" : methodRaw === "bank" ? "bank_transfer" : methodRaw;
+    if (!["mobile_money", "card", "bank_transfer"].includes(method)) {
+      return send(res, 400, { error: { code: "invalid_method", message: "method must be mobile_money, card or bank." } }), true;
+    }
+    const email = typeof body.email === "string" ? body.email.trim().slice(0, 200) : "";
+    if (method !== "mobile_money" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return send(res, 400, { error: { code: "email_required", message: "Enter your email for the receipt." } }), true;
+    }
     const phone = typeof body.phone === "string" ? body.phone.replace(/[\s-]/g, "") : "";
-    if (!/^\d{9,15}$/.test(phone)) {
+    if (method === "mobile_money" && !/^\d{9,15}$/.test(phone)) {
       return send(res, 400, { error: { code: "invalid_phone", message: "Enter the mobile money number to charge, digits only." } }), true;
+    }
+    if (phone && !/^\d{9,15}$/.test(phone)) {
+      return send(res, 400, { error: { code: "invalid_phone", message: "Enter a valid phone number, digits only." } }), true;
     }
     const networkRaw = String(body.network ?? "").toUpperCase();
     const network = networkRaw === "AT" ? "AIRTELTIGO" : networkRaw;
-    if (!["MTN", "TELECEL", "AIRTELTIGO"].includes(network)) {
+    if (method === "mobile_money" && !["MTN", "TELECEL", "AIRTELTIGO"].includes(network)) {
       return send(res, 400, { error: { code: "invalid_network", message: "network must be MTN, TELECEL or AT." } }), true;
     }
 
@@ -153,20 +175,28 @@ export async function handlePaymentLinkRoutes(
     }
 
     const reference = `plink_${slug}_${randomBytes(9).toString("base64url").replace(/[^a-zA-Z0-9]/g, "").slice(0, 12)}`;
+    const checkoutBase = (process.env.CHECKOUT_BASE_URL ?? "http://localhost:3002").replace(/\/$/, "");
     const intentBody = {
       amount: amountMinor,
       currency: "GHS",
       reference,
       description: link.description || link.title,
-      method: "mobile_money",
-      network,
+      method,
+      ...(method === "mobile_money" ? { network } : {}),
+      // Hosted card/bank returns to the pay page, which reattaches
+      // to this intent (sessionStorage) and shows only the VERIFIED
+      // outcome — the return itself is never proof of payment.
+      ...(method !== "mobile_money" ? { return_url: `${checkoutBase}/pay/${slug}` } : {}),
       customer: {
-        phone,
+        ...(phone ? { phone } : {}),
         ...(typeof body.name === "string" && body.name.trim() ? { name: body.name.trim().slice(0, 120) } : {}),
-        ...(typeof body.email === "string" && body.email.trim() ? { email: body.email.trim().slice(0, 200) } : {}),
+        ...(email ? { email } : {}),
       },
       metadata: { source: "payment_link", payment_link_id: link.id, payment_link_slug: slug },
     };
+    deps.log("info", "[PM-CHECKOUT] payment-link intent requested", {
+      slug, method, amountMinor, merchantId: link.merchant_id,
+    });
 
     const idemHeader = req.headers["idempotency-key"];
     const out = await deps.executeCreateIntent(

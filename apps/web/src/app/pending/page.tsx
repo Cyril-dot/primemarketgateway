@@ -430,7 +430,11 @@ export default function PendingPage() {
           )}
         </motion.div>
 
-        <p className="mt-8 type-mono text-[0.7rem] text-[#55645C] text-center">PrimeMarket Pay Ltd, Accra</p>
+        <p className="mt-8 flex items-center justify-center gap-1.5 text-[0.86rem] font-semibold text-[#3E4F45]">
+          <ShieldCheck size={15} weight="bold" className="text-[#0A7C42]" aria-hidden="true" />
+          Secured by PrimeMarket Pay
+        </p>
+        <p className="mt-2 type-mono text-[0.7rem] text-[#55645C] text-center">PrimeMarket Pay Ltd, Accra</p>
       </div>
     </div>
   );

@@ -79,7 +79,7 @@ export default function CheckoutPage({
     <div className="min-h-[100dvh] bg-[#F2F8F4] flex flex-col relative">
       <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-56 bg-[radial-gradient(ellipse_75%_100%_at_50%_0%,rgba(10,124,66,0.12),transparent)]" />
       <header className="sticky top-0 z-30 border-b border-[#DCE5DF] bg-white/92 backdrop-blur">
-        <div className="w-full max-w-[520px] mx-auto px-4 py-3 flex items-center gap-3">
+        <div className="w-full max-w-[1060px] mx-auto px-4 py-3 flex items-center gap-3">
           <Wordmark size={26} />
           <span className="ml-auto inline-flex items-center gap-1.5 shrink-0 rounded-full bg-[#EAF6F0] px-3 py-1.5 ring-1 ring-[#BFE3D2]">
             <LockGlyph />
@@ -93,12 +93,13 @@ export default function CheckoutPage({
         <div aria-hidden="true" className="h-[3px] bg-gradient-to-r from-[#D92D20] to-[#0A7C42]" />
       </header>
 
-      <main className="relative flex-1 w-full max-w-[520px] mx-auto px-4 py-5 sm:py-7 flex flex-col gap-4">
+      <main className="relative flex-1 w-full max-w-[1060px] mx-auto px-4 py-5 sm:py-7 flex flex-col gap-4">
         <CheckoutFlow
           id={id}
           cs={cs}
           isReturn={isReturn}
           autoVerifyStored
+          layout="split"
           onStartNew={(data) => {
             // A NEW payment session after this one completes (owner
             // order, 2026-11-27): back to the payment link this
@@ -115,6 +116,9 @@ export default function CheckoutPage({
         <p className="flex items-start justify-center gap-2 text-[0.9rem] text-[#3E4F45] max-w-[46ch] mx-auto leading-relaxed">
           <ShieldCheck size={17} weight="bold" className="mt-0.5 shrink-0 text-[#0A7C42]" aria-hidden="true" />
           <span>Never share your PIN on this page. Mobile money is approved on your phone.</span>
+        </p>
+        <p className="mt-3 text-[0.88rem] text-[#55645C]">
+          Need help? <a href="/docs/payments" className="font-bold text-[#0A7C42] underline underline-offset-2">Payment help</a> · <a href="mailto:support@primemarketpay.com" className="font-bold text-[#0A7C42] underline underline-offset-2">support@primemarketpay.com</a>
         </p>
         <p className="type-mono mt-3 text-[0.68rem] uppercase tracking-[0.12em] text-[#8A978F]">
           Powered by PrimeMarket Pay

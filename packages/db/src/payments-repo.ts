@@ -477,6 +477,9 @@ export class PaymentsRepo {
     /** NGN ussd method only — the customer's own bank's numeric code. */
     bankCode?: string;
     customerMsisdn?: string;
+    customerEmail?: string;
+    customerName?: string;
+    returnUrl?: string;
     providerKey: string;
     adapterVersion: string;
     providerRef: string;
@@ -572,13 +575,14 @@ export class PaymentsRepo {
       sql`
         INSERT INTO payment_intents
           (id, public_id, merchant_id, mode, amount_minor, currency, reference, description,
-           method, network, bank_code, customer_msisdn, status, next_action, client_secret, metadata)
+           method, network, bank_code, customer_msisdn, customer_email, customer_name, return_url, status, next_action, client_secret, metadata)
         VALUES
           (${intentId}::uuid, ${intentPublicId}, ${input.merchantId}::uuid, ${input.mode}::api_mode,
            ${input.amountMinor.toString()}::bigint, ${input.currency}, ${input.reference}, ${input.description},
            ${input.method}::payment_method, ${input.network ?? null}::mno_network,
            ${input.bankCode ?? null},
-           ${input.customerMsisdn ?? null}, ${initialStatus}::payment_status,
+           ${input.customerMsisdn ?? null}, ${input.customerEmail ?? null}, ${input.customerName ?? null},
+           ${input.returnUrl ?? null}, ${initialStatus}::payment_status,
            ${initialNextActionJson}::jsonb,
            ${clientSecret}, ${input.metadata != null ? JSON.stringify(input.metadata) : '{}'}::jsonb)
       `,

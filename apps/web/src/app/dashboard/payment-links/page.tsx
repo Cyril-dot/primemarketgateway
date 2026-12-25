@@ -19,7 +19,8 @@ import { demoPaymentLinks } from "@/lib/demo";
  * amount_minor only. Method selection and expiry are designed
  * here and kept on demo links, but are NOT sent live until the
  * backend supports per-link methods/expiry — the form says so.
- * Per-link stats likewise only exist in demo data today.
+ * Per-link stats are real (v10): succeeded payments + collected
+ * (merchant amount after the pinned fee) from the API.
  */
 
 interface PaymentLink {
@@ -185,6 +186,14 @@ export default function PaymentLinks() {
     }
   };
 
+  const share = async (link: PaymentLink) => {
+    const url = linkUrl(link.path);
+    try {
+      if (navigator.share) await navigator.share({ title: link.title, url });
+      else await copy(link);
+    } catch { /* dismissed */ }
+  };
+
   const visible = useMemo(() => {
     if (!links) return null;
     const q = query.trim().toLowerCase();
@@ -213,7 +222,7 @@ export default function PaymentLinks() {
         <KpiCard
           label="Collected via links" accent="#D92D20"
           value={hasStats ? <Money minor={demoCollected} currency="GHS" className="whitespace-nowrap text-[1rem] sm:text-[1.3rem]" /> : "—"}
-          sub={hasStats ? `${demoPaymentsCount} payments${demo ? " · demo data" : ""}` : "Per-link stats aren't returned by the API yet"}
+          sub={hasStats ? `${demoPaymentsCount} successful payments${demo ? " · demo data" : ""}` : "No successful link payments yet"}
         />
         <KpiCard label="Methods" accent="#0A7C42" value={<span className="text-[0.95rem] sm:text-[1.05rem]">MoMo · Card · Bank</span>} sub="Every link, one page" />
       </section>
@@ -410,9 +419,6 @@ export default function PaymentLinks() {
                         </dd>
                       </div>
                     </dl>
-                    {typeof link.collected_minor !== "number" && (
-                      <p className="mt-2 text-[0.74rem] text-[#7A8A80]">Per-link stats aren&apos;t returned by the API yet — totals live on Payments.</p>
-                    )}
                     <div className="mt-3 flex flex-wrap items-center gap-1.5">
                       {(link.methods ?? ALL_METHODS).map((m) => (
                         <span key={m} className="inline-flex items-center gap-1 rounded-full border border-[#DCE5DF] bg-white px-2 py-0.5 text-[0.7rem] font-medium" style={{ color: methodMeta(m).color }}>
@@ -429,6 +435,9 @@ export default function PaymentLinks() {
                     <div className="mt-4 flex flex-wrap gap-2">
                       <button type="button" onClick={() => void copy(link)} className={BTN_GHOST}>
                         {copied === link.id ? "Copied" : "Copy link"}
+                      </button>
+                      <button type="button" onClick={() => void share(link)} className={BTN_GHOST}>
+                        Share
                       </button>
                       <button type="button" onClick={() => setQrFor((q) => (q === link.id ? null : link.id))} aria-expanded={qrFor === link.id} className={BTN_GHOST}>
                         QR code

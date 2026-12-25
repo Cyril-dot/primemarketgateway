@@ -168,6 +168,28 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
 - Honest gaps: backend deploy, webhook registration, real test-key payment/
   payout/refund proof, pricing confirmation (inherited 1% collection / 5%
   withdrawal), real domain, and transfer-approval OTP setting are still on Chuks.
-  Payment-link pre-intent card/bank tabs remain not-enabled until an intent exists;
-  hosted checkout card/bank is wired when Paystack is selected/configured.
+  Hosted checkout card/bank is wired when Paystack is selected/configured.
+  (Payment-link pre-intent card/bank gap closed in v10 below.)
 
+
+## v10 — checkout + payment-link pages (25 Dec 2026, Chuks's order)
+- Checkout /checkout/[id]: desktop split (sticky summary + payment panel),
+  verified-merchant pill, plain fee breakdown incl. what the merchant
+  receives, cancelled state, success receipt share + download (.txt),
+  waiting progress + plain timeout copy, payment-help/support footer.
+- Payment link /pay/[slug]: pre-intent gap FIXED — card/bank create the
+  intent on the link (method card/bank_transfer, email required, name
+  optional) then go hosted; return reattaches to the stored intent and
+  shows only the verified outcome (return params never proof). Link info
+  now carries live method availability; off methods show an Off pill and
+  a plain reason, never a fake form. Share-this-link button; desktop split.
+- Merchant payment links: real per-link stats from the API (successful
+  payments + collected after pinned fee), Share action beside copy/QR.
+  Per-link methods/expiry still not backend-enforced (form says so).
+- Intent creation now persists customer email/name and return_url.
+- [PM-CHECKOUT] console logging per step, phone masked, no OTP/secrets.
+- Tests: tests/payment-link-methods.test.ts (6). Suite 739: 730 pass,
+  5 skipped, 4 pre-existing fails (3 admin-withdraw UI strings, 1 MojoPay
+  reference prefix).
+- Still on Chuks: redeploy Vercel + backend, Paystack test keys/webhook/
+  routing, small real test per method, pricing + domain confirmation.
