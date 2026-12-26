@@ -37,6 +37,7 @@ interface MerchantRow {
   status: string;
   feeAkwaPayBpsOverride: number | null;
   feeReserveBpsOverride: number | null;
+  customerFeeBpsOverride: number | null;
   methods: { momo: boolean; card: boolean; bank: boolean };
   sessionsRevoked: boolean;
 }
@@ -47,7 +48,7 @@ function fakeAdminSql() {
       publicId: PUBLIC_ID, legalName: 'Test Merchant', tradingName: 'Seven Up',
       email: 'ops@sevenup.example', ownerPhone: '233536064739',
       payoutNumber: '0551878331', status: 'active',
-      feeAkwaPayBpsOverride: null, feeReserveBpsOverride: null,
+      feeAkwaPayBpsOverride: null, feeReserveBpsOverride: null, customerFeeBpsOverride: null,
       methods: { momo: true, card: true, bank: true },
       sessionsRevoked: false,
     }],
@@ -97,6 +98,7 @@ function fakeAdminSql() {
         trading_name: m.tradingName, status: m.status, created_at: '2026-11-11T00:00:00.000Z',
         fee_akwapay_bps_override: m.feeAkwaPayBpsOverride,
         fee_reserve_bps_override: m.feeReserveBpsOverride,
+        customer_fee_bps: m.customerFeeBpsOverride,
         momo_enabled: m.methods.momo, card_enabled: m.methods.card, bank_enabled: m.methods.bank,
         uploaded: '0', approved: '0', payable: '0', live_charges: '0',
       }];
@@ -138,6 +140,7 @@ function fakeAdminSql() {
       return m ? [{
         fee_akwapay_bps_override: m.feeAkwaPayBpsOverride,
         fee_reserve_bps_override: m.feeReserveBpsOverride,
+        customer_fee_bps: m.customerFeeBpsOverride,
       }] : [];
     }
     if (text.includes('SELECT momo_enabled')) {
@@ -154,6 +157,7 @@ function fakeAdminSql() {
       if (m) {
         m.feeAkwaPayBpsOverride = values[0] as number | null;
         m.feeReserveBpsOverride = values[1] as number | null;
+        m.customerFeeBpsOverride = values[2] as number | null;
       }
       return [];
     }
@@ -222,8 +226,13 @@ test('fee overrides resolve the public_id too', async () => {
   const { sql, merchants } = fakeAdminSql();
   const repo = new AdminRepo(sql);
   const updated = await repo.updateMerchantFees(PUBLIC_ID, ADMIN_ID, { feeBps: 500 });
-  assert.deepEqual(updated, { feeAkwaPayBpsOverride: 500, feeReserveBpsOverride: null });
+  assert.deepEqual(updated, { feeAkwaPayBpsOverride: 500, feeReserveBpsOverride: null, customerFeeBpsOverride: null });
   assert.equal(merchants.get(INTERNAL_ID)!.feeAkwaPayBpsOverride, 500);
+  const cust = await repo.updateMerchantFees(PUBLIC_ID, ADMIN_ID, { customerFeeBps: 500 });
+  assert.equal(cust?.customerFeeBpsOverride, 500, 'per-merchant customer fee saved');
+  assert.equal(cust?.feeAkwaPayBpsOverride, 500, 'withdrawal override untouched');
+  const cleared = await repo.updateMerchantFees(PUBLIC_ID, ADMIN_ID, { customerFeeBps: null });
+  assert.equal(cleared?.customerFeeBpsOverride, null, 'clear returns to platform default');
   assert.equal(await repo.updateMerchantFees('mch_doesnotexist', ADMIN_ID, { feeBps: 500 }), null);
 });
 

@@ -115,13 +115,13 @@ function fakeSettingsSql(opts: { row?: RatesRow | null; columnsMissing?: boolean
  * Defaults + fail-soft reads
  * ------------------------------------------------------------------ */
 
-test('the seeded defaults are exactly the old hard-coded rates: 1% / 5% / 3% / 2%', () => {
-  assert.equal(DEFAULT_COLLECTION_FEE_BPS, 100);
+test('defaults: collection removed (0), withdrawal 5%, customer default 3%, payout 2%', () => {
+  assert.equal(DEFAULT_COLLECTION_FEE_BPS, 0);
   assert.equal(DEFAULT_WITHDRAWAL_COMMISSION_BPS, 500);
   assert.equal(DEFAULT_CUSTOMER_FEE_BPS, 300);
   assert.equal(DEFAULT_PAYOUT_PLATFORM_FEE_BPS, 200);
   assert.deepEqual(DEFAULT_COMMISSION_RATES, {
-    collectionFeeBps: 100,
+    collectionFeeBps: 0,
     withdrawalCommissionBps: 500,
     customerFeeBps: 300,
     payoutPlatformFeeBps: 200,
@@ -133,7 +133,7 @@ test('getCommissionRates reads the stored admin rates fresh', async () => {
   assert.deepEqual(await getCommissionRates(sql), DEFAULT_COMMISSION_RATES);
   state.row = { collection_fee_bps: 250, withdrawal_commission_bps: 400, customer_fee_bps: 0, payout_platform_fee_bps: 350 };
   assert.deepEqual(await getCommissionRates(sql), {
-    collectionFeeBps: 250,
+    collectionFeeBps: 0, // stored 250 ignored — collection removed
     withdrawalCommissionBps: 400,
     customerFeeBps: 0,
     payoutPlatformFeeBps: 350,
@@ -152,7 +152,7 @@ test('a NULL or out-of-range stored rate falls back per-rate, never to a guess',
     row: { collection_fee_bps: null, withdrawal_commission_bps: 99_999, customer_fee_bps: -5, payout_platform_fee_bps: 150 },
   });
   assert.deepEqual(await getCommissionRates(sql), {
-    collectionFeeBps: 100,
+    collectionFeeBps: 0,
     withdrawalCommissionBps: 500,
     customerFeeBps: 300,
     payoutPlatformFeeBps: 150,
@@ -174,9 +174,9 @@ test('validateCommissionRates accepts 0–2000 whole bps and rejects the rest pl
 
 test('updateCommissionRates saves a partial patch, stamps updated_by and writes the audit row', async () => {
   const { sql, state } = fakeSettingsSql();
-  const saved = await updateCommissionRates(sql, { collectionFeeBps: 250 }, 'admin-1');
-  assert.deepEqual(saved, { ...DEFAULT_COMMISSION_RATES, collectionFeeBps: 250 });
-  assert.equal(state.row?.collection_fee_bps, 250);
+  const saved = await updateCommissionRates(sql, { collectionFeeBps: 250, customerFeeBps: 500 }, 'admin-1');
+  assert.deepEqual(saved, { ...DEFAULT_COMMISSION_RATES, collectionFeeBps: 0, customerFeeBps: 500 });
+  assert.equal(state.row?.collection_fee_bps, 0, 'collection heals to zero, supplied value ignored');
   assert.equal(state.row?.withdrawal_commission_bps, 500, 'unsupplied rates keep their values');
   assert.equal(state.updatedBy, 'admin-1');
   assert.equal(state.audit.length, 1);
@@ -184,7 +184,8 @@ test('updateCommissionRates saves a partial patch, stamps updated_by and writes 
   assert.deepEqual(metadata.before, DEFAULT_COMMISSION_RATES);
   assert.deepEqual(metadata.after, saved);
   // And the next fresh read sees the new rate immediately.
-  assert.equal((await getCommissionRates(sql)).collectionFeeBps, 250);
+  assert.equal((await getCommissionRates(sql)).collectionFeeBps, 0);
+  assert.equal((await getCommissionRates(sql)).customerFeeBps, 500);
 });
 
 test('updateCommissionRates rejects invalid rates before touching the row', async () => {
@@ -199,15 +200,16 @@ test('updateCommissionRates rejects invalid rates before touching the row', asyn
  * Money maths at new / zero / stamped rates
  * ------------------------------------------------------------------ */
 
-test('a rate change prices new collections at the new customer + collection rates', () => {
-  // Admin sets customer fee 5%, collection 2.5%: ₵100 requested →
-  // customer pays ₵105, merchant credited ₵97.50.
+test('per-merchant customer fee: custom 5% prompts 105, merchant credited full 100', () => {
   const fee = customerFeeMinor(10_000n, 500);
   assert.equal(fee, 500n);
-  const fees = pinnedSettlementFees(10_000n + fee, fee, 250);
+  const fees = pinnedSettlementFees(10_000n + fee, fee, 0);
   assert.equal(fees.primemarketpayMinor, 500n);
-  assert.equal(fees.gatewayMinor, 250n);
-  assert.equal(10_500n - fees.primemarketpayMinor - fees.gatewayMinor, 9_750n);
+  assert.equal(fees.gatewayMinor, 0n, 'no collection deduction');
+  assert.equal(10_500n - fees.primemarketpayMinor - fees.gatewayMinor, 10_000n);
+  const dFee = customerFeeMinor(10_000n, 300);
+  const dFees = pinnedSettlementFees(10_300n, dFee, 0);
+  assert.equal(10_300n - dFees.primemarketpayMinor - dFees.gatewayMinor, 10_000n);
 });
 
 test('a charge stamped under the old rate settles at its stamp after the rate changes', () => {
@@ -284,14 +286,13 @@ test('GET /v1/rates is public and carries every rate in bps and percent', async 
     const res = await fetch(`${base}/v1/rates`);
     assert.equal(res.status, 200);
     const body = (await res.json()) as Record<string, number>;
-    assert.equal(body.collection_bps, 250);
-    assert.equal(body.collection_percent, 2.5);
+    assert.equal(body.collection_bps, undefined, 'no collection rate in rates shape');
     assert.equal(body.withdrawal_bps, 400);
     assert.equal(body.withdrawal_percent, 4);
     assert.equal(body.customer_bps, 150);
     assert.equal(body.customer_percent, 1.5);
     assert.equal(body.payout_platform_bps, 0);
-    assert.equal(body.collection_fee_bps, 250);
+    assert.equal(body.collection_fee_bps, undefined);
     assert.equal(body.withdrawal_commission_bps, 400);
     assert.equal(body.customer_fee_bps, 150);
     assert.equal(body.payout_platform_fee_bps, 0);
@@ -304,7 +305,7 @@ test('GET /v1/rates answers the seeded defaults before migration 044', async () 
     const res = await fetch(`${base}/v1/rates`);
     assert.equal(res.status, 200);
     const body = (await res.json()) as Record<string, number>;
-    assert.equal(body.collection_percent, 1);
+    assert.equal(body.collection_percent, undefined);
     assert.equal(body.withdrawal_percent, 5);
     assert.equal(body.customer_percent, 3);
     assert.equal(body.payout_platform_percent, 2);
@@ -370,7 +371,7 @@ test('admin commission endpoints require an admin session', async () => {
     const put = await fetch(`${base}/v1/admin/settings/commission`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ collection_fee_bps: 250 }),
+      body: JSON.stringify({ customer_fee_bps: 250 }),
     });
     assert.equal(put.status, 401);
   });
@@ -381,10 +382,10 @@ test('a non-owner admin cannot change commission rates', async () => {
     const res = await fetch(`${base}/v1/admin/settings/commission`, {
       method: 'PUT',
       headers: ADMIN_HEADERS,
-      body: JSON.stringify({ collection_fee_bps: 250 }),
+      body: JSON.stringify({ customer_fee_bps: 250 }),
     });
     assert.equal(res.status, 403);
-    assert.equal(h.state.row?.collection_fee_bps, 100, 'nothing was saved');
+    assert.equal(h.state.row?.customer_fee_bps, 300, 'nothing was saved');
   });
 });
 
@@ -393,7 +394,7 @@ test('admin reads the current rates, saves new ones, and the next read shows the
     const before = await fetch(`${base}/v1/admin/settings/commission`, { headers: ADMIN_HEADERS });
     assert.equal(before.status, 200);
     const beforeBody = (await before.json()) as Record<string, number>;
-    assert.equal(beforeBody.collection_fee_percent, 1);
+    assert.equal(beforeBody.collection_fee_percent, undefined);
     assert.equal(beforeBody.withdrawal_commission_percent, 5);
     assert.equal(beforeBody.customer_fee_percent, 3);
     assert.equal(beforeBody.payout_platform_fee_percent, 2);
@@ -402,7 +403,6 @@ test('admin reads the current rates, saves new ones, and the next read shows the
       method: 'PUT',
       headers: ADMIN_HEADERS,
       body: JSON.stringify({
-        collection_fee_bps: 250,
         withdrawal_commission_percent: 4.5,
         customer_fee_bps: 0,
         payout_platform_fee_bps: 350,
@@ -411,7 +411,7 @@ test('admin reads the current rates, saves new ones, and the next read shows the
     assert.equal(put.status, 200);
     const saved = (await put.json()) as Record<string, number | boolean>;
     assert.equal(saved.ok, true);
-    assert.equal(saved.collection_fee_percent, 2.5);
+    assert.equal(saved.collection_fee_percent, undefined);
     assert.equal(saved.withdrawal_commission_bps, 450);
     assert.equal(saved.customer_fee_bps, 0);
     assert.equal(saved.payout_platform_fee_percent, 3.5);
@@ -419,7 +419,7 @@ test('admin reads the current rates, saves new ones, and the next read shows the
 
     const after = await fetch(`${base}/v1/admin/settings/commission`, { headers: ADMIN_HEADERS });
     const afterBody = (await after.json()) as Record<string, number>;
-    assert.equal(afterBody.collection_fee_bps, 250);
+    assert.equal(afterBody.collection_fee_bps, undefined);
     assert.equal(afterBody.withdrawal_commission_bps, 450);
   });
 });
@@ -454,10 +454,23 @@ test('admin commission save before migration 044 answers migration_required, nev
     const res = await fetch(`${base}/v1/admin/settings/commission`, {
       method: 'PUT',
       headers: ADMIN_HEADERS,
-      body: JSON.stringify({ collection_fee_bps: 250 }),
+      body: JSON.stringify({ customer_fee_bps: 250 }),
     });
     assert.equal(res.status, 409);
     const body = (await res.json()) as { error: { code: string } };
     assert.equal(body.error.code, 'migration_required');
   });
+});
+
+test('per-merchant customer fee: custom rate reads, null/out-of-range/missing column fall back to default', async () => {
+  const { getMerchantCustomerFeeBps } = await import('@primemarketpay/db');
+  const mk = (row: unknown, throws = false) => (async () => {
+    if (throws) throw new Error('column "customer_fee_bps" does not exist');
+    return row;
+  }) as never;
+  assert.equal(await getMerchantCustomerFeeBps(mk([{ customer_fee_bps: 500 }]), 'm1'), 500);
+  assert.equal(await getMerchantCustomerFeeBps(mk([{ customer_fee_bps: 0 }]), 'm1'), 0, 'custom 0% honoured');
+  assert.equal(await getMerchantCustomerFeeBps(mk([{ customer_fee_bps: null }]), 'm1'), null);
+  assert.equal(await getMerchantCustomerFeeBps(mk([{ customer_fee_bps: 9999 }]), 'm1'), null);
+  assert.equal(await getMerchantCustomerFeeBps(mk([], true), 'm1'), null, 'pre-migration fail-soft');
 });

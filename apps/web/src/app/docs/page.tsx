@@ -149,12 +149,15 @@ export default function DocsIntro() {
           PrimeMarket Pay pages; the customer enters them on the secure hosted page.
         </P>
         <P>
-          Fees are <strong>admin-set rates with defaults</strong>: a customer fee on top
-          (default 3%), a collection fee deducted at settlement (default 1%), a withdrawal
-          commission (default 5%), and a payout platform fee on automatic withdrawals
-          (default 2%). Worked examples in these docs are computed at default rates; your
-          admin-set rate may differ — <Code>GET /v1/rates</Code> (public, no key) returns
-          the current rates.
+          Fees are <strong>admin-set rates with defaults</strong>: a customer fee paid by
+          your customer on top of each payment — set per merchant, platform default 3% —
+          a withdrawal commission (default 5%), and a payout platform fee on automatic
+          withdrawals (default 2%). There is no deduction at settlement: you are credited
+          the full amount you asked for (GH₵100 asked at the default rate prompts GH₵103
+          and credits GH₵100; at a custom 5% it prompts GH₵105 and still credits GH₵100).
+          Worked examples in these docs are computed at default rates; your merchant&apos;s
+          rate may differ — <Code>GET /v1/rates</Code> (public, no key) returns the
+          current platform rates.
         </P>
       </div>
 
@@ -284,10 +287,10 @@ export default function DocsIntro() {
 
       <P>
         <Code>amount</Code> is the total the customer will pay (your <Code>25000</Code> plus
-        the customer fee — 3% at the default rate, so <Code>25750</Code> here; at default
-        rates, your admin-set rate may differ — <Code>GET /v1/rates</Code>);
+        the customer fee — 3% at the platform default rate, so <Code>25750</Code> here;
+        the % is set per merchant and yours may differ — <Code>GET /v1/rates</Code>);
         <Code>merchant_amount</Code> is the amount you requested, credited to your balance
-        less the collection fee (default 1%) when the payment settles. Send the customer
+        in full when the payment settles. Send the customer
         to <Code>checkout_url</Code> — the <Code>?cs=</Code> client secret in it is part of
         the URL. On the checkout page the customer checks the number, network, amount and total on the consent screen. One Confirm tap
         sends the prompt to their handset, and the customer approves it with their

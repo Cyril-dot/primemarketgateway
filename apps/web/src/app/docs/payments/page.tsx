@@ -23,7 +23,7 @@ export default function Payments() {
           [<span key="f"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/momo?cs={client_secret}"}</Code></span>, "Client secret", "Send the direct MoMo prompt after the customer confirms on the consent screen."],
           [<span key="f2"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/paystack?cs={client_secret}"}</Code></span>, "Client secret", "Start secure Paystack hosted card or Ghana bank checkout when that method is enabled."],
           [<span key="g"><Pill tone="green">GET</Pill> <Code>/v1/banks?country=GH</Code></span>, "Public", "List Ghana banks from Paystack (see Ghana — banks)."],
-          [<span key="g3"><Pill tone="green">GET</Pill> <Code>/v1/rates</Code></span>, "Public", "Current admin-set fee rates (customer, collection, withdrawal, payout platform)."],
+          [<span key="g3"><Pill tone="green">GET</Pill> <Code>/v1/rates</Code></span>, "Public", "Current admin-set platform fee rates (customer-fee default, withdrawal, payout platform)."],
           [<span key="g4"><Pill tone="green">GET</Pill> <Code>/v1/account</Code></span>, "Secret / publishable", "Your merchant id and the key's mode — the fastest key check."],
           [<span key="g6"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/validate?cs={client_secret}"}</Code></span>, "Client secret", "Submit the first-time SMS OTP at checkout."],
           [<span key="g7"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/momo-verify?cs={client_secret}"}</Code></span>, "Client secret", "Bind phone + network, advisory account-name lookup for consent. Sends no prompt, fails open."],
@@ -50,7 +50,7 @@ export default function Payments() {
       <Table
         head={["Field", "Type", "Required", "Notes"]}
         rows={[
-          [<Code key="a">amount</Code>, "integer", "yes", <span key="1"><strong>Minor units.</strong> Pesewas for GHS, so GH&#8373; 250.00 is written as 25000. Decimals are rejected. No single deposit above 5,000.00 in the charge currency (<Code>amount_above_maximum</Code>), judged on the requested amount; the customer fee (3% at the default rate — rates are admin-set, <Code>GET /v1/rates</Code>) grosses up from there, so at default rates the largest prompt a customer can see is 5,150.00.</span>],
+          [<Code key="a">amount</Code>, "integer", "yes", <span key="1"><strong>Minor units.</strong> Pesewas for GHS, so GH&#8373; 250.00 is written as 25000. Decimals are rejected. No single deposit above 5,000.00 in the charge currency (<Code>amount_above_maximum</Code>), judged on the requested amount; the customer fee (per-merchant %, 3% platform default — <Code>GET /v1/rates</Code>) grosses up from there, so at the default rate the largest prompt a customer can see is 5,150.00.</span>],
           [<Code key="b">currency</Code>, "string", "no", <span key="2"><Code>GHS</Code>. Defaults to <Code>GHS</Code> if omitted.</span>],
           [<Code key="c">reference</Code>, "string", "yes", "Your own order id. Unique within your account."],
           [<Code key="d">method</Code>, "string", "yes", <span key="3"><Code>mobile_money</Code> (Paystack direct push), <Code>card</Code> or <Code>bank_transfer</Code> (Paystack hosted checkout, when the admin has enabled that method).</span>],
@@ -121,10 +121,10 @@ Content-Type: application/json
       <P>
         The payment is only <em>created</em> — Paystack has not been called yet, so there
         is no <Code>next_action</Code>. <Code>amount</Code> is the total the customer pays
-        (your <Code>25000</Code> plus the customer fee — 3% at the default rate, so
-        <Code>25750</Code> here; worked examples are at default rates and your admin-set
-        rate may differ — <Code>GET /v1/rates</Code>); <Code>merchant_amount</Code> is
-        what you requested, credited less the collection fee (default 1%) at settlement. Send the customer to <Code>checkout_url</Code> — the{" "}
+        (your <Code>25000</Code> plus the customer fee — 3% at the platform default
+        rate, so <Code>25750</Code> here; the % is set per merchant and yours may
+        differ — <Code>GET /v1/rates</Code>); <Code>merchant_amount</Code> is
+        what you requested, credited in full at settlement. Send the customer to <Code>checkout_url</Code> — the{" "}
         <Code>?cs=</Code> client secret is part of the URL. On the checkout page the customer checks the number, network, amount and total on the consent screen. One Confirm tap sends the prompt to their handset (MTN, Telecel
         or AT — all three pay by direct prompt), and the intent is{" "}
         <Code>processing</Code> while the prompt is out. Nothing is prompted before the
@@ -202,10 +202,11 @@ Content-Type: application/json
 
       <P>
         This read returns only these fields — no <Code>next_action</Code> — and does not re-query Paystack; the checkout read does. <Code>amount</Code> is the grossed total the customer paid (requested plus the
-        customer fee — 3% at the default rate). Settle against{" "}
+        customer fee — 3% at the platform default rate; the % is set per merchant).
+        Settle against{" "}
         <Code>merchant_amount</Code> — the requested figure — or you will over-credit
-        wallets by the fee. Your balance is credited the requested amount less the
-        collection fee (default 1%). Rates are admin-set: <Code>GET /v1/rates</Code>.
+        wallets by the fee. Your balance is credited the requested amount in full.
+        Platform rates: <Code>GET /v1/rates</Code>.
       </P>
 
       <Note tone="danger" title="The browser returning is not proof of payment">
@@ -228,8 +229,8 @@ Content-Type: application/json
         <Code>methods</Code> availability, <Code>momo_flow</Code> (<Code>direct</Code>),
         <Code>next_action</Code> and <Code>expires_at</Code>, plus the receipt in GH₵
         amounts only — <Code>merchant_amount</Code>,{" "}
-        <Code>fee_charged_to_customer</Code> and the grossed total (at the current
-        admin-set customer-fee rate; default 3%). While the charge is
+        <Code>fee_charged_to_customer</Code> and the grossed total (at your
+        merchant&apos;s customer-fee rate; platform default 3%). While the charge is
         still open this read also re-queries Paystack (throttled to once per 10
         seconds per charge), so a payment approved on the handset shows as{" "}
         <Code>succeeded</Code> within seconds.

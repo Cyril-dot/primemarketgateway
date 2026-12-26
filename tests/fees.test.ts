@@ -37,8 +37,8 @@ import {
   resolveWithdrawalCommissionBps,
 } from '@primemarketpay/db';
 
-test('the fee defaults are the seeded rates: 1% per deposit, 5% default withdrawal commission', () => {
-  assert.equal(GATEWAY_FEE_BPS, 100);
+test('fee defaults: no collection percentage, 5% default withdrawal commission', () => {
+  assert.equal(GATEWAY_FEE_BPS, 0);
   assert.equal(DEFAULT_WITHDRAWAL_COMMISSION_BPS, 500);
 });
 
@@ -52,22 +52,22 @@ test('customerFeeMinor: 3% of the requested amount, floored like every fee here'
   assert.equal(customerFeeMinor(1n), 0n);         // sub-pesewa fee floors to nothing
 });
 
-test('pinnedSettlementFees: the pin plus 1% of the requested amount — merchant credited 99%', () => {
+test('pinnedSettlementFees: pin only — merchant credited in full', () => {
   // ₵100 requested: customer paid ₵103.00, pin ₵3.00, settlement
   // deduction ₵1.00, credited ₵99.00.
   assert.deepEqual(pinnedSettlementFees(10_300n, 300n), {
-    primemarketpayMinor: 300n, gatewayMinor: 100n, reserveMinor: 0n,
+    primemarketpayMinor: 300n, gatewayMinor: 0n, reserveMinor: 0n,
   });
   // ₵1,000 requested: the figures the poller test settles with.
   assert.deepEqual(pinnedSettlementFees(103_000n, 3_000n), {
-    primemarketpayMinor: 3_000n, gatewayMinor: 1_000n, reserveMinor: 0n,
+    primemarketpayMinor: 3_000n, gatewayMinor: 0n, reserveMinor: 0n,
   });
   // The merchant-credit invariant of the stack, for any amount:
   // grossed − pin − settlement deduction === requested − 1% of requested.
   for (const amt of [100n, 5000n, 123_456n]) {
     const fee = customerFeeMinor(amt);
     const f = pinnedSettlementFees(amt + fee, fee);
-    assert.equal(amt + fee - f.primemarketpayMinor - f.gatewayMinor - f.reserveMinor, amt - (amt * 100n) / 10_000n);
+    assert.equal(amt + fee - f.primemarketpayMinor - f.gatewayMinor - f.reserveMinor, amt);
   }
 });
 
@@ -122,7 +122,7 @@ test('settlement takes NO platform fee, whatever the base config or override say
 
   const fees = calculateFees(100_000n, cfg);
   assert.equal(fees.primemarketpayMinor, 0n);
-  assert.equal(fees.gatewayMinor, 1_000n); // 1% of GHS 1,000.00 — all per-deposit fees together
+  assert.equal(fees.gatewayMinor, 0n); // collection percentage removed
 });
 
 test('settlement withholds NO reserve, whatever the base config or override says', () => {

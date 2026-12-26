@@ -41,7 +41,7 @@
  */
 
 import type { PaymentsRepo, LedgerRepo, WebhookRepo, ChargeRow, Mode, PayoutRepo } from '@primemarketpay/db';
-import { calculateFees, resolveSettlementFeeConfig, pinnedSettlementFees, reportedAmountReconciles, DEFAULT_COLLECTION_FEE_BPS } from '@primemarketpay/db';
+import { calculateFees, resolveSettlementFeeConfig, pinnedSettlementFees, reportedAmountReconciles, LEGACY_COLLECTION_FEE_BPS } from '@primemarketpay/db';
 import { collectionSucceeded } from '@primemarketpay/ledger';
 import { paymentIntentEvent, webhookAmountMinor } from './webhook-sender.js';
 import type { PaymentProvider, ProviderContext } from '@primemarketpay/providers-contract';
@@ -382,10 +382,10 @@ export class StatusPoller {
     // portion the collection rate stamped on the charge at creation,
     // admin-set since migration 044, 1% default for older charges).
     const fees = charge.primemarketpayFeeMinorPinned != null
-      ? pinnedSettlementFees(charge.amountMinor, charge.primemarketpayFeeMinorPinned, charge.collectionFeeBpsPinned ?? DEFAULT_COLLECTION_FEE_BPS)
+      ? pinnedSettlementFees(charge.amountMinor, charge.primemarketpayFeeMinorPinned, charge.collectionFeeBpsPinned ?? LEGACY_COLLECTION_FEE_BPS)
       : calculateFees(
           charge.amountMinor,
-          resolveSettlementFeeConfig(this.deps.feeConfig, await this.deps.payments.getFeeOverride(charge.merchantId), charge.collectionFeeBpsPinned ?? DEFAULT_COLLECTION_FEE_BPS),
+          resolveSettlementFeeConfig(this.deps.feeConfig, await this.deps.payments.getFeeOverride(charge.merchantId), charge.collectionFeeBpsPinned ?? LEGACY_COLLECTION_FEE_BPS),
         );
 
     let resolutionChanged = false;

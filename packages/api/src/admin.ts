@@ -350,15 +350,23 @@ export async function handleAuthRoutes(
       const denied = guard("income.read"); if (denied) return true;
       const body = await readJson(req);
 
-      if (!Object.prototype.hasOwnProperty.call(body, "fee_bps")) {
+      const hasFee = Object.prototype.hasOwnProperty.call(body, "fee_bps");
+      const hasCustomerFee = Object.prototype.hasOwnProperty.call(body, "customer_fee_bps");
+      if (!hasFee && !hasCustomerFee) {
         return send(res, 400, {
-          error: { code: "invalid_input", message: "fee_bps is required — a number of basis points, or null to use the global default." },
+          error: { code: "invalid_input", message: "Send fee_bps (withdrawal commission) and/or customer_fee_bps (this merchant's customer fee) — basis points, or null to use the platform default." },
         });
       }
-      const feeBps = body.fee_bps === null ? null : Number(body.fee_bps);
-      if (feeBps !== null && (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > 10_000)) {
+      const feeBps = !hasFee ? undefined : body.fee_bps === null ? null : Number(body.fee_bps);
+      if (feeBps !== undefined && feeBps !== null && (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > 10_000)) {
         return send(res, 400, {
           error: { code: "invalid_input", message: "fee_bps must be an integer between 0 and 10000 (0%–100%)." },
+        });
+      }
+      const customerFeeBps = !hasCustomerFee ? undefined : body.customer_fee_bps === null ? null : Number(body.customer_fee_bps);
+      if (customerFeeBps !== undefined && customerFeeBps !== null && (!Number.isInteger(customerFeeBps) || customerFeeBps < 0 || customerFeeBps > 2_000)) {
+        return send(res, 400, {
+          error: { code: "invalid_input", message: "customer_fee_bps must be an integer between 0 and 2000 (0%–20%), or null for the platform default." },
         });
       }
       let reserveBps: number | null | undefined;
@@ -379,7 +387,7 @@ export async function handleAuthRoutes(
       `) as Array<{ internal_id: string }>;
       if (!found.length) return send(res, 404, { error: { code: "not_found", message: "No such merchant." } });
 
-      const result = await deps.admin.updateMerchantFees(found[0].internal_id, adminId, { feeBps, reserveBps });
+      const result = await deps.admin.updateMerchantFees(found[0].internal_id, adminId, { feeBps, reserveBps, customerFeeBps });
       if (!result) return send(res, 404, { error: { code: "not_found", message: "No such merchant." } });
 
       deps.log("info", "merchant fees updated", { merchantId: fees[1], adminId, feeBps, reserveBps });
@@ -387,6 +395,8 @@ export async function handleAuthRoutes(
         ok: true,
         fee_akwapay_bps_override: result.feeAkwaPayBpsOverride,
         fee_reserve_bps_override: result.feeReserveBpsOverride,
+        customer_fee_bps_override: result.customerFeeBpsOverride,
+        customer_fee_percent_override: result.customerFeeBpsOverride === null ? null : result.customerFeeBpsOverride / 100,
       });
     }
 
@@ -1656,8 +1666,6 @@ export async function handleAuthRoutes(
         card_gateway: "paystack",
         bank_gateway: "paystack",
         // Admin-set commission rates (migration 044), bps + percent.
-        collection_fee_bps: rates.collectionFeeBps,
-        collection_fee_percent: rates.collectionFeeBps / 100,
         withdrawal_commission_bps: rates.withdrawalCommissionBps,
         withdrawal_commission_percent: rates.withdrawalCommissionBps / 100,
         customer_fee_bps: rates.customerFeeBps,
@@ -1743,8 +1751,6 @@ export async function handleAuthRoutes(
      * as a convenience and converted (bps wins when both are sent).
      */
     const commissionRatesView = (rates: CommissionRates) => ({
-      collection_fee_bps: rates.collectionFeeBps,
-      collection_fee_percent: rates.collectionFeeBps / 100,
       withdrawal_commission_bps: rates.withdrawalCommissionBps,
       withdrawal_commission_percent: rates.withdrawalCommissionBps / 100,
       customer_fee_bps: rates.customerFeeBps,
@@ -1763,7 +1769,6 @@ export async function handleAuthRoutes(
       const body = await readJson(req);
       const patch: Partial<CommissionRates> = {};
       const fields: Array<[keyof CommissionRates, string, string]> = [
-        ["collectionFeeBps", "collection_fee_bps", "collection_fee_percent"],
         ["withdrawalCommissionBps", "withdrawal_commission_bps", "withdrawal_commission_percent"],
         ["customerFeeBps", "customer_fee_bps", "customer_fee_percent"],
         ["payoutPlatformFeeBps", "payout_platform_fee_bps", "payout_platform_fee_percent"],
@@ -1786,7 +1791,7 @@ export async function handleAuthRoutes(
       }
       if (Object.keys(patch).length === 0) {
         return send(res, 400, {
-          error: { code: "invalid_input", message: "Send at least one rate: collection_fee_bps, withdrawal_commission_bps, customer_fee_bps or payout_platform_fee_bps." },
+          error: { code: "invalid_input", message: "Send at least one rate: withdrawal_commission_bps, customer_fee_bps (platform default customer fee) or payout_platform_fee_bps." },
         });
       }
       const invalid = validateCommissionRates(patch);

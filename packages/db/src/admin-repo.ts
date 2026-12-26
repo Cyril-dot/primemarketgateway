@@ -64,6 +64,8 @@ export interface MerchantSummary {
   /** Per-merchant collection-fee overrides (migration 015). NULL = global config. */
   feeAkwaPayBpsOverride: number | null;
   feeReserveBpsOverride: number | null;
+  /** Per-merchant customer-fee percentage (migration 048). NULL = platform default. */
+  customerFeeBpsOverride: number | null;
   methods: { momo: boolean; card: boolean; bank: boolean };
 }
 
@@ -121,7 +123,7 @@ export class AdminRepo {
     const searchDigits9 = searchDigits.length >= 9 ? searchDigits.slice(-9) : null;
     const rows = (await this.sql`
       SELECT m.id, m.public_id, m.legal_name, m.trading_name, m.status, m.created_at,
-             m.fee_akwapay_bps_override, m.fee_reserve_bps_override,
+             m.fee_akwapay_bps_override, m.fee_reserve_bps_override, m.customer_fee_bps,
              m.momo_enabled, m.card_enabled, m.bank_enabled,
              COALESCE(d.uploaded, 0) AS uploaded,
              COALESCE(d.approved, 0) AS approved,
@@ -178,6 +180,8 @@ export class AdminRepo {
         ? null : Number(r.fee_akwapay_bps_override),
       feeReserveBpsOverride: r.fee_reserve_bps_override === null || r.fee_reserve_bps_override === undefined
         ? null : Number(r.fee_reserve_bps_override),
+      customerFeeBpsOverride: r.customer_fee_bps === null || r.customer_fee_bps === undefined
+        ? null : Number(r.customer_fee_bps),
       methods: {
         momo: r.momo_enabled !== false,
         card: r.card_enabled !== false,
@@ -356,33 +360,37 @@ export class AdminRepo {
    */
   async updateMerchantFees(
     idOrPublicId: string, adminId: string,
-    fees: { feeBps: number | null; reserveBps?: number | null },
-  ): Promise<{ feeAkwaPayBpsOverride: number | null; feeReserveBpsOverride: number | null } | null> {
+    fees: { feeBps?: number | null; reserveBps?: number | null; customerFeeBps?: number | null },
+  ): Promise<{ feeAkwaPayBpsOverride: number | null; feeReserveBpsOverride: number | null; customerFeeBpsOverride: number | null } | null> {
     const merchantId = await this.resolveMerchantId(idOrPublicId);
     if (!merchantId) return null;
     const rows = (await this.sql`
-      SELECT fee_akwapay_bps_override, fee_reserve_bps_override
+      SELECT fee_akwapay_bps_override, fee_reserve_bps_override, customer_fee_bps
       FROM merchants WHERE id = ${merchantId}::uuid
     `) as unknown as Array<{
       fee_akwapay_bps_override: number | null;
       fee_reserve_bps_override: number | null;
+      customer_fee_bps: number | null;
     }>;
     if (!rows.length) return null;
 
     const before = rows[0];
-    const nextFee = fees.feeBps;
+    const nextFee = fees.feeBps === undefined ? before.fee_akwapay_bps_override : fees.feeBps;
     const nextReserve = fees.reserveBps === undefined ? before.fee_reserve_bps_override : fees.reserveBps;
+    const nextCustomerFee = (fees.customerFeeBps === undefined ? before.customer_fee_bps : fees.customerFeeBps) ?? null;
 
     await this.sql`
       UPDATE merchants
-      SET fee_akwapay_bps_override = ${nextFee}, fee_reserve_bps_override = ${nextReserve}
+      SET fee_akwapay_bps_override = ${nextFee}, fee_reserve_bps_override = ${nextReserve},
+          customer_fee_bps = ${nextCustomerFee}
       WHERE id = ${merchantId}::uuid
     `;
     await this.audit(adminId, merchantId, "merchant.fees_updated", {
       feePrimeMarketPayBps: { from: before.fee_akwapay_bps_override, to: nextFee },
       feeReserveBps: { from: before.fee_reserve_bps_override, to: nextReserve },
+      customerFeeBps: { from: before.customer_fee_bps, to: nextCustomerFee },
     });
-    return { feeAkwaPayBpsOverride: nextFee, feeReserveBpsOverride: nextReserve };
+    return { feeAkwaPayBpsOverride: nextFee, feeReserveBpsOverride: nextReserve, customerFeeBpsOverride: nextCustomerFee };
   }
 
   async updateMerchantMethods(

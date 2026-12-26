@@ -99,12 +99,14 @@ curl http://localhost:3000/v1/payment_intents \\
   -d "{\\"order_id\\": \\"MOCK-$REF\\", \\"status\\": \\"COMPLETED\\", \\"amount\\": \\"250.00\\"}"`}</Pre>
 
       <P>
-        Your webhook fires within a few seconds. The balance in your dashboard moves by the net
-        amount, after fees: on this GH&#8373; 250.00 payment, at default rates the
-        customer pays GH&#8373; 257.50 (the 3% customer fee on top) and you are credited
-        GH&#8373; 247.50 — 99% of the requested amount, after the 1% collection fee.
-        Rates are admin-set and your rate may differ — <Code>GET /v1/rates</Code> on the
-        live API returns the current rates. There is no reserve withholding.
+        Your webhook fires within a few seconds. The balance in your dashboard moves by
+        the full requested amount: on this GH&#8373; 250.00 payment, at the default rate
+        the customer pays GH&#8373; 257.50 (the 3% customer fee on top) and you are
+        credited GH&#8373; 250.00 in full — nothing is deducted at settlement. The
+        customer-fee % is set per merchant (at a custom 5% the customer would pay
+        GH&#8373; 262.50 and you would still be credited GH&#8373; 250.00) —
+        <Code>GET /v1/rates</Code> on the live API returns the current platform rates.
+        There is no reserve withholding.
       </P>
 
       <H3>2. A payment that fails</H3>

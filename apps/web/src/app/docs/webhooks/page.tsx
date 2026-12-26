@@ -67,8 +67,8 @@ Content-Type: application/json
       />
       <P>
         <Code>data.amount</Code> is the amount you asked for — the figure to settle against.
-        When the customer was charged more than that (the customer fee on top — 3% at the
-        default rate; rates are admin-set, see <Code>GET /v1/rates</Code>), the event also
+        When the customer was charged more than that (the customer fee on top — a
+        per-merchant %, 3% platform default; see <Code>GET /v1/rates</Code>), the event also
         carries <Code>amount_charged</Code> and <Code>customer_fee</Code> with the grossed
         total and the fee.
       </P>

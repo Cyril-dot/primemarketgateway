@@ -370,6 +370,10 @@ function collectSnippet(amountMinor: number, reference: string, phone: string, n
     '    customer: { phone: "' + phone + '" },',
     "  }),",
     "});",
+    "// intent.amount is the customer total: your amount plus the",
+    "// customer fee on top (per-merchant %, platform default 3% —",
+    "// GH₵100 prompts GH₵103; a custom 5% prompts GH₵105). You are",
+    "// credited intent.merchant_amount in full, with no deduction.",
     "",
     "// 2. Send the MoMo prompt straight to the customer's phone.",
     "//    No checkout page, no redirect.",
@@ -727,7 +731,7 @@ export default function PreviewPage() {
           if (status === "succeeded") {
             stopPolling();
             setPhase("succeeded");
-            setMessage(`Payment confirmed. Merchant credited on ${ghs(it.merchant_amount)} less collection fee.`);
+            setMessage(`Payment confirmed. Merchant credited ${ghs(it.merchant_amount)} in full.`);
             void refreshAccount();
           } else if (status === "failed" || status === "cancelled") {
             stopPolling();
@@ -1402,8 +1406,10 @@ export default function PreviewPage() {
                         : `Pay GH₵${Number(amount || 0).toFixed(2)} — open hosted checkout`}
                 </button>
                 <p className="mt-2 text-center text-[0.82rem] text-[#7a8a80]">
-                  Customer fee is added on top at the current rate — the prompt total is shown
-                  before you approve. Nothing is charged until the PIN is approved.
+                  The customer fee is added on top at your merchant&apos;s rate (platform
+                  default 3%) — the prompt total is shown before you approve, and the
+                  merchant is credited the amount asked for in full. Nothing is charged
+                  until the PIN is approved.
                 </p>
 
                 {phase === "otp" && (

@@ -1194,7 +1194,9 @@ function mapCharge(r: Record<string, unknown>): ChargeRow {
  * ------------------------------------------------------------------ */
 
 /** DEFAULT merchant-side deposit deduction (1% of the requested amount), taken at settlement when the money comes in. The live rate is the admin-set platform_settings.collection_fee_bps (migration 044), stamped on each charge at creation; this constant is its seed/fail-soft value and the rate pre-044 charges settle at. Owner correction 2026-11-17 (3% -> 1%); the code caught up 2026-11-23 — before that the site said 1% while this constant still read 300. */
-export const DEFAULT_COLLECTION_FEE_BPS = 100;
+export const DEFAULT_COLLECTION_FEE_BPS = 0;
+/** Collection rate for charges created before the stamp existed (pre-044): they were created under the hard-coded 1% and settle at exactly that — historical money is never repriced. New charges stamp 0. */
+export const LEGACY_COLLECTION_FEE_BPS = 100;
 /** @deprecated Alias of DEFAULT_COLLECTION_FEE_BPS — the live rate is admin-set; read getCommissionRates(). */
 export const GATEWAY_FEE_BPS = DEFAULT_COLLECTION_FEE_BPS;
 /** DEFAULT customer-borne deposit fee (3%), added on top of the requested amount at charge creation (owner order 2026-11-27; replaces the 2% set 2026-11-23). The live rate is the admin-set platform_settings.customer_fee_bps (migration 044); this is its seed/fail-soft value. */

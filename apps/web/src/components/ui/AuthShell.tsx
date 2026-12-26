@@ -11,7 +11,7 @@ import { usePlatformRates, fmtBps } from "@/lib/rates";
  * Split auth layout (v8): deep-green brand panel + clean form
  * panel. Brand side carries the headline, MoMo/card/bank chips,
  * a labelled demo balance + checkout fragment and the pricing
- * facts (admin-set collection / withdrawal rates, live from /v1/rates). Mobile collapses to a
+ * facts (platform-default customer fee / withdrawal rates, live from /v1/rates). Mobile collapses to a
  * compact deep-green brand band above the form card — true
  * phone sizing, nothing to scroll past. The fragments are
  * generic demos, labelled as such; no real merchant, no
@@ -70,7 +70,7 @@ export function AuthShell({
               <span className="type-display block whitespace-nowrap text-[0.98rem] tracking-tight text-white">PrimeMarket Pay<span aria-hidden="true" className="text-[#D92D20]">.</span></span>
               <span className="eyebrow block whitespace-nowrap text-[#9DB3A8] mt-0.5">MoMo · Card · Bank</span>
             </span>
-            <span className="ml-auto hidden min-[360px]:inline-block shrink-0 rounded-full border border-white/25 bg-white/10 px-2.5 py-1 type-mono text-[0.66rem] text-white">{fmtBps(rates.collectionBps)} / {fmtBps(rates.withdrawalBps)}</span>
+            <span className="ml-auto hidden min-[360px]:inline-block shrink-0 rounded-full border border-white/25 bg-white/10 px-2.5 py-1 type-mono text-[0.66rem] text-white">{fmtBps(rates.customerBps)} / {fmtBps(rates.withdrawalBps)}</span>
           </div>
           <p className="relative type-heading text-[1.12rem] leading-snug text-white mt-4">
             Get paid by MoMo, card and bank — from one checkout.
@@ -188,7 +188,7 @@ export function AuthShell({
         <motion.div {...rise(0.28)} className="relative">
           <div className="grid grid-cols-3 gap-3 max-w-[460px]">
             {[
-              { big: fmtBps(rates.collectionBps), small: "collection fee" },
+              { big: fmtBps(rates.customerBps), small: "customer fee on top" },
               { big: fmtBps(rates.withdrawalBps), small: "withdrawal fee" },
               { big: "3", small: "ways to get paid" },
             ].map((f) => (

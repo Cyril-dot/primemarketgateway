@@ -235,10 +235,12 @@ export default function Integration() {
 }`}</Pre>
       <H3>Fee maths — read this before crediting anyone</H3>
       <P>
-        At default rates (admin-set, check <Code>GET /v1/rates</Code>): you request
+        At the platform default (check <Code>GET /v1/rates</Code>): you request
         GH₵100.00, the customer is prompted <strong>GH₵103.00</strong> (3% customer
-        fee on top), your balance is credited GH₵100.00 less the 1% collection fee
-        = <strong>GH₵99.00</strong>. <Code>amount</Code> is always the customer
+        fee on top), and your balance is credited the full
+        <strong>GH₵100.00</strong> — nothing is deducted at settlement. The
+        customer-fee % is set per merchant: at a custom 5% the prompt is
+        GH₵105.00 and you are still credited GH₵100.00. <Code>amount</Code> is always the customer
         total; <Code>merchant_amount</Code> is your requested figure. Credit your
         customer&apos;s wallet the amount they intended to deposit — keyed on{" "}
         <Code>reference</Code>, exactly once.

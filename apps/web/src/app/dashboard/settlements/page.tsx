@@ -36,8 +36,9 @@ const SETTLED = ["completed", "paid", "succeeded", "disbursed"];
  * authorizes every payout before any Paystack transfer.
  *
  * Two accounts, both read from the ledger via /v1/me:
- *   main    (merchant_payable) — collections land here, net of the
- *           deposit fees taken when each payment settles.
+ *   main    (merchant_payable) — collections land here in full:
+ *           the customer fee is paid by the customer on top, at
+ *           the merchant's own %, so nothing comes off at settle.
  *   payout  (merchant_payout)  — the merchant moves money here;
  *           the withdrawal commission comes off the MOVE, so
  *           everything in this account can be requested in full
@@ -63,7 +64,7 @@ export default function Settlements() {
   const [payouts, setPayouts] = useState<Payout[] | null>(null);
   const [moves, setMoves] = useState<Move[] | null>(null);
   const [feePercent, setFeePercent] = useState(5);
-  const [collectionFeePercent, setCollectionFeePercent] = useState(1);
+  const [customerFeePercent, setCustomerFeePercent] = useState(3);
   // The Paystack send fee, in basis points of the amount — quoted
   // by /me/withdrawal-fee. 0 when no send fee is deducted.
   const [sendFeeBps, setSendFeeBps] = useState(0);
@@ -95,10 +96,10 @@ export default function Settlements() {
 
   // ── Reference data ───────────────────────────────────────────────────────
   useEffect(() => {
-    api<{ withdrawal_fee_percent?: number; collection_fee_percent?: number; send_fee_bps?: number }>("/me/withdrawal-fee")
+    api<{ withdrawal_fee_percent?: number; customer_fee_percent?: number; send_fee_bps?: number }>("/me/withdrawal-fee")
       .then((r) => {
         if (typeof r.withdrawal_fee_percent === "number") setFeePercent(r.withdrawal_fee_percent);
-        if (typeof r.collection_fee_percent === "number") setCollectionFeePercent(r.collection_fee_percent);
+        if (typeof r.customer_fee_percent === "number") setCustomerFeePercent(r.customer_fee_percent);
         if (typeof r.send_fee_bps === "number") setSendFeeBps(r.send_fee_bps);
       })
       .catch(() => {});
@@ -563,8 +564,8 @@ export default function Settlements() {
             <ol className="mt-5 grid gap-0">
               {[
                 {
-                  title: `Customer pays — ${collectionFeePercent}% collection fee`,
-                  body: `When a payment settles, ${collectionFeePercent}% is deducted and the rest lands in your main balance.`,
+                  title: `Customer pays — ${customerFeePercent}% customer fee on top`,
+                  body: `Your customer pays the fee on top of the amount you asked for, so the full requested amount lands in your main balance: ask GH₵100, the prompt is GH₵${Number((100 + customerFeePercent).toFixed(2))}, and GH₵100 is credited. The % is set per merchant — ${customerFeePercent}% is your rate.`,
                   color: "#0A7C42",
                 },
                 {

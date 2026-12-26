@@ -32,7 +32,7 @@ import { handleOpsRoutes, type OpsDeps } from './ops.js';
 import { handlePaymentLinkRoutes } from './payment-links.js';
 import { handlePaymentLinkMeRoutes } from './me-payment-links.js';
 import { handleRefundRoutes, type RefundDeps } from './refunds.js';
-import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, getPaystackToggles, getCommissionRates, DEFAULT_COMMISSION_RATES, getMerchantPaymentMethods, combinePaymentMethods, merchantMethodEnabled, merchantMethodLabel, payoutBuckets, payoutEligibleAt, todayCollectedMinor, presentPayoutStatus } from '@primemarketpay/db';
+import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, getPaystackToggles, getCommissionRates, getMerchantCustomerFeeBps, DEFAULT_COMMISSION_RATES, getMerchantPaymentMethods, combinePaymentMethods, merchantMethodEnabled, merchantMethodLabel, payoutBuckets, payoutEligibleAt, todayCollectedMinor, presentPayoutStatus } from '@primemarketpay/db';
 import { FAIL_LIMIT, getInFlightInitiation, getPhoneBlock, normaliseGhPhone, recordInitiationFailure, type PhoneBlockInfo } from './phone-guard.js';
 import { mintWebhookSecret } from '@primemarketpay/identity';
 import type { PaymentProvider, ProviderContext } from '@primemarketpay/providers-contract';
@@ -427,16 +427,16 @@ async function route(
     const sql = (cfg as any).sql;
     const rates = sql ? await getCommissionRates(sql) : DEFAULT_COMMISSION_RATES;
     return send(res, 200, {
-      collection_bps: rates.collectionFeeBps,
-      collection_percent: rates.collectionFeeBps / 100,
       withdrawal_bps: rates.withdrawalCommissionBps,
       withdrawal_percent: rates.withdrawalCommissionBps / 100,
+      // Platform DEFAULT customer fee — each merchant may have
+      // their own admin-set percentage (migration 048); a deposit
+      // is priced at the merchant's rate, stamped at creation.
       customer_bps: rates.customerFeeBps,
       customer_percent: rates.customerFeeBps / 100,
+      customer_fee_is_platform_default: true,
       payout_platform_bps: rates.payoutPlatformFeeBps,
       payout_platform_percent: rates.payoutPlatformFeeBps / 100,
-      collection_fee_bps: rates.collectionFeeBps,
-      collection_fee_percent: rates.collectionFeeBps / 100,
       withdrawal_commission_bps: rates.withdrawalCommissionBps,
       withdrawal_commission_percent: rates.withdrawalCommissionBps / 100,
       customer_fee_bps: rates.customerFeeBps,
@@ -1535,7 +1535,11 @@ async function verifyNumber(
   const rates = (cfg as any).sql
     ? await getCommissionRates((cfg as any).sql)
     : DEFAULT_COMMISSION_RATES;
-  const feeMinor = amountMinor !== null ? customerFeeMinor(amountMinor, rates.customerFeeBps) : null;
+  const merchantCustomerBps = (cfg as any).sql
+    ? await getMerchantCustomerFeeBps((cfg as any).sql, ctx.merchantId)
+    : null;
+  const effectiveCustomerBps = merchantCustomerBps ?? rates.customerFeeBps;
+  const feeMinor = amountMinor !== null ? customerFeeMinor(amountMinor, effectiveCustomerBps) : null;
   const totalMinor = amountMinor !== null && feeMinor !== null ? amountMinor + feeMinor : null;
   const amount = {
     requested_minor: amountMinor !== null ? Number(amountMinor) : null,
@@ -1916,7 +1920,14 @@ export async function executeCreateIntent(
     //     pinnedSettlementFees: pin plus the stamped collection
     //     rate on the requested amount.
     const rates = sql ? await getCommissionRates(sql) : DEFAULT_COMMISSION_RATES;
-    const customerFee = customerFeeMinor(amount.amount, rates.customerFeeBps);
+    // Customer fee is PER MERCHANT (migration 048): the merchant's
+    // own admin-set percentage, else the platform default. The fee
+    // amount is pinned on the charge below, so a later rate change
+    // never reprices this deposit. Collection percentage is
+    // removed — the merchant is credited the full requested amount.
+    const merchantCustomerBps = sql ? await getMerchantCustomerFeeBps(sql, ctx.merchantId) : null;
+    const effectiveCustomerBps = merchantCustomerBps ?? rates.customerFeeBps;
+    const customerFee = customerFeeMinor(amount.amount, effectiveCustomerBps);
     const chargeAmountMinor = amount.amount + customerFee;
     const pinnedPrimeMarketPayFeeMinor: bigint = customerFee;
 
@@ -1981,6 +1992,8 @@ export async function executeCreateIntent(
         // customer-fee model.
         merchant_amount: Number(amount.amount),
         fee_charged_to_customer: Number(customerFee),
+        customer_fee_bps: effectiveCustomerBps,
+        customer_fee_percent: effectiveCustomerBps / 100,
         currency,
         reference,
         // Never the gateway's name in a merchant-facing response.
@@ -2121,6 +2134,8 @@ export async function executeCreateIntent(
       // present since the 2026-10-14 customer-fee model.
       merchant_amount: Number(amount.amount),
       fee_charged_to_customer: Number(customerFee),
+        customer_fee_bps: effectiveCustomerBps,
+        customer_fee_percent: effectiveCustomerBps / 100,
       currency,
       reference,
       // Never the gateway's name in a merchant-facing response.

@@ -167,11 +167,10 @@ export default function SettingsPage() {
   // Admin-set commission rates (migration 044), in percent as
   // typed. Loaded from /admin/settings/commission; the snapshot
   // is the last saved values, for the dirty check and reset.
-  const [collectionFee, setCollectionFee] = useState("1");
   const [withdrawalFee, setWithdrawalFee] = useState("5");
   const [customerFee, setCustomerFee] = useState("3");
   const [payoutPlatformFee, setPayoutPlatformFee] = useState("2");
-  const [savedFees, setSavedFees] = useState({ collection: "1", withdrawal: "5", customer: "3", payoutPlatform: "2" });
+  const [savedFees, setSavedFees] = useState({ withdrawal: "5", customer: "3", payoutPlatform: "2" });
   const [feesSaving, setFeesSaving] = useState(false);
   const [feesNote, setFeesNote] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
@@ -229,16 +228,14 @@ export default function SettingsPage() {
         // values, when set, survive.
         setPsView((prev) => prev ?? EMPTY_PAYSTACK);
       });
-    api<{ collection_fee_percent: number; withdrawal_commission_percent: number; customer_fee_percent: number; payout_platform_fee_percent: number }>("/admin/settings/commission")
+    api<{ withdrawal_commission_percent: number; customer_fee_percent: number; payout_platform_fee_percent: number }>("/admin/settings/commission")
       .then((r) => {
         const fmt = (n: number) => String(Number((Number(n) || 0).toFixed(2)));
         const loadedFees = {
-          collection: fmt(r?.collection_fee_percent),
           withdrawal: fmt(r?.withdrawal_commission_percent),
           customer: fmt(r?.customer_fee_percent),
           payoutPlatform: fmt(r?.payout_platform_fee_percent),
         };
-        setCollectionFee(loadedFees.collection);
         setWithdrawalFee(loadedFees.withdrawal);
         setCustomerFee(loadedFees.customer);
         setPayoutPlatformFee(loadedFees.payoutPlatform);
@@ -442,7 +439,6 @@ export default function SettingsPage() {
   }
 
   const feesDirty =
-    collectionFee !== savedFees.collection ||
     withdrawalFee !== savedFees.withdrawal ||
     customerFee !== savedFees.customer ||
     payoutPlatformFee !== savedFees.payoutPlatform;
@@ -451,13 +447,12 @@ export default function SettingsPage() {
     if (demo) return;
     setFeesNote(null);
     const fields: Array<[string, string]> = [
-      ["Collection fee", collectionFee],
       ["Withdrawal commission", withdrawalFee],
       ["Customer fee", customerFee],
       ["Payout platform fee", payoutPlatformFee],
     ];
     const bps: Record<string, number> = {};
-    const keys = ["collection_fee_bps", "withdrawal_commission_bps", "customer_fee_bps", "payout_platform_fee_bps"];
+    const keys = ["withdrawal_commission_bps", "customer_fee_bps", "payout_platform_fee_bps"];
     for (let i = 0; i < fields.length; i++) {
       const [label, raw] = fields[i];
       const percent = Number(raw);
@@ -473,18 +468,16 @@ export default function SettingsPage() {
     }
     setFeesSaving(true);
     try {
-      const saved = await api<{ collection_fee_percent: number; withdrawal_commission_percent: number; customer_fee_percent: number; payout_platform_fee_percent: number }>(
+      const saved = await api<{ withdrawal_commission_percent: number; customer_fee_percent: number; payout_platform_fee_percent: number }>(
         "/admin/settings/commission",
         { method: "PUT", body: JSON.stringify(bps) },
       );
       const fmt = (n: number) => String(Number(n.toFixed(2)));
       const loaded = {
-        collection: fmt(saved.collection_fee_percent),
         withdrawal: fmt(saved.withdrawal_commission_percent),
         customer: fmt(saved.customer_fee_percent),
         payoutPlatform: fmt(saved.payout_platform_fee_percent),
       };
-      setCollectionFee(loaded.collection);
       setWithdrawalFee(loaded.withdrawal);
       setCustomerFee(loaded.customer);
       setPayoutPlatformFee(loaded.payoutPlatform);
@@ -907,17 +900,6 @@ export default function SettingsPage() {
             >
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="grid gap-1.5 min-w-0">
-                  <span className={labelCls}>Collection fee (%)</span>
-                  <input
-                    type="number" min="0" max="20" step="0.05"
-                    value={collectionFee}
-                    onChange={(e) => setCollectionFee(e.target.value)}
-                    disabled={demo}
-                    className={`${inputCls} type-mono`}
-                  />
-                  <span className={hintCls}>Deducted from the merchant when a payment settles.</span>
-                </label>
-                <label className="grid gap-1.5 min-w-0">
                   <span className={labelCls}>Withdrawal commission (%)</span>
                   <input
                     type="number" min="0" max="20" step="0.05"
@@ -929,7 +911,7 @@ export default function SettingsPage() {
                   <span className={hintCls}>Kept when a merchant moves money to their payout account. A per-merchant rate set on Merchants still wins.</span>
                 </label>
                 <label className="grid gap-1.5 min-w-0">
-                  <span className={labelCls}>Customer fee (%)</span>
+                  <span className={labelCls}>Default customer fee (%)</span>
                   <input
                     type="number" min="0" max="20" step="0.05"
                     value={customerFee}
@@ -937,7 +919,7 @@ export default function SettingsPage() {
                     disabled={demo}
                     className={`${inputCls} type-mono`}
                   />
-                  <span className={hintCls}>Added on top for the customer to pay when a payment is created.</span>
+                  <span className={hintCls}>Added on top for the customer. Per merchant: set a merchant's own % in Merchants → merchant detail; this default applies where none is set. No collection fee — merchants are credited in full.</span>
                 </label>
                 <label className="grid gap-1.5 min-w-0">
                   <span className={labelCls}>Payout platform fee (%)</span>
@@ -965,7 +947,6 @@ export default function SettingsPage() {
                     type="button"
                     className={BTN_GHOST}
                     onClick={() => {
-                      setCollectionFee(savedFees.collection);
                       setWithdrawalFee(savedFees.withdrawal);
                       setCustomerFee(savedFees.customer);
                       setPayoutPlatformFee(savedFees.payoutPlatform);

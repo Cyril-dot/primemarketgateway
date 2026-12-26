@@ -94,7 +94,7 @@ Response `201 Created`:
 
 ### Fee maths — read this before crediting anyone
 
-At default rates (admin-set, check `GET /v1/rates`): you request GH₵100.00, the customer is prompted **GH₵103.00** (3% customer fee on top), your balance is credited GH₵100.00 less the 1% collection fee = **GH₵99.00**. `amount` is always the customer total; `merchant_amount` is your requested figure. Credit your customer's wallet the amount they intended to deposit — keyed on `reference`, exactly once.
+At the platform default (check `GET /v1/rates`): you request GH₵100.00, the customer is prompted **GH₵103.00** (3% customer fee on top), and your balance is credited the full **GH₵100.00** — nothing is deducted at settlement. The customer-fee % is set per merchant: at a custom 5% the prompt is GH₵105.00 and you are still credited GH₵100.00. `amount` is always the customer total; `merchant_amount` is your requested figure. Credit your customer's wallet the amount they intended to deposit — keyed on `reference`, exactly once.
 
 A MoMo intent is only `created` — no prompt has been sent and `next_action` is null. Replaying the same `Idempotency-Key` with the same body returns the same intent (header `idempotent-replay: true`); the same key with a different body is a `409`. Generate one key per order and reuse it on retries.
 

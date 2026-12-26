@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readCookie, hashToken, MERCHANT_COOKIE, mintApiKey } from "@primemarketpay/identity";
 import type { SessionRepo, IdentityRepo, Vault, DispatchablePayout } from "@primemarketpay/db";
-import { calculatePayoutSplit, resolveWithdrawalCommissionBps, getCommissionRates, LedgerRepo, presentPayoutStatus, getPaystackToggles, payoutBuckets, payoutEligibleAt, todayCollectedMinor } from "@primemarketpay/db";
+import { calculatePayoutSplit, resolveWithdrawalCommissionBps, getCommissionRates, getMerchantCustomerFeeBps, LedgerRepo, presentPayoutStatus, getPaystackToggles, payoutBuckets, payoutEligibleAt, todayCollectedMinor } from "@primemarketpay/db";
 import { payoutAccountMove } from "@primemarketpay/ledger";
 import { handleWebhookEndpointRoutes } from "./me-webhooks.js";
 import { handlePaymentLinkMeRoutes } from "./me-payment-links.js";
@@ -577,15 +577,18 @@ export async function handleMeRoutes(
     // The admin-set platform rates (migration 044), read fresh so
     // every dashboard fee line quotes the rate now in force.
     const rates = await getCommissionRates(deps.sql);
+    // This merchant's own customer-fee percentage (migration 048),
+    // else the platform default. No collection percentage exists.
+    const merchantCustomerBps = await getMerchantCustomerFeeBps(deps.sql, merchantId!);
+    const effectiveCustomerBps = merchantCustomerBps ?? rates.customerFeeBps;
     return send(res, 200, {
       withdrawal_fee_bps: bps,
       withdrawal_fee_percent: bps / 100,
       platform_fee_bps: rates.payoutPlatformFeeBps,
       platform_fee_percent: rates.payoutPlatformFeeBps / 100,
-      collection_fee_bps: rates.collectionFeeBps,
-      collection_fee_percent: rates.collectionFeeBps / 100,
-      customer_fee_bps: rates.customerFeeBps,
-      customer_fee_percent: rates.customerFeeBps / 100,
+      customer_fee_bps: effectiveCustomerBps,
+      customer_fee_percent: effectiveCustomerBps / 100,
+      customer_fee_is_custom: merchantCustomerBps !== null,
       cap_minor: capMinor,
       send_provider: sendProviderKey,
       send_fee_bps: sendFeeBps,

@@ -454,7 +454,7 @@ export default function Account() {
               </div>
               <dl className="mt-4 divide-y divide-[#EEF3F0]">
                 {[
-                  { dt: "Collection fee", dd: `${fmtBps(rates.collectionBps)} deducted when a payment settles` },
+                  { dt: "Customer fee", dd: `${fmtBps(rates.customerBps)} paid by your customer on top (platform default — your rate is set per merchant); you are credited in full` },
                   { dt: "Withdrawal commission", dd: `${fmtBps(rates.withdrawalBps)} on moving to the payout account` },
                   {
                     dt: "Settlement window",

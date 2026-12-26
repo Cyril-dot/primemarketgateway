@@ -4,7 +4,7 @@
  * The money math, pinned exactly as the owner restated it:
  *
  *   GH₵100 requested → customer pays GH₵103 (3% on top)
- *     → merchant credited GH₵100 → GH₵99 lands after the 1%
+ *     → merchant credited GH₵100 → GH₵100 lands in full — no collection deduction
  *
  * And the presentation rule: the 3% is BACKGROUND. It is never
  * added to any amount shown or credited on the admin/merchant side.
@@ -33,13 +33,13 @@ const MERCHANT = '11111111-1111-4111-8111-111111111111';
  * The money math: 100 → 103 paid → 100 credited → 99 lands.
  * ------------------------------------------------------------------ */
 
-test('GH₵100 requested: the customer pays GH₵103, the merchant is credited GH₵100, GH₵99 lands after the 1%', () => {
+test('GH₵100 requested: the customer pays GH₵103, the merchant is credited GH₵100, GH₵100 lands in full — no collection deduction', () => {
   // Creation grosses up by the 3% and pins it: 10_000 requested,
   // 10_300 charged, 300 pinned (covered in api.test.ts too — the
   // settlement half is pinned here).
   const fees = pinnedSettlementFees(10_300n, 300n);
   assert.equal(fees.primemarketpayMinor, 300n, 'the pinned 3% comes off the grossed total');
-  assert.equal(fees.gatewayMinor, 100n, 'the 1% comes off the REQUESTED 100, not the grossed 103');
+  assert.equal(fees.gatewayMinor, 0n, 'collection percentage removed');
   assert.equal(fees.reserveMinor, 0n);
 
   // The ledger entry credits the merchant the requested amount less
@@ -59,10 +59,10 @@ test('GH₵100 requested: the customer pays GH₵103, the merchant is credited G
   assert.equal(entry.idempotencyKey, 'collection_succeeded:chg_fee1');
   const payable = entry.postings.filter((p) => p.account.code === 'merchant_payable');
   const net = payable.reduce((sum, p) => sum + (p.direction === 'credit' ? p.amount : -p.amount), 0n);
-  assert.equal(net, 9_900n, 'GH₵99.00 lands in the merchant balance');
+  assert.equal(net, 10_000n, 'GH₵100.00 lands in full');
   const revenue = entry.postings.filter((p) => p.account.code === 'fee_revenue');
   const revenueTotal = revenue.reduce((sum, p) => sum + (p.direction === 'credit' ? p.amount : -p.amount), 0n);
-  assert.equal(revenueTotal, 400n, 'the 3% pin + the 1% both land in fee revenue (300 + 100)');
+  assert.equal(revenueTotal, 300n, 'only the customer fee lands in fee revenue');
 });
 
 /* ------------------------------------------------------------------ *

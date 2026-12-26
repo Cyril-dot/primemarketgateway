@@ -17,6 +17,7 @@ interface Merchant {
   id: string; publicId: string; legalName: string; tradingName: string | null; status: string; createdAt: string;
   documentsUploaded: number; documentsApproved: number; payableMinor: string; liveCharges: number;
   feeBpsOverride: number | null; feeReserveBpsOverride: number | null;
+  customerFeeBpsOverride: number | null;
   methods: { momo: boolean; card: boolean; bank: boolean };
 }
 
@@ -77,9 +78,10 @@ export function normalizeMerchant(raw: Partial<Merchant> | null | undefined): Me
     liveCharges: num(m.liveCharges),
     feeBpsOverride: bps(
       (m as Raw).feeBpsOverride ?? (m as Raw).fee_bps_override ??
-      Object.entries(m as Raw).find(([k]) => k.endsWith("BpsOverride") && k !== "feeReserveBpsOverride")?.[1],
+      Object.entries(m as Raw).find(([k]) => k.endsWith("BpsOverride") && k !== "feeReserveBpsOverride" && k !== "customerFeeBpsOverride")?.[1],
     ),
     feeReserveBpsOverride: bps(m.feeReserveBpsOverride),
+    customerFeeBpsOverride: bps((m as Raw).customerFeeBpsOverride ?? (m as Raw).customer_fee_bps),
     methods: {
       momo: methods.momo !== false,
       card: methods.card !== false,
@@ -110,6 +112,7 @@ export function normalizeMerchant(raw: Partial<Merchant> | null | undefined): Me
 export default function MerchantsPage() {
   const rates = usePlatformRates();
   const platformFeeBps = rates.withdrawalBps;
+  const platformCustomerBps = rates.customerBps;
   const [rows, setRows] = useState<Merchant[] | null>(null);
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
@@ -281,6 +284,7 @@ export default function MerchantsPage() {
           demo={demo}
           busy={busy}
           platformFeeBps={platformFeeBps}
+          platformCustomerBps={platformCustomerBps}
           canDecide={canDecide}
           canSuspend={canSuspend}
           canFees={canFees}
@@ -654,13 +658,14 @@ function DetailSection({ title, sub, children }: { title: string; sub?: string; 
  * columns on desktop, one true-mobile column at 360/320px.
  */
 function MerchantDetail({
-  merchant: rawMerchant, demo, busy, platformFeeBps, canDecide, canSuspend, canFees,
+  merchant: rawMerchant, demo, busy, platformFeeBps, platformCustomerBps, canDecide, canSuspend, canFees,
   onBack, onApprove, onReason, onToggleMethod, onFeesSaved,
 }: {
   merchant: Merchant;
   demo: boolean;
   busy: string | null;
   platformFeeBps: number;
+  platformCustomerBps: number;
   canDecide: boolean;
   canSuspend: boolean;
   canFees: boolean;
@@ -676,6 +681,9 @@ function MerchantDetail({
   const [feePct, setFeePct] = useState("");
   const [feeBusy, setFeeBusy] = useState(false);
   const [feeError, setFeeError] = useState<string | null>(null);
+  const [custPct, setCustPct] = useState("");
+  const [custBusy, setCustBusy] = useState(false);
+  const [custError, setCustError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [keyNote, setKeyNote] = useState<string | null>(null);
 
@@ -696,6 +704,31 @@ function MerchantDetail({
 
   const effectiveFee = m.feeBpsOverride ?? platformFeeBps;
   useEffect(() => { setFeePct(String(effectiveFee / 100)); }, [effectiveFee]);
+  const effectiveCustomerBps = m.customerFeeBpsOverride ?? platformCustomerBps;
+  useEffect(() => { setCustPct(String(effectiveCustomerBps / 100)); }, [effectiveCustomerBps]);
+
+  async function saveCustomerFee(clear: boolean) {
+    const pct = Number(custPct);
+    if (!clear && (custPct.trim() === "" || !Number.isFinite(pct) || pct < 0 || pct > 20)) {
+      setCustError("Enter a percentage between 0 and 20.");
+      return;
+    }
+    setCustBusy(true);
+    setCustError(null);
+    try {
+      await api(`/admin/merchants/${m.publicId}/fees`, {
+        method: "PATCH",
+        body: JSON.stringify({ customer_fee_bps: clear ? null : Math.round(pct * 100) }),
+      });
+      onFeesSaved(clear
+        ? `${m.legalName}: customer fee back on the platform default (${bpsToPct(platformCustomerBps)}).`
+        : `${m.legalName}: customer fee ${bpsToPct(Math.round(pct * 100))} — future deposits only, merchant credited in full.`);
+    } catch (e) {
+      setCustError((e as Error).message);
+    } finally {
+      setCustBusy(false);
+    }
+  }
 
   const docPct = m.documentsUploaded > 0 ? (m.documentsApproved / m.documentsUploaded) * 100 : 0;
   const kyc = m.documentsUploaded === 0
@@ -856,6 +889,41 @@ function MerchantDetail({
                 Rolling reserve {bpsToPct(m.feeReserveBpsOverride ?? DEFAULT_RESERVE_BPS)}
                 {m.feeReserveBpsOverride === null ? " (platform default)" : " (custom)"} — withheld and credited back later, not revenue.
               </p>
+              <div className="border-t border-[#E3EBE5] pt-4 grid gap-3">
+                <div className="flex items-baseline justify-between gap-4 flex-wrap">
+                  <p className="text-[0.9rem] text-[#33413A]">
+                    Customer fee — platform default <span className="type-mono font-bold text-[#0C1210]">{bpsToPct(platformCustomerBps)}</span>
+                  </p>
+                  <p className="text-[0.9rem] text-[#33413A]">
+                    This merchant{" "}
+                    <span className="type-mono font-bold text-[#0C1210]">{bpsToPct(effectiveCustomerBps)}</span>{" "}
+                    <span className="text-[#7A8A80]">({m.customerFeeBpsOverride === null ? "platform default" : "custom rate"})</span>
+                  </p>
+                </div>
+                <p className="text-[0.8rem] text-[#7A8A80]">Added on top for the customer at deposit. No collection fee — this merchant is credited the full deposit amount.</p>
+                {canFees ? (
+                  <div className="flex items-end gap-2 flex-wrap">
+                    <label className="grid gap-1.5 min-w-0">
+                      <span className={labelCls}>Merchant customer fee (%)</span>
+                      <input
+                        type="number" min="0" max="20" step="0.05" value={custPct}
+                        onChange={(e) => setCustPct(e.target.value)}
+                        className={`${inputCls} type-mono w-[130px]`}
+                        aria-label="Merchant customer fee percent"
+                      />
+                    </label>
+                    <button type="button" onClick={() => void saveCustomerFee(false)} disabled={custBusy} className={BTN_SOFT}>
+                      {custBusy ? "Saving…" : "Save mine"}
+                    </button>
+                    <button type="button" onClick={() => void saveCustomerFee(true)} disabled={custBusy || m.customerFeeBpsOverride === null} className={BTN_GHOST}>
+                      Use platform
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[0.83rem] text-[#7A8A80]">{demo ? "Demo preview — customer fee saves against the real backend." : "Your role cannot edit fees."}</p>
+                )}
+                {custError && <p role="alert" className="text-[0.85rem] text-[#B42318]">{custError}</p>}
+              </div>
             </div>
           </DetailSection>
 

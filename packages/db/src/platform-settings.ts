@@ -280,7 +280,9 @@ export async function getCommissionRates(sql: Sql): Promise<CommissionRates> {
     const pick = (value: number | null | undefined, fallback: number): number =>
       isValidCommissionRateBps(value) ? value : fallback;
     return {
-      collectionFeeBps: pick(row?.collection_fee_bps, DEFAULT_COMMISSION_RATES.collectionFeeBps),
+      // Collection percentage removed (owner correction 2026-12-26):
+      // forced zero whatever is stored; migration 048 heals the row.
+      collectionFeeBps: 0,
       withdrawalCommissionBps: pick(row?.withdrawal_commission_bps, DEFAULT_COMMISSION_RATES.withdrawalCommissionBps),
       customerFeeBps: pick(row?.customer_fee_bps, DEFAULT_COMMISSION_RATES.customerFeeBps),
       payoutPlatformFeeBps: pick(row?.payout_platform_fee_bps, DEFAULT_COMMISSION_RATES.payoutPlatformFeeBps),
@@ -307,7 +309,9 @@ export async function updateCommissionRates(
   const invalid = validateCommissionRates(patch);
   if (invalid) throw new Error(invalid);
   const before = await getCommissionRates(sql);
-  const after: CommissionRates = { ...before, ...patch };
+  // Collection percentage is removed — a supplied value is ignored
+  // and the stored rate heals to zero on every save.
+  const after: CommissionRates = { ...before, ...patch, collectionFeeBps: 0 };
   await sql.transaction([
     sql`
       UPDATE platform_settings SET
@@ -327,4 +331,26 @@ export async function updateCommissionRates(
     `,
   ]);
   return after;
+}
+
+/**
+ * A merchant's own customer-fee percentage (migration 048), or null
+ * when the merchant is on the platform default
+ * (platform_settings.customer_fee_bps). Fail-soft to null before
+ * the migration runs or on any read error — the platform default
+ * then prices the charge, never a guess.
+ */
+export async function getMerchantCustomerFeeBps(
+  sql: Sql,
+  merchantId: string,
+): Promise<number | null> {
+  try {
+    const rows = (await sql`
+      SELECT customer_fee_bps FROM merchants WHERE id = ${merchantId}::uuid
+    `) as unknown as Array<{ customer_fee_bps: number | null }>;
+    const value = rows[0]?.customer_fee_bps;
+    return isValidCommissionRateBps(value) ? value : null;
+  } catch {
+    return null;
+  }
 }

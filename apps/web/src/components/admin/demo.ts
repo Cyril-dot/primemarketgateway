@@ -98,20 +98,20 @@ export interface DemoMerchant {
   id: string; publicId: string; legalName: string; tradingName: string | null;
   status: string; createdAt: string;
   documentsUploaded: number; documentsApproved: number; payableMinor: string;
-  liveCharges: number; feeBpsOverride: number | null; feeReserveBpsOverride: number | null;
+  liveCharges: number; feeBpsOverride: number | null; feeReserveBpsOverride: number | null; customerFeeBpsOverride: number | null;
   /** Per-merchant method flags (migration 045), mirrored in demo rows. */
   methods: { momo: boolean; card: boolean; bank: boolean };
 }
 
 export function demoMerchants(): DemoMerchant[] {
   return [
-    { id: "m1", publicId: "mch_demo_amas_mart", legalName: "Ama Serwaa Ventures", tradingName: "Ama's Mart", status: "active", createdAt: ago(210 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "482350", liveCharges: 1284, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: true, bank: true } },
-    { id: "m2", publicId: "mch_demo_kojo_elec", legalName: "Kojo Electronics Ltd", tradingName: "Kojo Electronics", status: "active", createdAt: ago(164 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "1930200", liveCharges: 3411, feeBpsOverride: 450, feeReserveBpsOverride: 500, methods: { momo: true, card: true, bank: false } },
-    { id: "m3", publicId: "mch_demo_efua_fabrics", legalName: "Efua Fabrics", tradingName: null, status: "active", createdAt: ago(98 * DAY), documentsUploaded: 4, documentsApproved: 4, payableMinor: "96400", liveCharges: 402, feeBpsOverride: null, feeReserveBpsOverride: 250, methods: { momo: true, card: false, bank: false } },
-    { id: "m4", publicId: "mch_demo_northgate", legalName: "Northgate Pharmacy Ltd", tradingName: "Northgate Pharmacy", status: "pending_kyb", createdAt: ago(2 * DAY), documentsUploaded: 5, documentsApproved: 3, payableMinor: "0", liveCharges: 0, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: false, bank: false } },
-    { id: "m5", publicId: "mch_demo_brightpath", legalName: "BrightPath Tutoring", tradingName: null, status: "active", createdAt: ago(76 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "228750", liveCharges: 619, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: true, bank: true } },
-    { id: "m6", publicId: "mch_demo_oceanview", legalName: "OceanView Guest House", tradingName: null, status: "suspended", createdAt: ago(301 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "51200", liveCharges: 890, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: true, bank: false } },
-    { id: "m7", publicId: "mch_demo_yaw_foods", legalName: "Yaw Foods & Grill", tradingName: "Yaw Foods", status: "pending_kyb", createdAt: ago(6 * HOUR), documentsUploaded: 2, documentsApproved: 0, payableMinor: "0", liveCharges: 0, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: false, bank: false } },
+    { id: "m1", publicId: "mch_demo_amas_mart", legalName: "Ama Serwaa Ventures", tradingName: "Ama's Mart", status: "active", createdAt: ago(210 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "482350", liveCharges: 1284, feeBpsOverride: null, feeReserveBpsOverride: null, customerFeeBpsOverride: null, methods: { momo: true, card: true, bank: true } },
+    { id: "m2", publicId: "mch_demo_kojo_elec", legalName: "Kojo Electronics Ltd", tradingName: "Kojo Electronics", status: "active", createdAt: ago(164 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "1930200", liveCharges: 3411, feeBpsOverride: 450, feeReserveBpsOverride: 500, customerFeeBpsOverride: 500, methods: { momo: true, card: true, bank: false } },
+    { id: "m3", publicId: "mch_demo_efua_fabrics", legalName: "Efua Fabrics", tradingName: null, status: "active", createdAt: ago(98 * DAY), documentsUploaded: 4, documentsApproved: 4, payableMinor: "96400", liveCharges: 402, feeBpsOverride: null, feeReserveBpsOverride: 250, customerFeeBpsOverride: null, methods: { momo: true, card: false, bank: false } },
+    { id: "m4", publicId: "mch_demo_northgate", legalName: "Northgate Pharmacy Ltd", tradingName: "Northgate Pharmacy", status: "pending_kyb", createdAt: ago(2 * DAY), documentsUploaded: 5, documentsApproved: 3, payableMinor: "0", liveCharges: 0, feeBpsOverride: null, feeReserveBpsOverride: null, customerFeeBpsOverride: null, methods: { momo: true, card: false, bank: false } },
+    { id: "m5", publicId: "mch_demo_brightpath", legalName: "BrightPath Tutoring", tradingName: null, status: "active", createdAt: ago(76 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "228750", liveCharges: 619, feeBpsOverride: null, feeReserveBpsOverride: null, customerFeeBpsOverride: null, methods: { momo: true, card: true, bank: true } },
+    { id: "m6", publicId: "mch_demo_oceanview", legalName: "OceanView Guest House", tradingName: null, status: "suspended", createdAt: ago(301 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "51200", liveCharges: 890, feeBpsOverride: null, feeReserveBpsOverride: null, customerFeeBpsOverride: null, methods: { momo: true, card: true, bank: false } },
+    { id: "m7", publicId: "mch_demo_yaw_foods", legalName: "Yaw Foods & Grill", tradingName: "Yaw Foods", status: "pending_kyb", createdAt: ago(6 * HOUR), documentsUploaded: 2, documentsApproved: 0, payableMinor: "0", liveCharges: 0, feeBpsOverride: null, feeReserveBpsOverride: null, customerFeeBpsOverride: null, methods: { momo: true, card: false, bank: false } },
   ];
 }
 

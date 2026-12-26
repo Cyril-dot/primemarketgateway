@@ -10,10 +10,10 @@
  *   the admin has enabled them — copy must say so wherever it
  *   mentions them. A method that is not configured stays disabled;
  *   no other gateway is ever substituted.
- * - Fees below are inherited and unconfirmed for PrimeMarket Pay
- *   go-live (1% collection deduction / 5% withdrawal commission in
- *   the inherited model, plus the customer fee) — confirm before
- *   publishing rates as final.
+ * - Fees: a per-merchant customer fee paid on top (platform
+ *   default 3%; the merchant is credited the full amount asked
+ *   for, no deduction at settlement) and a 5% withdrawal
+ *   commission.
  *
  * NETWORKS covers both markets as one list because the landing
  * page's point is "one integration, multiple payment rails"; the
@@ -89,15 +89,17 @@ export const ONBOARDING = [
 ];
 
 /**
- * THE FEE MODEL (inherited; admin-set rates, defaults 1% collection / 5% withdrawal /
- * 3% customer / 2% payout platform (migration 044); displays
- * read GET /v1/rates, this file only carries default examples).
+ * THE FEE MODEL (admin-set rates, defaults 3% customer /
+ * 5% withdrawal / 2% payout platform; displays read
+ * GET /v1/rates, this file only carries default examples).
  *
- * Three charges, each taken at its own moment. Deposits carry a
- * 3% fee paid by the CUSTOMER on top of the payment — a GH₵ 100
- * payment prompts for GH₵ 103.00 — and a 1% deduction taken when
- * the payment settles, so the merchant is credited GH₵ 99.00.
- * The PrimeMarket Pay commission (5% standard) is charged on PAYOUTS.
+ * Deposits carry a customer fee paid by the CUSTOMER on top of
+ * the payment — at the 3% platform default a GH₵ 100 payment
+ * prompts for GH₵ 103.00 and the merchant is credited the full
+ * GH₵ 100.00, with no deduction at settlement. The % is set per
+ * merchant: a custom 5% prompts GH₵ 105.00, still GH₵ 100.00
+ * credited. The PrimeMarket Pay commission (5% standard) is
+ * charged on PAYOUTS.
  * The commission is per-merchant at the admin's discretion — a
  * merchant may REQUEST a rate in their application, and the rate
  * the admin sets is the rate that applies.
@@ -109,7 +111,7 @@ export const FEES = {
     {
       label: "Customer fee on deposits",
       rate: "3%",
-      note: "Paid by your customer on top of the payment — a GH₵ 100 payment prompts for GH₵ 103.00. A separate 1% is deducted when the payment settles, so GH₵ 99.00 is credited to you.",
+      note: "Paid by your customer on top of the payment, at your merchant's % (platform default 3%) — a GH₵ 100 payment prompts for GH₵ 103.00 and the full GH₵ 100.00 is credited to you. At a custom 5% the prompt is GH₵ 105.00; you still receive GH₵ 100.00.",
     },
     {
       label: "PrimeMarket Pay commission",
@@ -118,15 +120,16 @@ export const FEES = {
     },
   ],
   example: {
-    // A GH₵ 1,000 deposit under the full stack: the customer pays
-    // GH₵ 1,030.00 (3% theirs), 1% (GH₵ 10.00) is deducted when it
-    // settles leaving GH₵ 990.00, and a payout of that GH₵ 990.00
-    // carries the 5% commission (GH₵ 49.50) — GH₵ 940.50 received.
+    // A GH₵ 1,000 deposit at the default rates: the customer pays
+    // GH₵ 1,030.00 (the 3% customer fee is theirs, on top), the
+    // full GH₵ 1,000.00 is credited, and a payout of that
+    // GH₵ 1,000.00 carries the 5% commission (GH₵ 50.00) —
+    // GH₵ 950.00 received.
     collected: "GH\u20B5 1,030.00",
-    collectionFee: "GH\u20B5 30.00",
-    withdrawn: "GH\u20B5 990.00",
-    withdrawalFee: "GH\u20B5 49.50",
-    received: "GH\u20B5 940.50",
+    customerFee: "GH\u20B5 30.00",
+    withdrawn: "GH\u20B5 1,000.00",
+    withdrawalFee: "GH\u20B5 50.00",
+    received: "GH\u20B5 950.00",
   },
 };
 

@@ -12,7 +12,7 @@ import { MobileNav } from "@/components/marketing/MobileNav";
  *  No invented volumes, customers, awards or uptime claims —
  *  every preview is labelled DEMO and uses generic names.
  *  Fees are admin-set platform rates, fetched live from the
- *  backend (GET /v1/rates) at render; the 1% / 5% figures are
+ *  backend (GET /v1/rates) at render; the 3% / 5% figures are
  *  only the labelled starting-rate fallback when it is
  *  unreachable. */
 
@@ -85,8 +85,8 @@ const METHOD_CHIPS: [string, string][] = [
    field naming (bps or percent, flat or nested) while the
    endpoint settles; anything unreadable falls back to the
    starting rates, labelled as such in the pricing section. */
-interface Rates { collectionPct: number; withdrawalPct: number; live: boolean }
-const STARTING_RATES: Rates = { collectionPct: 1, withdrawalPct: 5, live: false };
+interface Rates { customerPct: number; withdrawalPct: number; live: boolean }
+const STARTING_RATES: Rates = { customerPct: 3, withdrawalPct: 5, live: false };
 
 function pickPct(obj: Record<string, unknown>, bpsNames: string[], pctNames: string[]): number | null {
   for (const name of bpsNames) {
@@ -118,19 +118,18 @@ async function getRates(): Promise<Rates> {
     const root = (body.rates ?? body.data ?? body) as Record<string, unknown>;
     const nested = (key: string) =>
       (typeof root[key] === "object" && root[key] !== null ? (root[key] as Record<string, unknown>) : {});
-    const collectionPct =
-      pickPct(root, ["collection_bps", "collections_bps", "collection_fee_bps", "commission_bps", "collectionBps", "collectionsBps", "commissionBps"],
-              ["collection_percent", "collections_percent", "collection_fee_percent", "collection_rate_percent", "commission_percent", "collectionPercent", "collectionsPercent", "commissionPercent"]) ??
-      pickPct(nested("collections"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]) ??
-      pickPct(nested("collection"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]);
+    const customerPct =
+      pickPct(root, ["customer_bps", "customer_fee_bps", "customerBps", "customerFeeBps"],
+              ["customer_percent", "customer_fee_percent", "customer_rate_percent", "customerPercent", "customerFeePercent"]) ??
+      pickPct(nested("customer"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]);
     const withdrawalPct =
       pickPct(root, ["withdrawal_bps", "withdrawals_bps", "withdrawal_fee_bps", "payout_bps", "payout_fee_bps", "withdrawalBps", "withdrawalsBps", "payoutBps"],
               ["withdrawal_percent", "withdrawals_percent", "withdrawal_fee_percent", "withdrawal_rate_percent", "payout_percent", "payout_fee_percent", "withdrawalPercent", "withdrawalsPercent", "payoutPercent"]) ??
       pickPct(nested("withdrawals"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]) ??
       pickPct(nested("withdrawal"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]) ??
       pickPct(nested("payouts"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]);
-    if (collectionPct === null || withdrawalPct === null) return STARTING_RATES;
-    return { collectionPct, withdrawalPct, live: true };
+    if (customerPct === null || withdrawalPct === null) return STARTING_RATES;
+    return { customerPct, withdrawalPct, live: true };
   } catch {
     return STARTING_RATES;
   }
@@ -166,11 +165,12 @@ const QR_CELLS = Array.from({ length: 121 }, (_, i) => {
 
 export default async function Home() {
   const rates = await getRates();
-  const credited = 1000 * (1 - rates.collectionPct / 100);
+  const prompted = 1000 * (1 + rates.customerPct / 100);
+  const credited = 1000;
   const paidOut = credited * (1 - rates.withdrawalPct / 100);
   const faqs = FAQS.map(([q, a]): [string, string] =>
     a === "__COST_ANSWER__"
-      ? [q, `${fmtPct(rates.collectionPct)} on collections and ${fmtPct(rates.withdrawalPct)} on withdrawals at the ${rates.live ? "current" : "starting"} platform rates, with no monthly fee to start. Collect GH₵1,000 and ${fmtCedi(credited)} is credited; withdraw that and ${fmtCedi(paidOut)} is paid out. Every deduction is shown before you confirm.`]
+      ? [q, `Your customer pays a ${fmtPct(rates.customerPct)} customer fee on top — the ${rates.live ? "current" : "starting"} platform default; an admin can set a custom % for your merchant account (at 5%, a GH₵100 payment prompts GH₵105) — and you are credited the full amount you asked for, with no deduction at settlement. Withdrawals carry ${fmtPct(rates.withdrawalPct)}, and there is no monthly fee to start. Collect GH₵1,000 and your customer is prompted ${fmtCedi(prompted)} while ${fmtCedi(credited)} is credited to you in full; withdraw that and ${fmtCedi(paidOut)} is paid out. Every fee is shown before you confirm.`]
       : [q, a],
   );
   return (
@@ -379,7 +379,7 @@ export default async function Home() {
           {([
             ["3", "payment methods", "MoMo, card and bank in one checkout"],
             ["1", "balance", "Every collection lands in the same place"],
-            [fmtPct(rates.collectionPct), "collection fee", "Charged only when a payment succeeds"],
+            [fmtPct(rates.customerPct), "customer fee", "Paid by your customer on top — you keep the full amount"],
             [fmtPct(rates.withdrawalPct), "withdrawal fee", "Shown in full before you confirm"],
           ] as const).map(([big, label, sub], i) => (
             <div key={label} className={`py-8 sm:py-10 pr-4 ${i % 2 === 1 ? "pl-5 border-l border-white/10" : ""} ${i > 1 ? "border-t border-white/10 lg:border-t-0" : ""} ${i === 2 ? "lg:pl-8 lg:border-l lg:border-white/10" : ""} ${i === 3 ? "lg:pl-8" : ""}`}>
@@ -684,7 +684,7 @@ export default async function Home() {
             <Eyebrow>Pricing</Eyebrow>
             <h2 className="mt-4 text-[2rem] leading-[1.08] sm:text-[2.8rem] font-extrabold tracking-tight">Simple pricing, worked in the open</h2>
             <p className="mt-4 text-[1.05rem] text-slate-600 leading-relaxed max-w-[32rem]">
-              No monthly fee to start, no setup charge, no surprise line items. You pay when money moves — and the dashboard shows every deduction before you confirm.
+              No monthly fee to start, no setup charge, no surprise line items. Your customer pays the deposit fee on top and you are credited in full; you pay only when you withdraw — and the dashboard shows every fee before you confirm.
             </p>
             <ul className="mt-7 space-y-3">
               <Check>Payment links and QR codes included</Check>
@@ -697,9 +697,9 @@ export default async function Home() {
           <div className="rounded-[1.8rem] border border-slate-200 shadow-[0_36px_72px_-36px_rgba(5,46,34,0.45)] overflow-hidden">
             <div className="grid sm:grid-cols-2">
               <div className="p-7 sm:p-8 text-white" style={{ background: DEEP }}>
-                <p className="text-[0.8rem] font-bold tracking-[0.14em] uppercase" style={{ color: "#6CE9A6" }}>Collections</p>
-                <p className="mt-3 text-[3.2rem] leading-none font-extrabold tracking-tight">{fmtPct(rates.collectionPct)}</p>
-                <p className="mt-3 text-emerald-50/75 leading-relaxed text-[0.95rem]">Per successful payment — MoMo, card or bank. Failed payments cost you nothing.</p>
+                <p className="text-[0.8rem] font-bold tracking-[0.14em] uppercase" style={{ color: "#6CE9A6" }}>Customer fee</p>
+                <p className="mt-3 text-[3.2rem] leading-none font-extrabold tracking-tight">{fmtPct(rates.customerPct)}</p>
+                <p className="mt-3 text-emerald-50/75 leading-relaxed text-[0.95rem]">Paid by your customer on top of each successful payment — the platform default; a custom % can be set for your merchant account. You are credited the full amount you asked for. Failed payments cost you nothing.</p>
               </div>
               <div className="p-7 sm:p-8 bg-white">
                 <p className="text-[0.8rem] font-bold tracking-[0.14em] uppercase" style={{ color: RED }}>Withdrawals</p>
@@ -710,7 +710,7 @@ export default async function Home() {
             <div className="border-t border-slate-100 p-7 sm:p-8" style={{ background: MINT }}>
               <p className="text-[0.8rem] font-bold tracking-[0.14em] uppercase text-slate-500">Worked example</p>
               <div className="mt-4 grid grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-1.5 sm:gap-3 text-center">
-                {([["You collect", "GH₵ 1,000"], ["Credited", fmtCedi(credited)], ["Paid out", fmtCedi(paidOut)]] as const).map(([k, v], i) => (
+                {([["Customer pays", fmtCedi(prompted)], ["You are credited", fmtCedi(credited)], ["Paid out", fmtCedi(paidOut)]] as const).map(([k, v], i) => (
                   <Fragment key={k}>
                     {i > 0 && <Icon d={I.arrow} size={16} color="#94A3B8" sw={2.2} />}
                     <div className="rounded-2xl bg-white border border-emerald-900/5 px-1 py-4 min-w-0">
@@ -720,7 +720,7 @@ export default async function Home() {
                   </Fragment>
                 ))}
               </div>
-              <p className="mt-4 text-[0.9rem] text-slate-500 leading-relaxed">Collect GH₵1,000, the {fmtPct(rates.collectionPct)} fee leaves {fmtCedi(credited)} in your balance. Withdraw it all and the {fmtPct(rates.withdrawalPct)} fee leaves {fmtCedi(paidOut)} paid out.</p>
+              <p className="mt-4 text-[0.9rem] text-slate-500 leading-relaxed">Collect GH₵1,000 at the {fmtPct(rates.customerPct)} default customer fee and your customer is prompted {fmtCedi(prompted)}; the full {fmtCedi(credited)} lands in your balance. At a custom 5% customer fee the prompt would be GH₵1,050 — you still receive GH₵1,000. Withdraw it all and the {fmtPct(rates.withdrawalPct)} fee leaves {fmtCedi(paidOut)} paid out.</p>
               <p className="mt-2 text-[0.82rem] text-slate-500">
                 {rates.live
                   ? "Current platform rates."
@@ -800,7 +800,7 @@ export default async function Home() {
                 Sign in
               </Link>
             </div>
-            <p className="mt-6 text-[0.9rem] text-emerald-50/60">No monthly fee to start · {fmtPct(rates.collectionPct)} collections · {fmtPct(rates.withdrawalPct)} withdrawals</p>
+            <p className="mt-6 text-[0.9rem] text-emerald-50/60">No monthly fee to start · {fmtPct(rates.customerPct)} customer fee on top · {fmtPct(rates.withdrawalPct)} withdrawals</p>
           </div>
         </div>
       </section>

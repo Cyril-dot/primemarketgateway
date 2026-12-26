@@ -10,7 +10,6 @@ import { NetworkTag } from "@/components/dashboard/NetworkTag";
 import { useMe, useDemo } from "@/components/dashboard/Shell";
 import { demoPayments } from "@/lib/demo";
 import { api, ApiError, formatMoney } from "@/lib/api";
-import { usePlatformRates, fmtBps } from "@/lib/rates";
 
 interface Payment {
   id: string; reference: string; amountMinor: string; currency: string; status: string;
@@ -20,8 +19,6 @@ interface Payment {
 const FILTERS = ["", "succeeded", "pending", "failed", "unknown", "requires_action"];
 const METHODS = ["", "mobile_money", "card", "bank_transfer"];
 const TERMINAL = new Set(["succeeded", "paid", "failed", "rejected", "expired", "reversed"]);
-/** Collection fee deducted at settlement — the admin-set rate
-    (GET /v1/rates), defaulting to 1% until it loads. */
 
 function statusAccent(status: string): string {
   if (status === "succeeded" || status === "paid" || status === "completed") return "#0A7C42";
@@ -103,10 +100,11 @@ function StatusTimeline({ p, reduced }: { p: Payment; reduced: boolean }) {
   );
 }
 
-function PaymentDetail({ p, reduced, feeBps }: { p: Payment; reduced: boolean; feeBps: number }) {
+function PaymentDetail({ p, reduced }: { p: Payment; reduced: boolean }) {
+  // amountMinor is the requested amount; the merchant is credited
+  // it in full — the customer fee is paid by the customer on top,
+  // and this payload carries no stamped historical fee to show.
   const gross = BigInt(p.amountMinor);
-  const fee = (gross * BigInt(feeBps)) / 10000n;
-  const net = gross - fee;
   const meta = methodMeta(p.method);
   const fields: { label: string; value: React.ReactNode }[] = [
     { label: "Reference", value: <span className="type-mono break-all text-[0.8rem] text-[#0C1210]">{p.reference}</span> },
@@ -160,23 +158,17 @@ function PaymentDetail({ p, reduced, feeBps }: { p: Payment; reduced: boolean; f
           <p className="pm-label mb-3">Breakdown</p>
           <dl className="grid gap-2 text-[0.86rem]">
             <div className="flex items-center justify-between gap-3">
-              <dt className="text-[#5B6B61]">Customer paid</dt>
+              <dt className="text-[#5B6B61]">Amount requested</dt>
               <dd><Money minor={gross.toString()} currency={p.currency} className="font-semibold text-[#0C1210]" /></dd>
-            </div>
-            <div className="flex items-center justify-between gap-3">
-              <dt className="text-[#5B6B61]">PrimeMarket fee ({fmtBps(feeBps)})</dt>
-              <dd><Money minor={fee.toString()} currency={p.currency} className="text-[#B42318]" /></dd>
             </div>
             <div className="flex items-center justify-between gap-3 border-t border-[#EEF3F0] pt-2">
               <dt className="font-semibold text-[#0C1210]">You receive</dt>
-              <dd><Money minor={net.toString()} currency={p.currency} className="font-bold text-[#052E22]" /></dd>
+              <dd><Money minor={gross.toString()} currency={p.currency} className="font-bold text-[#052E22]" /></dd>
             </div>
           </dl>
-          {p.status !== "succeeded" && (
-            <p className="mt-3 text-[0.76rem] leading-relaxed text-[#7A8A80]">
-              Shown at the current {fmtBps(feeBps)} rate — the fee is only taken when a payment settles.
-            </p>
-          )}
+          <p className="mt-3 text-[0.76rem] leading-relaxed text-[#7A8A80]">
+            Credited in full{p.status !== "succeeded" ? " when it settles" : ""} — the customer fee is paid by your customer on top, at your merchant&apos;s rate.
+          </p>
         </div>
         <div>
           <p className="pm-label mb-3">Progress</p>
@@ -216,7 +208,6 @@ function PaymentsSkeleton() {
 }
 
 export default function Payments() {
-  const rates = usePlatformRates();
   const me = useMe();
   const demo = useDemo();
   const loadGen = useRef(0);
@@ -324,7 +315,7 @@ export default function Payments() {
     <div className="grid grid-cols-1 gap-5 sm:gap-6 min-w-0">
       <PageHead
         eyebrow="Collections" title="Payments" demo={demo}
-        sub="Every charge on your account — MoMo, card and bank. Tap a payment for its timeline, fee breakdown and customer."
+        sub="Every charge on your account — MoMo, card and bank. Tap a payment for its timeline, breakdown and customer."
         actions={
           <button type="button" onClick={exportCsv} disabled={exportBusy} className={BTN_GHOST}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -452,7 +443,7 @@ export default function Payments() {
                               className="overflow-hidden"
                             >
                               <div className="mx-4 mb-4 rounded-2xl bg-[#F7FAF8] p-4">
-                                <PaymentDetail p={p} reduced={reduced} feeBps={rates.collectionBps} />
+                                <PaymentDetail p={p} reduced={reduced} />
                               </div>
                             </motion.div>
                           )}
@@ -531,7 +522,7 @@ export default function Payments() {
                                   initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }}
                                   transition={{ duration: reduced ? 0 : 0.25 }}
                                 >
-                                  <PaymentDetail p={p} reduced={reduced} feeBps={rates.collectionBps} />
+                                  <PaymentDetail p={p} reduced={reduced} />
                                 </motion.div>
                               </td>
                             </tr>

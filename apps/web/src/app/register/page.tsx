@@ -777,7 +777,7 @@ export default function RegisterPage() {
               <div className="grid grid-cols-3 gap-2 text-center" aria-label="What you get">
                 {[
                   { big: "API keys", small: "after approval" },
-                  { big: `${fmtBps(rates.collectionBps)} / ${fmtBps(rates.withdrawalBps)}`, small: "collection / payout" },
+                  { big: `${fmtBps(rates.customerBps)} / ${fmtBps(rates.withdrawalBps)}`, small: "customer fee / payout" },
                   { big: "MoMo+Card", small: "and bank, one link" },
                 ].map((b) => (
                   <div key={b.big} className="rounded-xl border border-[#DCE5DF] bg-[#F2F8F4] px-2 py-2.5">
@@ -1137,7 +1137,7 @@ function SplitShell({
                 <span className="text-[#7BD6A4]">{m.icon}</span>{m.label}
               </span>
             ))}
-            <span className="inline-flex items-center rounded-full bg-[#D92D20] px-3 py-1.5 text-[0.78rem] font-bold text-white">{fmtBps(rates.collectionBps)} collection</span>
+            <span className="inline-flex items-center rounded-full bg-[#D92D20] px-3 py-1.5 text-[0.78rem] font-bold text-white">{fmtBps(rates.customerBps)} customer fee</span>
           </div>
         </motion.div>
 

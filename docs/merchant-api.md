@@ -29,8 +29,8 @@ Full guide: https://primemarketgateway-murex.vercel.app/docs/integration
 2. `POST /v1/payment_intents` (secret key + `Idempotency-Key`) — amount in
    pesewas, `reference`, `method`, `network`, `customer.phone`. Response:
    `id`, `client_secret`, `amount` (customer total incl. fee),
-   `merchant_amount` (your requested figure). GH₵100 requested at default
-   rates prompts GH₵103 and credits GH₵99 after collection fee.
+   `merchant_amount` (your requested figure). GH₵100 requested at the
+   default customer-fee rate prompts GH₵103 and credits GH₵100 in full.
 3. Customer confirms, then `POST /v1/checkout/{id}/momo?cs={client_secret}`
    sends the direct MoMo prompt. Branch on `next_action.type`:
    `await_prompt` (PIN prompt out), `submit_otp` (Step 4), `redirect`
@@ -152,10 +152,9 @@ POST /v1/payment_intents
 
 The payment is only *created* — the gateway has not been called yet, so there is no
 `next_action`. `amount` is the total the customer will pay (your `5000` plus the
-customer fee — 3% at the default rate, so `5150` here; worked examples are at
-default rates and your admin-set rate may differ — `GET /v1/rates`);
-`merchant_amount` is what you requested, credited less the collection fee
-(default 1%) at settlement. Send the customer to
+customer fee — 3% at the platform default rate, so `5150` here; the % is
+set per merchant and yours may differ — `GET /v1/rates`);
+`merchant_amount` is what you requested, credited in full at settlement. Send the customer to
 `checkout_url` — the `?cs=` client secret is part of the URL.
 
 Creating the intent never sends a prompt — that happens at checkout,
@@ -367,12 +366,13 @@ this is at the API **root**, not under `/v1`.
 GET /v1/rates
 ```
 
-Public, no key. Returns the current admin-set fee rates: the customer fee
-charged on top of each payment, the collection fee deducted at settlement,
-the withdrawal commission, and the payout platform fee on automatic
-withdrawals. Defaults are 3% / 1% / 5% / 2% respectively, but rates are
-admin-set and may differ — worked examples in this document are computed at
-default rates. Read the live rates here rather than hard-coding a figure.
+Public, no key. Returns the current admin-set platform fee rates: the
+customer-fee platform default (the % itself is set per merchant; this is
+the default a merchant without a custom rate gets), the withdrawal
+commission, and the payout platform fee on automatic withdrawals.
+Defaults are 3% / 5% / 2% respectively, but rates are admin-set and may
+differ — worked examples in this document are computed at default rates.
+Read the live rates here rather than hard-coding a figure.
 
 ## Banks
 
@@ -418,8 +418,8 @@ x-primemarketpay-delivery-id: 9f2c1a77-...
 ```
 
 `data.amount` is the amount you asked for — the figure to settle against. When the customer
-was charged more than that (the customer fee on top — 3% at the default rate;
-rates are admin-set, see `GET /v1/rates`), the event also carries `amount_charged` and
+was charged more than that (the customer fee on top — a per-merchant %,
+3% platform default; see `GET /v1/rates`), the event also carries `amount_charged` and
 `customer_fee` with the grossed total and the fee. Only two events are emitted:
 `payment_intent.succeeded` and `payment_intent.failed`.
 
@@ -512,12 +512,13 @@ Rates are **admin-set**, with these defaults — worked examples below are
 computed at default rates; your admin-set rate may differ, and
 `GET /v1/rates` (public, no key) returns the current rates:
 
-- **Customer fee on top of each payment, paid by the customer — default 3%.**
-  You ask for GH₵100; at the default rate the customer is prompted GH₵103.
-  The create response shows both: `amount` is the grossed total,
-  `merchant_amount` is what you asked for, `fee_charged_to_customer` is the fee.
-- **Collection fee deducted when a payment settles — default 1%.** At the
-  default rate, GH₵100 requested → GH₵99 credited to your balance.
+- **Customer fee on top of each payment, paid by the customer — set per
+  merchant, platform default 3%.** You ask for GH₵100; at the default rate
+  the customer is prompted GH₵103 and you are credited the full GH₵100 —
+  nothing is deducted at settlement. At a custom 5% for your merchant the
+  prompt is GH₵105 and you are still credited GH₵100. The create response
+  shows both: `amount` is the grossed total, `merchant_amount` is what you
+  asked for, `fee_charged_to_customer` is the fee.
 - **Withdrawal commission — default 5%**, taken when you move money into your
   payout account, never at the send. A per-merchant override can also apply.
 - **Payout platform fee on automatic withdrawals — default 2%**, charged
@@ -525,14 +526,14 @@ computed at default rates; your admin-set rate may differ, and
 
 The customer fee is background: every total you see — dashboard, payments
 list, settlements, the admin "Made today" figure — is the amount you asked
-for, never the grossed total. At default rates the customer pays +3%; you
-are credited the requested amount, then the 1% collection fee comes off that.
+for, never the grossed total. At the default rate the customer pays +3%
+on top; you are credited the requested amount in full.
 
 There is no reserve withholding.
 
 Worked example at default rates, GH₵1,000 requested: the customer pays
-GH₵1,030 → GH₵990 credited at settlement → GH₵49.50 commission on the payout
-move → GH₵940.50 reaches your account.
+GH₵1,030 → GH₵1,000 credited in full at settlement → GH₵50.00 commission on
+the payout move → GH₵950.00 reaches your account.
 
 ### How a payment is confirmed
 
