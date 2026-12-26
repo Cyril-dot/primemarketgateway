@@ -1,1 +1,0 @@
-{"dependencies":{"@primemarketpay/providers-contract":"*","@primemarketpay/providers-shared":"*"},"exports":{".":"./dist/index.js","./mapper.js":"./dist/mapper.js"},"main":"./dist/index.js","name":"@primemarketpay/provider-blupay","type":"module","types":"./dist/index.d.ts","version":"0.1.0"}
