@@ -190,8 +190,8 @@ async function withApi(
     identity: f.identity,
     payments: f.payments,
     sql: f.sql,
-    providers: new Map([['mock', provider()]]),
-    defaultProviderKey: 'mock',
+    providers: new Map([['paystack', provider()]]),
+    defaultProviderKey: 'paystack',
     callbackBaseUrl: 'https://hooks.test',
     log: () => {},
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

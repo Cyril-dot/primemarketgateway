@@ -51,9 +51,9 @@ type DecideTarget = { refund: Refund; action: "approve" | "reject" } | null;
  * Customer refund requests (owner order, 2026-10-19; v7 polish).
  *
  * Every row was verified at creation against a real succeeded
- * payment (BluPay reference + the number that paid), so this page
+ * payment (Paystack reference + the number that paid), so this page
  * is a decision, not an investigation. Approving sends the refund
- * from the BluPay wallet immediately and texts the customer;
+ * back through Paystack against the original transaction immediately and texts the customer;
  * the amount shown is the refund amount (the requested basis —
  * what the merchant was credited), with the charged amount beside
  * it because the difference is the customer's 3% and the customer
@@ -103,11 +103,11 @@ export default function RefundsPage() {
         { method: "POST", body: JSON.stringify({}) },
       );
       if (r.status === "sent") {
-        setNote({ tone: "ok", text: `Refund of ${ghs(refund.amount_minor)} sent to ${refund.customer_msisdn} (BluPay ref ${r.refund_ref ?? "—"}).` });
+        setNote({ tone: "ok", text: `Refund of ${ghs(refund.amount_minor)} sent to ${refund.customer_msisdn} (Paystack ref ${r.refund_ref ?? "—"}).` });
       } else if (r.status === "rejected") {
         setNote({ tone: "ok", text: "Refund request rejected." });
       } else if (r.status === "approved") {
-        setNote({ tone: "warn", text: r.message ?? "The send was accepted by BluPay but has not settled yet — verify before re-sending." });
+        setNote({ tone: "warn", text: r.message ?? "The send was accepted by Paystack but has not settled yet — verify before re-sending." });
       } else {
         setNote({ tone: "error", text: r.message ?? `The refund ${r.status}.` });
       }
@@ -156,7 +156,7 @@ export default function RefundsPage() {
           </>
         }
       >
-        Refund requests from customers, verified against their payments. Approving sends the money from the BluPay wallet at once.
+        Refund requests from customers, verified against their payments. Approving sends the refund back through Paystack against the original payment at once.
       </PageHeader>
 
       {demo && loadError && <DemoBanner detail={loadError.message} onRetry={() => void load()} />}
@@ -380,7 +380,7 @@ export default function RefundsPage() {
       <Dialog open={target !== null} onClose={() => setTarget(null)} title={target?.action === "approve" ? "Send this refund?" : "Reject this request?"}>
         {target?.action === "approve" ? (
           <p className="text-[0.9rem] text-[#5B6B61] leading-relaxed">
-            {ghs(target.refund.amount_minor)} will be sent from the BluPay wallet to {target.refund.customer_msisdn} immediately.
+            {ghs(target.refund.amount_minor)} will be sent back through Paystack to {target.refund.customer_msisdn} immediately.
             This cannot be undone.
           </p>
         ) : (

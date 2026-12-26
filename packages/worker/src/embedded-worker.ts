@@ -14,13 +14,14 @@ import { autoWithdrawConfigFromEnv } from './auto-withdrawal.js';
  * WHY THIS EXISTS
  * ─────────────────────────────────────────────────────────────────────────────
  *
- * On 2026-08-11 four real payments were collected by Flutterwave and never
- * credited to anyone. Every part of the pipeline was working:
+ * On 2026-08-11 four real payments were collected by the gateway
+ * and never credited to anyone. Every part of the pipeline was
+ * working, except the worker process itself:
  *
  *   22:33  worker    SIGTERM — finishing current job, 0 processed
  *   22:33  worker    stopped — 0 job(s) processed
- *   22:45  ingress   callback accepted  providerKey=flutterwave
- *   23:16  ingress   callback accepted  providerKey=flutterwave
+ *   22:45  ingress   callback accepted
+ *   23:16  ingress   callback accepted
  *
  * Ingress accepted both callbacks and queued them. Nothing consumed them,
  * because the worker had been idled and — unlike `api` and `ingress` — nothing
@@ -73,14 +74,7 @@ import { autoWithdrawConfigFromEnv } from './auto-withdrawal.js';
 const IDLE_POLL_MS = 1_000;
 const BUSY_POLL_MS = 50;
 const RECOVER_EVERY_MS = 60_000;
-/**
- * TEMPORARY (2026-11-09, BluPay 403 storm): the status-poller sweep ran
- * every 15s and, with the day's backlog of unresolved charges, was asking
- * BluPay a few times a second — which only feeds any throttling and burns
- * the Cloudflare quota. 2 minutes for the evening; REVERT to 15_000 once
- * BluPay confirms the block is lifted. Overridable via
- * POLL_SWEEP_INTERVAL_MS.
- */
+/** Status-poller sweep interval. Overridable via POLL_SWEEP_INTERVAL_MS. */
 function intervalMs(name: string, fallback: number): number {
   const raw = process.env[name];
   if (raw === undefined || raw.trim() === '') return fallback;
@@ -97,17 +91,10 @@ const WEBHOOK_SWEEP_EVERY_MS = 3_000;
 const STALE_AFTER_MS = 300_000;
 /** How often to check for approved payouts (manual or auto-withdrawal) ready to send. Overridable — see .env.example. */
 const PAYOUT_SWEEP_EVERY_MS = intervalMs('AUTO_WITHDRAWAL_SWEEP_INTERVAL_MS', 60_000);
-/** How often the reconciliation sweep re-verifies ALL of today's charges (owner order 2026-10-21). Overridable — see .env.example.
- * Was 30m (2026-11-09 BluPay 403 storm, temporary — it re-asks the
- * gateway about every charge created today, pure load while BluPay
- * rejected everything). Restored to 5m on 2026-11-27: Yebeck is the
- * live rail and the sweep is the backstop that catches anything the
- * poller missed, so a 30-minute backstop was a 30-minute credit delay. */
+/** How often the reconciliation sweep re-verifies ALL of today's
+ * charges (owner order 2026-10-21) — the backstop that catches
+ * anything the poller missed. Overridable — see .env.example. */
 const RECONCILE_EVERY_MS = intervalMs('RECONCILE_SWEEP_INTERVAL_MS', 300_000);
-/** How often the auto-sweep is re-evaluated on a timer (owner order,
- * 2026-11-27 — a failed sweep must not wait for the next settlement
- * to retry; see onSweepTick above). Overridable — see .env.example. */
-const SWEEP_RETRY_EVERY_MS = intervalMs('SWEEP_RETRY_INTERVAL_MS', 300_000);
 /**
  * Stuck-charge alarm (owner order, 2026-11-27 — never again): how many
  * consecutive poll sweeps may examine charges and resolve none before
@@ -139,29 +126,10 @@ export interface EmbeddedWorkerDeps {
    */
   readonly onChargeResolved?: (charge: { id: string; merchantId: string }, status: 'succeeded' | 'failed' | 'expired') => Promise<void>;
   /**
-   * Auto-sweep (owner order, 2026-11-27): fired after a collection
-   * actually settles — forwarded to the callback worker and the
-   * status poller, which call it only when THEY settled the charge.
-   */
-  readonly onCollectionSettled?: (charge: { id: string; merchantId: string }) => Promise<void>;
-  /**
-   * Auto-sweep RETRY (owner order, 2026-11-27 — the sweep must
-   * never strand money): the same sweep, fired on a timer by the
-   * loop below. A failed sweep used to retry ONLY on the next
-   * settlement event — so if settlements stopped, or the failure
-   * was transient, the Yebeck float sat unswept indefinitely
-   * with nothing in the log after the first failure. The timer
-   * re-evaluates the balance every few minutes, so a fixed cause
-   * (or a balance that has since changed) self-heals without
-   * waiting for a customer to pay. Same handler as
-   * onCollectionSettled; the charge argument is ignored there.
-   */
-  readonly onSweepTick?: () => Promise<void>;
-  /**
    * Per-job toggles (combined service): a job set to false never runs.
    * Absent/true = on, exactly as before. Keys: callbacks,
    * statusPoller, webhookSender, payoutDispatcher, reconciliation,
-   * autoWithdrawal, sweepRetry.
+   * autoWithdrawal.
    */
   readonly jobs?: Readonly<Record<string, boolean>>;
 }
@@ -185,16 +153,14 @@ export interface EmbeddedWorkerDeps {
  * PAYOUT_SWEEP_EVERY_MS (60s default) and only while the host process
  * is awake, so a disbursement created between sweeps used to sit at
  * 'approved' while the merchant stared at it — even though the
- * gateway itself sends in seconds (proven with a direct BluPay
- * cashout). The dispatcher is stateless, so constructing a one-shot
+ * gateway itself sends in seconds. The dispatcher is stateless,
+ * so constructing a one-shot
  * instance here is safe; the dispatch lease (migration 038)
  * serialises this call against the sweep so the same payout is never
  * sent twice, every ledger write it makes is idempotent (the ledger
  * key is derived from the payout id), and the sweep still retries
- * anything this attempt could not finish. NOTE: the provider
- * idempotency key is NOT a double-send block on the Yebeck rail —
- * Yebeck's disbursement call takes no reference or idempotency key
- * from us, so the lease, not the key, is what stops two sends.
+ * anything this attempt could not finish. The lease, not the
+ * provider idempotency key, is what stops two sends.
  */
 export async function dispatchPayoutNow(
   deps: { sql: unknown; providers: EmbeddedWorkerDeps['providers']; mode: EmbeddedWorkerDeps['mode'] },
@@ -210,9 +176,10 @@ export async function dispatchPayoutNow(
     // payout, whatever mode it was created in — same reasoning as
     // the sweep below. dispatchOne itself is per-payout.
     mode: 'all',
-    defaultProviderKey: process.env.AUTO_WITHDRAWAL_PROVIDER_KEY ?? 'blupay',
-    // Active-gateway toggle (migration 027): unpinned payouts route
-    // to the live rail; the payout's recorded provider always wins.
+    defaultProviderKey: 'paystack',
+    // Paystack is the only gateway: unpinned payouts route there;
+    // a payout's recorded historical provider always wins and is
+    // never silently re-routed.
     getActiveGatewayKey: async () => getActiveGateway(deps.sql as never),
     // Payouts pause (migration 028; owner order 2026-10-27):
     // the instant dispatch holds while payouts are paused, same
@@ -222,9 +189,8 @@ export async function dispatchPayoutNow(
     log: (level, msg, fields) => console.log(JSON.stringify({ level, msg, ...fields })),
   });
   await dispatcher.dispatchOne(payout);
-  // BluPay finalises most cashouts within seconds — one resolution
-  // pass now means the common case lands at 'paid' without waiting
-  // for the next sweep.
+  // One resolution pass now means the common case lands at 'paid'
+  // without waiting for the next sweep.
   await dispatcher.pollProcessing().catch(() => {});
 }
 
@@ -234,7 +200,7 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
   const jobOn = (name: string): boolean => deps.jobs?.[name] !== false;
   console.log(
     '[worker] jobs: ' +
-    ['callbacks', 'statusPoller', 'webhookSender', 'payoutDispatcher', 'reconciliation', 'autoWithdrawal', 'sweepRetry']
+    ['callbacks', 'statusPoller', 'webhookSender', 'payoutDispatcher', 'reconciliation', 'autoWithdrawal']
       .map((name) => `${name}=${jobOn(name) ? 'on' : 'OFF'}`)
       .join(' '),
   );
@@ -310,7 +276,6 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
           payouts,
           autoWithdraw,
           onChargeResolved: deps.onChargeResolved,
-          onCollectionSettled: deps.onCollectionSettled,
         })
       : null;
 
@@ -329,7 +294,6 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
       payouts,
       autoWithdraw,
       onChargeResolved: deps.onChargeResolved,
-      onCollectionSettled: deps.onCollectionSettled,
     });
 
     // Reconciliation sweep (2026-10-21): the strict net under the
@@ -346,8 +310,7 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
       // backstop that catches stuck live charges, so it must look
       // at both modes.
       mode: 'all',
-      // 7-day catch-up window (owner order 2026-10-21, after the dead
-      // MojoPay doorbell left deposits uncredited): resolve + repair
+      // 7-day catch-up window (owner order 2026-10-21): resolve + repair
       // cover a week; terminal verify reaches a week on the first run
       // after boot, then today only.
       windowDays: Number(process.env.RECONCILE_WINDOW_DAYS ?? 7),
@@ -355,10 +318,8 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
     });
 
     // Sends approved payouts (manual, dual-control-approved, OR
-    // auto-withdrawal) to a gateway once their scheduled_for time has
-    // passed. AUTO_WITHDRAWAL_PROVIDER_KEY is the fallback for any payout
-    // that doesn't carry its own provider_key — see packages/worker/src/
-    // payout-dispatcher.ts.
+    // auto-withdrawal) via Paystack once their scheduled_for time
+    // has passed — see packages/worker/src/payout-dispatcher.ts.
     const dispatcher = new PayoutDispatcher({
       payouts,
       ledger,
@@ -368,18 +329,14 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
       // payouts are 'live'. Only the sweep scope goes wide; dispatch
       // itself stays per-payout.
       mode: 'all',
-      // Fallback provider for payouts carrying no provider_key of their
-      // own. Since 2026-10-14 this is blupay (the owner's direction:
-      // BluPay via the chain is the platform's payout rail when
-      // configured — it replaced libertepay360, which held this role
-      // from 2026-10-07); AUTO_WITHDRAWAL_PROVIDER_KEY still overrides
-      // it per deployment. If blupay is not registered (no chain seal
-      // in env), dispatch records "no adapter registered" and the
-      // payout stays approved — visible, never silently sent elsewhere.
-      defaultProviderKey: process.env.AUTO_WITHDRAWAL_PROVIDER_KEY ?? 'blupay',
-      // Active-gateway toggle (migration 027): the sweep routes
-      // unpinned payouts to the gateway the console has live; a
-      // payout's recorded provider_key always wins over the toggle.
+      // Paystack is the only gateway (2026-12-26): unpinned payouts
+      // route there. A payout pinned to a removed historical
+      // provider stays pinned — the dispatcher records the missing
+      // adapter and holds it visibly, never re-routes it. If
+      // Paystack is not registered, dispatch likewise records "no
+      // adapter registered" and the payout stays approved.
+      defaultProviderKey: 'paystack',
+      // Healed selector: always 'paystack' (see platform-settings).
       getActiveGatewayKey: async () => getActiveGateway(deps.sql as never),
       // Payouts pause (migration 028; owner order 2026-10-27):
       // the sweep sends nothing while payouts are paused —
@@ -406,7 +363,6 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
     let lastWebhookSweep = 0;
     let lastPayoutSweep = 0;
     let lastReconcile = 0;
-    let lastSweepRetry = 0;
     let reconcileRunning = false;
     // Stuck-charge alarm state (2026-11-27): consecutive poll sweeps
     // that examined charges but resolved none, and when the alarm
@@ -526,24 +482,6 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
           }
         } catch (err) {
           console.error(`[worker] payout sweep failed: ${String(err)}`);
-        }
-      }
-
-      // Auto-sweep retry (owner order, 2026-11-27): re-evaluate the
-      // Yebeck float on a timer, not only when a collection settles.
-      // A sweep that failed at dispatch (provider refusal, logged
-      // on the sweep log row) used to sit un-retried until the next
-      // settlement event — if no customer paid for hours, the money
-      // sat in the float for hours. The tick is cheap (one balance
-      // read when below threshold) and never throws: maybeSweep
-      // already swallows its own errors, and this catch is the belt
-      // to those braces.
-      if (jobOn('sweepRetry') && deps.onSweepTick && Date.now() - lastSweepRetry > SWEEP_RETRY_EVERY_MS) {
-        lastSweepRetry = Date.now();
-        try {
-          await deps.onSweepTick();
-        } catch (err) {
-          console.error(`[worker] auto-sweep retry tick failed: ${String(err)}`);
         }
       }
 

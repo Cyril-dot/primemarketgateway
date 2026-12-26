@@ -51,7 +51,7 @@
  * strictness, never a second way to move money.
  *
  * THE WINDOW (widened 2026-10-21, owner order: "catch up the last
- * 7 days" — the dead MojoPay doorbell had left deposits uncredited
+ * 7 days" — a dead webhook doorbell had left deposits uncredited
  * since that rail went live). The resolve and repair passes cover
  * the last `windowDays` days on every run: their populations are
  * small (the poller escalates or expires non-terminal charges within
@@ -167,7 +167,7 @@ export class ReconciliationSweep {
     // escalated by THIS run's resolve must not be re-driven in the
     // same run (it would be counted twice and re-queried within
     // seconds); it is re-driven on the next run instead. pollOne
-    // re-queries Yebeck, the corrected comparison settles the ones
+    // re-queries the gateway; the comparison settles the ones
     // that were paid (manual_review → succeeded is legal), and a
     // charge still genuinely mismatching re-escalates (its review
     // item dedupes, so no queue flood). Counted in the same tally,
@@ -244,7 +244,7 @@ export class ReconciliationSweep {
    * so pending states are handled locally.
    *
    * A 'created' charge with NO provider attempt is the normal
-   * deferred state (Yebeck initiation is deferred to checkout — no
+   * deferred state (MoMo initiation is deferred to checkout — no
    * prompt sent yet, no debit possible): there is nothing to ask the
    * gateway, and opening a review item for it would spam one per
    * abandoned checkout. It is counted still-pending and left alone.
@@ -278,10 +278,8 @@ export class ReconciliationSweep {
 
     const reported = result.value.status;
     if (reported === 'succeeded') {
-      // Owner's rule (2026-11-27): when confirming, ADD the 3% —
-      // Yebeck reports the gross plus its 0.3% fee, not the gross alone. See
-      // reportedAmountReconciles: a figure that adds up to the gross
-      // settles; anything else is parked for a human.
+      // Amount check via reportedAmountReconciles: a figure that
+      // adds up to the gross settles; anything else is parked.
       const reportedAmount = result.value.amount?.amount;
       const reportedBasis = reportedAmount == null
         ? 'gross'
@@ -302,8 +300,8 @@ export class ReconciliationSweep {
         await this.deps.payments.schedulePoll(charge.id, null, charge.pollAttempts + 1);
         return { kind: 'escalated', reason: 'amount_mismatch' };
       }
-      if (reportedAmount == null && charge.providerKey === 'yebeck') {
-        // The gateway said PAID but would not state the amount —
+      if (reportedAmount == null && charge.providerKey === 'paystack') {
+        // Paystack said PAID but would not state the amount —
         // never step that toward settlement on trust at the full
         // pinned gross. Bridge to manual_review the legal way
         // (created → processing → unknown → manual_review) and let
@@ -483,8 +481,7 @@ export class ReconciliationSweep {
       correlationId: charge.publicId,
       log: this.log,
       recordAttempt: () => {},
-      // Same as the poller's context: lets Moolre query by OUR
-      // externalref instead of their returned reference.
+      // Our own charge reference, for adapters that query by it.
       meta: { externalref: charge.publicId },
     };
   }

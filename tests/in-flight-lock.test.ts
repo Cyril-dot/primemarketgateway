@@ -146,8 +146,8 @@ async function withApi(
     identity: f.identity,
     payments: f.payments,
     sql: f.sql,
-    providers: new Map([['mock', f.provider]]),
-    defaultProviderKey: 'mock',
+    providers: new Map([['paystack', f.provider]]),
+    defaultProviderKey: 'paystack',
     callbackBaseUrl: 'https://hooks.test',
     log: () => {},
   });

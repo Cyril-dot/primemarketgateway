@@ -1,54 +1,25 @@
 /**
- * Create-intent 500 repro (2026-11-27).
+ * Create-intent 500 regression (Paystack-only).
  *
- * The owner tested the PrimeMarket Pay tab on primemarketpay-api-test at 09:40 GMT:
- * POST /v1/payment_intents, amount 100 pesewas (GH₵1.00), network MTN,
- * phone 0248774213 → 233248774213, reference test-62e4b35f, description
- * "test payment", Bearer sk_live key, fresh Idempotency-Key — and got
- * HTTP 500 {"error":{"code":"internal_error",...}} on the live api
- * (commit 741bead). The pay-link create path returned 402s, not 500s,
- * at 08:46 on the previous build.
+ * Root cause this file found: createIntentWithCharge listed the
+ * `metadata` column in its INSERT, passing an explicit NULL when
+ * the caller sent no metadata — but the column is NOT NULL
+ * DEFAULT '{}', and an explicit NULL overrides the default. Every
+ * API-key create without metadata 500d. Fix: pass '{}' when
+ * metadata is absent (packages/db/src/payments-repo.ts).
  *
- * This replays the EXACT request shape through the REAL api server
- * over HTTP against a REAL local Postgres (migrations 001–035), with
- * the Yebeck adapter stubbed at the provider boundary only — the same
- * harness as tests/yebeck-deferral-state-trace.test.ts. The
- * account-holder checker mirrors main.ts yebeckAccountCheck exactly:
- * a lookup throw becomes 'unavailable' (fail open), a null lookup
- * becomes 'no_account'.
- *
- * ROOT CAUSE (found by this file, 2026-11-27): 741bead started
- * listing the `metadata` column in createIntentWithCharge's INSERT,
- * passing an explicit NULL when the caller sent no metadata — but the
- * column is NOT NULL DEFAULT '{}' (migration 004), and an explicit
- * NULL overrides the default. Every API-key create without metadata
- * 500d with `null value in column "metadata" ... violates not-null
- * constraint`. Payment links never hit it (they always stamp a
- * metadata object), and the 08:46 pay-link 402s never reached the
- * INSERT at all (account check refuses first). Fix: pass '{}' when
- * metadata is absent (packages/db/src/payments-repo.ts). The Yebeck
- * lookup throw was already fail-open (main.ts yebeckAccountCheck
- * catches it) — case (b) pins that.
- *
- * Cases:
- *   (a) Yebeck lookup returns null (422) → ADVISORY-ONLY: the
- *       intent is created (201), no phone-guard strike. (Owner
- *       order 2026-11-27, PERMANENT: the lookup must never block a
- *       payment. Before this, case (a) 402d account_not_found —
- *       which is how the owner's own MTN number died on 7UP BET.)
- *   (a2) Yebeck lookup returns '' (2xx, no name) → 201, never 500.
- *   (b) Yebeck lookup THROWS (401/429/5xx — the 9094343 behaviour) →
- *       the create must NOT 500: the gate fails open and the intent
- *       is created (201).
- *   (c) Yebeck lookup returns a name → 201, Yebeck-deferred shape
- *       (status 'created', amount 102 = 100 + 2% fee, no next_action).
- *   (d) A forced throw outside the create try block → 500 WITH a
+ * Cases (real api server over HTTP against real local Postgres,
+ * Paystack stubbed at the provider boundary only):
+ *   (a) Create WITHOUT metadata → 201, deferred shape: status
+ *       'created', amount = requested + 3% customer fee at the
+ *       default rate, no next_action, checkout_url on the live
+ *       web origin, and the provider is NOT called at creation
+ *       (initiation defers to checkout /momo).
+ *   (b) A forced throw outside the create try block → 500 WITH a
  *       request_id that matches the 'unhandled api error' log line.
  *
- * Prerequisite (local only): Postgres 16 with a `primemarketpay_test`
- * database, migrations applied — see the header of
- * yebeck-deferral-state-trace.test.ts. Without the database the file
- * SKIPS instead of failing.
+ * Prerequisite (local only): Postgres with a `primemarketpay_test`
+ * database, migrations applied. Without it the file SKIPS.
  */
 
 import { test, after } from 'node:test';
@@ -168,7 +139,7 @@ const uniq = (p: string) => `${p}_${process.pid}_${Date.now().toString(36)}_${++
  * payment_in_progress. Only case (a) keeps the owner's exact number:
  * it 402s before any intent is created, so it can never collide.
  */
-const usedPhones = new Set<string>(['233248774213']);
+const usedPhones = new Set<string>();
 function nextPhone(): string {
   // A fully random 233… number, so its blockade PREFIX (first 8
   // canonical digits) differs per run: it can never be caught by a
@@ -200,60 +171,34 @@ async function newLiveMerchant() {
   return { merchantId, secret: key.plaintext };
 }
 
-type LookupBehaviour = 'null' | 'empty' | 'throws' | 'name';
+const initiateCalls = { count: 0 };
 
-/**
- * The yebeck provider stub: lookupAccountName behaves per case.
- * The checker below is main.ts yebeckAccountCheck verbatim in
- * behaviour — a throw becomes { ok: false, reason: 'unavailable' },
- * a null becomes 'no_account', an empty string becomes
- * 'unavailable' (answered, named nobody — never "no account").
- */
-function startServer(lookup: LookupBehaviour, opts?: {
+function startServer(opts?: {
   identityOverride?: unknown;
   log?: (level: string, msg: string, fields?: Record<string, unknown>) => void;
 }) {
-  const yebeck = {
-    key: 'yebeck',
+  const paystack = {
+    key: 'paystack',
     version: 'v1',
-    lookupAccountName: async () => {
-      if (lookup === 'throws') throw new Error('Yebeck lookup failed: 401 Unauthorized');
-      if (lookup === 'null') return null;
-      if (lookup === 'empty') return '';
-      return 'Test Holder';
+    initiateCollection: async () => {
+      initiateCalls.count += 1;
+      return {
+        ok: true as const,
+        value: {
+          providerRef: 'PS-TEST-001',
+          status: 'processing' as const,
+          nextAction: { type: 'await_prompt' as const },
+        },
+      };
     },
-  };
-  const accountHolderCheckForGateway = (gatewayKey: string) => {
-    if (gatewayKey !== 'yebeck') return undefined;
-    return async (input: { network: string; phone: string }) => {
-      const fn = (yebeck as unknown as {
-        lookupAccountName?: (i: { type: string; network?: string; accountNumber: string }) => Promise<string | null>;
-      }).lookupAccountName;
-      if (typeof fn !== 'function') return { ok: false, reason: 'unavailable' as const };
-      try {
-        const name = await fn({
-          type: 'momo',
-          network: input.network === 'MTN' ? 'mtn' : input.network === 'TELECEL' ? 'telecel' : 'at',
-          accountNumber: input.phone,
-        });
-        if (name === null) return { ok: false, reason: 'no_account' as const };
-        return name.trim()
-          ? { ok: true, name: name.trim() }
-          : { ok: false, reason: 'unavailable' as const };
-      } catch (err) {
-        return { ok: false, reason: 'unavailable' as const, error: String(err) };
-      }
-    };
   };
   const server = createApiServer({
     port: 0,
     identity: (opts?.identityOverride ?? identity) as never,
     payments,
-    providers: new Map([['yebeck', yebeck as never]]),
-    defaultProviderKey: 'yebeck',
-    callbackBaseUrl: 'https://hooks.test',
-    resolveActiveGatewayKey: async () => 'yebeck',
-    accountHolderCheckForGateway: accountHolderCheckForGateway as never,
+    providers: new Map([['paystack', paystack as never]]),
+    defaultProviderKey: 'paystack',
+    callbackBaseUrl: 'https://primemarketgateway.onrender.com',
     sql,
     log: ((level: string, msg: string, fields?: Record<string, unknown>) =>
       (opts?.log ?? (() => {}))(level, msg, fields)) as never,
@@ -274,8 +219,8 @@ async function withServer(
   }
 }
 
-/** The owner's exact Step 1 body — no metadata field, as the test page sends it. */
-function ownerBody(phone: string, reference: string) {
+/** A plain create body — no metadata field. */
+function createBody(phone: string, reference: string) {
   return {
     amount: 100,
     currency: 'GHS',
@@ -301,65 +246,26 @@ async function postCreate(base: string, secret: string, body: unknown, idem: str
 }
 
 if (DB_AVAILABLE) {
-  test('owner shape, lookup null (422) → advisory only → 201, no strike, never 500', async () => {
+  test('create without metadata → 201 deferred, provider not called, never 500', async () => {
     const { secret } = await newLiveMerchant();
-    const server = startServer('null');
+    const server = startServer();
+    initiateCalls.count = 0;
     await withServer(server, async (base) => {
       const { res, body } = await postCreate(
         base,
         secret,
-        ownerBody('233248774213', 'test-62e4b35f'),
+        createBody(nextPhone(), uniq('test-nometa')),
         uniq('idem'),
       );
       assert.equal(res.status, 201, JSON.stringify(body));
-      assert.equal(body.status, 'created');
-      assert.equal(body.amount, 103);
-      assert.equal(body.merchant_amount, 100);
-      // The advisory check struck nothing: no guard row for the
-      // 024877 prefix exists after the create.
-      const rows = (await sql`SELECT phone FROM phone_initiation_guards WHERE phone = '23324877'`) as Array<{ phone: string }>;
-      assert.equal(rows.length, 0);
-    });
-  });
-
-  test('owner shape, lookup returns empty (2xx, no name) → 201, never 500', async () => {
-    const { secret } = await newLiveMerchant();
-    const server = startServer('empty');
-    await withServer(server, async (base) => {
-      const { res, body } = await postCreate(
-        base,
-        secret,
-        ownerBody(nextPhone(), uniq('test-empty')),
-        uniq('idem'),
-      );
-      assert.equal(res.status, 201, JSON.stringify(body));
-      assert.equal(body.status, 'created');
-      assert.equal(body.amount, 103);
-      assert.equal(body.merchant_amount, 100);
-    });
-  });
-
-  test('owner shape, lookup THROWS (401/429/5xx) → fail open → 201, never 500', async () => {
-    const { secret } = await newLiveMerchant();
-    const server = startServer('throws');
-    await withServer(server, async (base) => {
-      // Different phone from the 402 case: the in-flight guard keys
-      // off the phone globally, and a fresh intent below would 429
-      // on the same number inside its 10-minute window.
-      const { res, body } = await postCreate(
-        base,
-        secret,
-        ownerBody(nextPhone(), uniq('test-throw')),
-        uniq('idem'),
-      );
-      assert.equal(res.status, 201, JSON.stringify(body));
-      assert.equal(body.status, 'created');
-      assert.equal(body.amount, 103, 'GH₵1.00 requested + 3% customer fee = 103 grossed');
+      assert.equal(body.status, 'created', 'initiation defers to checkout');
+      assert.equal(body.amount, 103, 'GH₵1.00 requested + 3% customer fee at the default rate = 103 grossed');
       assert.equal(body.merchant_amount, 100);
       assert.equal(body.fee_charged_to_customer, 3);
       assert.equal(body.next_action, null);
       assert.equal(typeof body.client_secret, 'string');
-      assert.match(body.checkout_url as string, /\/checkout\/pi_/);
+      assert.match(body.checkout_url as string, /primemarketgateway-murex\.vercel\.app\/checkout\/pi_/);
+      assert.equal(initiateCalls.count, 0, 'no prompt at creation — checkout /momo sends it after consent');
     });
   });
 
@@ -367,8 +273,7 @@ if (DB_AVAILABLE) {
     // Force the one throw site that sits OUTSIDE executeCreateIntent's
     // try block (claimIdempotencyKey): the top-level catch must answer
     // with a request_id, and the 'unhandled api error' log line must
-    // carry the SAME id, so the owner can match a 500 to its throw
-    // in the Railway api logs. No internals leak into the response.
+    // carry the SAME id. No internals leak into the response.
     const { secret } = await newLiveMerchant();
     const logged: Array<{ level: string; msg: string; fields?: Record<string, unknown> }> = [];
     const throwingIdentity = Object.assign(
@@ -380,7 +285,7 @@ if (DB_AVAILABLE) {
         },
       },
     );
-    const server = startServer('name', {
+    const server = startServer({
       identityOverride: throwingIdentity,
       log: (level, msg, fields) => {
         logged.push({ level, msg, fields });
@@ -390,7 +295,7 @@ if (DB_AVAILABLE) {
       const { res, body } = await postCreate(
         base,
         secret,
-        ownerBody(nextPhone(), uniq('test-reqid')),
+        createBody(nextPhone(), uniq('test-reqid')),
         uniq('idem'),
       );
       assert.equal(res.status, 500, JSON.stringify(body));
@@ -401,24 +306,6 @@ if (DB_AVAILABLE) {
       assert.ok(line, 'expected an unhandled api error log line');
       assert.equal(line!.fields?.requestId, err.request_id);
       assert.match(String(line!.fields?.error), /boom-test/);
-    });
-  });
-
-  test('owner shape, lookup returns a name → 201 deferred create', async () => {
-    const { secret } = await newLiveMerchant();
-    const server = startServer('name');
-    await withServer(server, async (base) => {
-      const { res, body } = await postCreate(
-        base,
-        secret,
-        ownerBody(nextPhone(), uniq('test-name')),
-        uniq('idem'),
-      );
-      assert.equal(res.status, 201, JSON.stringify(body));
-      assert.equal(body.status, 'created');
-      assert.equal(body.amount, 102);
-      assert.equal(body.merchant_amount, 100);
-      assert.equal(body.fee_charged_to_customer, 2);
     });
   });
 }

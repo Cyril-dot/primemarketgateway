@@ -13,10 +13,6 @@
       "types": "./dist/embedded-worker.d.ts",
       "default": "./dist/embedded-worker.js"
     },
-    "./sweep": {
-      "types": "./dist/sweep.d.ts",
-      "default": "./dist/sweep.js"
-    },
     "./status-poller": {
       "types": "./dist/status-poller.d.ts",
       "default": "./dist/status-poller.js"

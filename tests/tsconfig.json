@@ -18,9 +18,6 @@
       "path": "../packages/providers/shared"
     },
     {
-      "path": "../packages/providers/nalo"
-    },
-    {
       "path": "../packages/identity"
     },
     {
@@ -39,16 +36,7 @@
       "path": "../packages/worker"
     },
     {
-      "path": "../packages/providers/yebeck"
-    },
-    {
       "path": "../packages/providers/mock"
-    },
-    {
-      "path": "../packages/providers/blupay"
-    },
-    {
-      "path": "../packages/providers/mojopay"
     },
     {
       "path": "../packages/api"

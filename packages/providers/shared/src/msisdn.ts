@@ -3,8 +3,8 @@
  *
  * Canonical = E.164 without '+': 233244123456.
  *
- * NALOPAY_API.md §4 warns that the *formatted* MSISDN is part of the HMAC, so
- * the string that gets hashed and the string that gets transmitted must be
+ * The *formatted* MSISDN can be part of a signature, so the
+ * string that gets hashed and the string that gets transmitted must be
  * byte-identical. That is why rendering is one function and not an inline
  * template literal in three places.
  */
@@ -14,15 +14,12 @@ import type { Network } from '@primemarketpay/providers-contract';
 export type MsisdnFormat = 'LOCAL' | 'INTERNATIONAL';
 
 /**
- * 2026 Nigeria expansion: this module used to be Ghana-only (GH_CC hardcoded
- * to '233', local length hardcoded to 9). Every existing call site — RushPay,
- * NALOPAY, expressPay, Moolre, and Flutterwave's own mobile_money/payout
- * branches — is still Ghana-only mobile money, so `country` defaults to 'GH'
- * everywhere and none of those call sites need to change.
- *
- * Only Flutterwave v4's card/bank_transfer/ussd/customer-creation paths carry
- * NGN traffic, and NGN numbers are 0XXXXXXXXXX (11 digits, 10-digit local
- * part) under country code 234 — a different shape from Ghana's, not just a
+ * This module supports Ghana (233, 9-digit local) and Nigeria
+ * (234, 10-digit local). The product is Ghana GHS only, so
+ * `country` defaults to 'GH' at every live call site; the NG
+ * shape stays for historical records. NGN numbers are
+ * 0XXXXXXXXXX (11 digits) — a different shape from Ghana's, not
+ * just a
  * different prefix. Before this, any NGN charge that included a customer
  * phone number threw "Not a valid Ghanaian MSISDN" out of ensureCustomer(),
  * regardless of payment method, because that function always normalised
@@ -84,7 +81,7 @@ export function toProviderFormat(input: string, format: MsisdnFormat, country: M
 }
 
 /**
- * Flutterwave v4 splits the number: { country_code: '233', phone_number: '244123456' }
+ * Split form: { country_code: '233', phone_number: '244123456' }
  * for Ghana, or { country_code: '234', phone_number: '8012345678' } for Nigeria.
  * Both halves come from here so they can never disagree.
  */

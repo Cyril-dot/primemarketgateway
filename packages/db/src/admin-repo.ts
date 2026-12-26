@@ -712,9 +712,9 @@ export class AdminRepo {
       netMinor: BigInt(r.net as string),
       currency: r.currency as string,
       status: r.status as PayoutStatus,
-      // The provider stamped on the row ('blupay' / 'mojopay' /
-      // 'manual' for a manual payout, null on rows that predate
-      // the column) — the admin console tags manual rows from it.
+      // The provider stamped on the row ('paystack', a historical
+      // gateway label, 'manual' for a manual payout, null on rows
+      // that predate the column) — historical labels render as-is.
       providerKey: (r.provider_key as string) ?? null,
       destination: {
         kind: r.destination_kind as string,
@@ -857,8 +857,8 @@ export class AdminRepo {
    * resolves and must be visible here, or it vanishes from every
    * list the admin can see. Each row carries the one-line blocker
    * (`reason`) the admin acts on, and `isToday` so the owner can
-   * tell today's confirmed payments from the pre-Yebeck leftovers
-   * (e.g. the 2026-11-23 charge with no Yebeck reference, which can
+   * tell today's confirmed payments from older leftovers
+   * (e.g. a charge with no gateway reference, which can
    * never auto-resolve). Oldest first; capped at 20.
    */
   async listStuckCharges(mode: Mode, limit = 20): Promise<StuckChargeRow[]> {
@@ -904,12 +904,12 @@ export class AdminRepo {
           "In manual review with no open review item — check the worker log for the escalation line, then resolve by provider proof only.";
       } else if (!hasRef) {
         reason =
-          "No provider reference — the prompt was never sent or the ref was never stamped, so Yebeck cannot be asked about this charge.";
+          "No provider reference — the prompt was never sent or the ref was never stamped, so the gateway cannot be asked about this charge.";
       } else if (status === "created") {
         reason = "Created, never initiated — no prompt sent, no debit possible.";
       } else {
         reason =
-          "Awaiting provider answer — Yebeck still returns unknown for this reference; the sweep keeps asking.";
+          "Awaiting provider answer — the gateway still returns unknown for this reference; the sweep keeps asking.";
       }
       return {
         publicId: r.public_id as string,

@@ -43,7 +43,7 @@ npm run build               # from repo root: npm run build:web
 | `/login`, `/register`, `/reset`, `/apply` | Auth + merchant application, wired to the API/session |
 | `/dashboard` | Merchant dashboard: overview/balance, payments, payment links, settlements/payouts, customers, developers (API keys + webhooks), account/settings/KYC |
 | `/admin` | Owner/admin console, separate from merchant: merchants, applications, payouts, refunds, stuck queue, settings |
-| `/checkout/[id]`, `/pay/[slug]` | Hosted checkout + payment-link pages. MoMo is the real flow (verify → consent → prompt → poll) |
+| `/checkout/[id]`, `/pay/[slug]` | Hosted checkout + payment-link pages. MoMo direct push (consent → prompt → poll); card/bank via Paystack hosted checkout when enabled |
 | `/docs` | Developer documentation: introduction/quickstart, authentication, payments, webhooks, errors, testing — sidebar, search, code panels with copy + language tabs |
 | 404 / error / loading | Branded deep-green surfaces with recovery links; error boundary exposes the Next digest for support |
 
@@ -53,13 +53,10 @@ npm run build               # from repo root: npm run build:web
   checkout, payment links, payouts, admin console, webhooks/API keys.
 - **Demo, labelled:** homepage preview card, dashboard sample data
   when the backend is unreachable, `/checkout/demo`.
-- **Card + bank:** Ghana card/bank run through Paystack hosted checkout
-  when the admin selects Paystack for those methods, saves usable keys,
-  and switches them on; until then the tabs show the honest not-enabled
-  state — no fake charge, no fake success, no gateway substituted.
-- **Nigeria:** NGN methods exist in code; no Nigeria gateway is
-  registered on the live deployment, so NGN payments cannot complete
-  there. Do not present Nigeria as live.
+- **Paystack only:** Paystack is the sole gateway — MoMo direct push,
+  card/bank hosted checkout, transfer payouts. A method the admin has
+  not configured shows the honest not-enabled state — no fake charge,
+  no fake success, no other gateway substituted.
 
 ## Design system
 

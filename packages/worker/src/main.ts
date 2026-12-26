@@ -36,13 +36,13 @@
  * WHY THE HEALTH SERVER EXISTS — AND WHAT IT DOES NOT FIX
  * ─────────────────────────────────────────────────────────────────────────────
  *
- * On 2026-08-11 this process was idled by the host and never came back. Four
- * real payments were collected by Flutterwave and never credited:
+ * On 2026-08-11 this process was idled by the host and never came
+ * back. Four real payments were collected and never credited:
  *
  *   22:33  worker    SIGTERM — finishing current job, 0 processed
  *   22:33  worker    stopped — 0 job(s) processed
- *   22:45  ingress   callback accepted  providerKey=flutterwave
- *   23:16  ingress   callback accepted  providerKey=flutterwave
+ *   22:45  ingress   callback accepted
+ *   23:16  ingress   callback accepted
  *
  * Ingress kept accepting callbacks and queueing them. Nothing consumed them.
  * The API and ingress both came back on their own, because inbound HTTP wakes
@@ -79,10 +79,9 @@ import { createServer } from 'node:http';
 import { neon } from '@neondatabase/serverless';
 import { RedisQueue } from '@primemarketpay/queue';
 import { createIngressServer, callbackTokensFromEnv } from '@primemarketpay/ingress';
-import { buildProviders, describeProviders, ensureYebeckProvider, ensurePaystackProvider, makeChargeResolutionHandler } from '@primemarketpay/api';
+import { buildProviders, describeProviders, ensurePaystackProvider, makeChargeResolutionHandler } from '@primemarketpay/api';
 import { Vault } from '@primemarketpay/db';
 import { startEmbeddedWorker } from './embedded-worker.js';
-import { makeCollectionSettledHandler, type SweepAdapter } from './sweep.js';
 
 function loadEnv(): void {
   const path = resolve(process.cwd(), '.env');
@@ -161,36 +160,25 @@ export async function main(): Promise<void> {
 
   const sql = neon(databaseUrl);
 
-  // The same registry the API uses. The worker must be able to verify and
-  // re-query every gateway that could send us a callback, so a provider
-  // registered in one process and missing in the other would mean callbacks
-  // arriving that nothing can resolve.
+  // The same registry the API uses. Paystack is the only gateway;
+  // the worker must hold its adapter to verify and re-query
+  // callbacks, or they would arrive with nothing to resolve them.
   const built = buildProviders();
   for (const line of describeProviders(built)) console.log(line);
 
-  // Yebeck (migration 033): the standalone worker needs the adapter
-  // too — it settles Yebeck callbacks and polls Yebeck charges.
-  // Same fail-closed registration as the API boot path; admin-stored
-  // credentials decrypt with the Vault when CREDENTIAL_VAULT_KEY is
-  // set, env vars otherwise. The API process's embedded worker shares
-  // the API's map and does not need this.
-  let yebeckVault: Vault | null = null;
-  try {
-    yebeckVault = Vault.fromEnv();
-  } catch { /* env fallback only */ }
-  const yebeckRegistration = await ensureYebeckProvider(built, {
-    sql: sql as never,
-    vault: yebeckVault,
-  });
-  console.log(yebeckRegistration.registered
-    ? `yebeck: registered (${yebeckRegistration.source})`
-    : `yebeck: not registered — ${yebeckRegistration.error ?? 'not configured'}`);
-
   // Paystack (migration 043): the standalone worker settles its
-  // callbacks and polls its charges/transfers too.
+  // callbacks and polls its charges/transfers. Same fail-closed
+  // registration as the API boot path; admin-stored credentials
+  // decrypt with the Vault when CREDENTIAL_VAULT_KEY is set, env
+  // vars otherwise. The API process's embedded worker shares the
+  // API's map and does not need this.
+  let vault: Vault | null = null;
+  try {
+    vault = Vault.fromEnv();
+  } catch { /* env fallback only */ }
   const paystackRegistration = await ensurePaystackProvider(built, {
     sql: sql as never,
-    vault: yebeckVault,
+    vault,
   });
   console.log(paystackRegistration.registered
     ? `[PM-PAYSTACK] registered (${paystackRegistration.source}, mode=${paystackRegistration.mode})`
@@ -206,23 +194,6 @@ export async function main(): Promise<void> {
   const mode: 'test' | 'live' = process.env.PRIMEMARKETPAY_MODE === 'live' ? 'live' : 'test';
   console.log(`worker mode: ${mode}`);
 
-  // Auto-sweep (owner order, 2026-11-27): after a collection
-  // settles, the worker checks the Yebeck float and sweeps it to
-  // an admin wallet when it reaches the threshold. The adapter is
-  // resolved lazily — it may not be registered yet (no key saved)
-  // and a reload can swap it in later. The settled handler ignores
-  // its charge argument, so the same function serves both the
-  // settlement trigger and the 5-minute retry tick — a failed
-  // sweep must not wait for the next settlement to retry.
-  const getYebeckSweepAdapter = (): SweepAdapter | null => {
-    const provider = built.providers.get('yebeck') as unknown as SweepAdapter | undefined;
-    if (!provider || typeof provider.getAvailableBalance !== 'function' || typeof provider.initiatePayout !== 'function') return null;
-    return provider;
-  };
-  const onCollectionSettledHandler = makeCollectionSettledHandler(sql, getYebeckSweepAdapter, (level, msg, fields) =>
-    console.log(JSON.stringify({ level, msg, ...fields })),
-  );
-
   const stop = startEmbeddedWorker({
     sql: sql as never,
     providers: built.providers,
@@ -233,8 +204,6 @@ export async function main(): Promise<void> {
     onChargeResolved: makeChargeResolutionHandler(sql, (level, msg, fields) =>
       console.log(JSON.stringify({ level, msg, ...fields })),
     ),
-    onCollectionSettled: onCollectionSettledHandler,
-    onSweepTick: () => onCollectionSettledHandler({ id: 'periodic', merchantId: 'periodic' }),
   });
 
   // Finish the job in hand rather than dying mid-tick. Anything still claimed

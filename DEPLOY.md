@@ -3,11 +3,19 @@
 Backend = **one service, one port, one hosting bill**: webhook ingress +
 API + worker jobs in a single process (`packages/service`). Web stays on
 Vercel. Database migrations run automatically on boot — no manual SQL.
-Gateway keys are set in **Admin Settings**, never in env.
+
+**Paystack is the only gateway.** Ghana MoMo is a direct Paystack prompt
+to the customer's phone; card and Ghana bank run on Paystack hosted
+checkout. Paystack keys are set in **Admin Settings → Paystack**, never
+in env. A saved gateway selection naming a removed gateway heals to
+Paystack automatically on boot/read — no manual SQL.
+
+Live: web https://primemarketgateway-murex.vercel.app ·
+backend https://primemarketgateway.onrender.com
 
 ## Env block — paste once on the backend service
 
-Plain key lines. Fill the values; delete lines for gateways you don't use.
+Plain key lines. Fill the values.
 **Never leave a line with an empty value** (`CHECKOUT_BASE_URL=` breaks
 checkout URLs and CORS) — fill it or delete the whole line.
 
@@ -21,9 +29,6 @@ CREDENTIAL_VAULT_KEY=
 ADMIN_SEED_EMAIL=
 ADMIN_SEED_PASSWORD=
 PAYSTACK_CALLBACK_TOKEN=
-YEBECK_CALLBACK_TOKEN=
-BLUPAY_CALLBACK_TOKEN=
-MOJOPAY_CALLBACK_TOKEN=
 CHECKOUT_BASE_URL=https://primemarketgateway-murex.vercel.app
 CORS_ORIGINS=https://primemarketgateway-murex.vercel.app
 ```
@@ -39,20 +44,14 @@ Notes:
   `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`
 - `ADMIN_SEED_*` — creates the first owner admin on boot, only if no
   admin exists. Ignored after that.
-- `*_CALLBACK_TOKEN` — secrets **you** generate (any long random
-  string), one per gateway you use. The exact webhook URL containing
-  the token is shown in Admin Settings — copy it from there into the
-  gateway dashboard (Paystack: Settings → API Keys & Webhooks).
-  Paystack/Yebeck: if you save keys in Admin Settings first, the
-  service adopts the stored token automatically (refreshes every
-  minute) — the displayed URL just works either way.
-- BluPay/MojoPay are env-keyed gateways (not Admin Settings): their
-  callback tokens above only matter with `BLUPAY_CHAIN_SEAL` /
-  `MOJOPAY_CLIENT_ID` + `MOJOPAY_CLIENT_SECRET` also set. BluPay
-  portal funding/verification additionally needs `BLUPAY_PORTAL_EMAIL`,
-  `BLUPAY_PORTAL_PASSWORD`, `BLUPAY_PORTAL_MERCHANT_CODE`,
-  `BLUPAY_FUNDING_MSISDN` (env-only since the 25 Dec audit; rotate
-  the old hardcoded portal password — it was in git history).
+- `PAYSTACK_CALLBACK_TOKEN` — a secret **you** generate (any long random
+  string). The exact webhook URL containing the token is shown in
+  Admin Settings → Paystack — copy it from there into the Paystack
+  dashboard (Settings → API Keys & Webhooks). If you save keys in
+  Admin Settings first, the service adopts the stored token
+  automatically (refreshes every minute) — the displayed URL just
+  works either way. The webhook is signature-verified and credits
+  exactly once; duplicates are replay-safe.
 - `CHECKOUT_BASE_URL` / `CORS_ORIGINS` — the web origin. Change when
   the real domain lands.
 - Optional: `STATS_TOKEN` (enables token-gated `GET /stats` with an
@@ -62,7 +61,7 @@ Notes:
   `WORKER_ENABLED=false` or per-job `WORKER_CALLBACKS`,
   `WORKER_STATUS_POLLER`, `WORKER_WEBHOOK_SENDER`,
   `WORKER_PAYOUT_DISPATCHER`, `WORKER_RECONCILIATION`,
-  `WORKER_AUTO_WITHDRAWAL`, `WORKER_SWEEP_RETRY` (set `false` to
+  `WORKER_AUTO_WITHDRAWAL` (set `false` to
   disable one job), `RATE_LIMIT_PER_MINUTE`,
   `AUTH_RATE_LIMIT_PER_MINUTE`.
 
@@ -110,12 +109,20 @@ PRIMEMARKETPAY_API_URL=https://<backend-domain>
 NEXT_PUBLIC_PRIMEMARKETPAY_API_URL=https://<backend-domain>
 ```
 
-## Then gateways
+## Then Paystack
 
-Admin → Settings: paste gateway keys (Paystack test keys first), Test
-connection, copy each webhook URL into that gateway's dashboard,
-select the gateway per method in routing, run one small real test per
-method + one small ready-money payout before live keys.
+Admin → Settings → Paystack: paste the test secret/public keys, Save,
+Test connection, copy the webhook URL into the Paystack dashboard
+(Settings → API Keys & Webhooks), switch MoMo/card/bank/payouts on,
+and set the commission rates (Admin → Settings → Fees & commissions;
+defaults: collection 1%, withdrawal 5%, customer fee 3%, payout
+platform fee 2% — admin-set, new transactions only). Run one small
+real test per method (MoMo prompt, card hosted, bank hosted) + one
+small payout from ready-for-disbursement money before live keys.
+Payouts open only on ready money — pending/unsettled collections
+never pay out. Until keys are saved and a method is switched on,
+checkout refuses plainly (`503 gateway_unavailable`) — there is no
+fallback gateway.
 
 ## Local
 

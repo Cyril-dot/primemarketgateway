@@ -11,8 +11,5 @@
     {
       "path": "../contract"
     }
-  ],
-  "exclude": [
-    "src/wiring.example.ts"
   ]
 }

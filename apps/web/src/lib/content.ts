@@ -5,11 +5,11 @@
  * Truth rules for anything rendered from this file:
  * - No invented metrics. Publishing made-up numbers on a payments
  *   site is the kind of thing a regulator reads back to you.
- * - Mobile money is the live collection method in Ghana. Card and
- *   bank checkout are designed but NOT enabled yet — copy must say
- *   so wherever it mentions them.
- * - NGN methods exist in code but no Nigeria gateway is registered
- *   on the live deployment; do not present Nigeria as live.
+ * - Paystack is the only gateway. Ghana mobile money is a direct
+ *   push; card and bank run through Paystack hosted checkout when
+ *   the admin has enabled them — copy must say so wherever it
+ *   mentions them. A method that is not configured stays disabled;
+ *   no other gateway is ever substituted.
  * - Fees below are inherited and unconfirmed for PrimeMarket Pay
  *   go-live (1% collection deduction / 5% withdrawal commission in
  *   the inherited model, plus the customer fee) — confirm before
@@ -25,7 +25,7 @@ export const CAPABILITIES = [
   {
     n: "01",
     title: "A real double-entry ledger",
-    body: "Every naira and every cedi is two postings that must balance, enforced by the database rather than by hope. Append-only, so mistakes are corrected with reversing entries and never edits.",
+    body: "Every cedi is two postings that must balance, enforced by the database rather than by hope. Append-only, so mistakes are corrected with reversing entries and never edits.",
   },
   {
     n: "02",
@@ -45,7 +45,7 @@ export const CAPABILITIES = [
   {
     n: "05",
     title: "Checkout that confirms before it prompts",
-    body: "The checkout page verifies the customer's number and shows the registered account name and total on a consent screen. One Confirm tap sends the MoMo prompt — nothing is prompted before the customer agrees.",
+    body: "The checkout page shows the number, network and total on a consent screen. One Confirm tap sends the MoMo prompt straight to the customer's phone — nothing is prompted before the customer agrees.",
   },
 ];
 
@@ -53,10 +53,8 @@ export const NETWORKS = [
   { name: "MTN MoMo", detail: "Direct prompt", country: "GH" },
   { name: "Telecel Cash", detail: "Direct prompt", country: "GH" },
   { name: "AirtelTigo Money", detail: "Direct prompt", country: "GH" },
-  { name: "Bank transfer", detail: "Designed — not enabled yet", country: "GH" },
-  { name: "Visa, Mastercard", detail: "Designed — not enabled yet", country: "GH" },
-  { name: "Bank transfer", detail: "In code — not live", country: "NG" },
-  { name: "USSD", detail: "In code — not live", country: "NG" },
+  { name: "Bank transfer", detail: "Paystack hosted checkout", country: "GH" },
+  { name: "Visa, Mastercard", detail: "Paystack hosted checkout", country: "GH" },
 ];
 
 /**
@@ -148,7 +146,7 @@ export const FAQ = [
   },
   {
     q: "Which payment methods can my customers use?",
-    a: "MTN MoMo, Telecel Cash and AT Money, through hosted checkout and payment links on the same account and the same integration. Card and bank checkout are designed but not enabled yet.",
+    a: "MTN MoMo, Telecel Cash and AT Money by direct prompt, plus card and bank through Paystack hosted checkout when enabled — all on the same account and the same integration.",
   },
   {
     q: "What do I need to apply?",

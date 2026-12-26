@@ -31,13 +31,13 @@ import { handleApplyRoutes, type ApplyDeps } from './apply.js';
 import { handleOpsRoutes, type OpsDeps } from './ops.js';
 import { handlePaymentLinkRoutes } from './payment-links.js';
 import { handleRefundRoutes, type RefundDeps } from './refunds.js';
-import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, resolveGatewayKey, getMethodGateways, getPaystackToggles, getCommissionRates, DEFAULT_COMMISSION_RATES, getMerchantPaymentMethods, combinePaymentMethods, merchantMethodEnabled, merchantMethodLabel } from '@primemarketpay/db';
+import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, getPaystackToggles, getCommissionRates, DEFAULT_COMMISSION_RATES, getMerchantPaymentMethods, combinePaymentMethods, merchantMethodEnabled, merchantMethodLabel } from '@primemarketpay/db';
 import { FAIL_LIMIT, getInFlightInitiation, getPhoneBlock, normaliseGhPhone, recordInitiationFailure, type PhoneBlockInfo } from './phone-guard.js';
 import { mintWebhookSecret } from '@primemarketpay/identity';
 import type { PaymentProvider, ProviderContext } from '@primemarketpay/providers-contract';
 import { money, toDecimalString } from '@primemarketpay/providers-contract';
 import { maskPhone, redact } from '@primemarketpay/providers-shared';
-import { ensureYebeckProvider, ensurePaystackProvider } from './providers.js';
+import { ensurePaystackProvider } from './providers.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -49,25 +49,39 @@ async function merchantMethodRefusal(sql: unknown, merchantId: string, method: s
 }
 
 /**
- * How long POST /v1/checkout/:id/yebeck waits for Yebeck's
- * account-name lookup before failing open without a name (owner
- * order 2026-11-29 — the prompt takes too long to land).
+ * The stored MoMo step-1 binding type. New bindings are
+ * 'momo_ready'; checkouts created before the Paystack-only
+ * removal (2026-12-26) may still carry the old gateway-named
+ * type in next_action. That one legacy literal is recognised
+ * here — and only here — so an in-flight checkout heals to the
+ * new type instead of crashing or losing its bound phone/network.
+ */
+const LEGACY_MOMO_READY_TYPE = 'yebeck_ready';
+
+function isMomoReadyType(type: string | undefined): boolean {
+  return type === 'momo_ready' || type === LEGACY_MOMO_READY_TYPE;
+}
+
+/** Present a stored next_action with the legacy binding type healed. */
+function normalizeNextAction(nextAction: unknown): unknown {
+  if (nextAction && typeof nextAction === 'object' && (nextAction as { type?: string }).type === LEGACY_MOMO_READY_TYPE) {
+    return { ...(nextAction as Record<string, unknown>), type: 'momo_ready' };
+  }
+  return nextAction ?? null;
+}
+
+/**
+ * How long POST /v1/checkout/:id/momo-verify waits for the
+ * Paystack account-name lookup before failing open without a
+ * name.
  *
- * Measured 2026-11-29: the live API answers a bare checkout 404
- * in ~0.5s and Yebeck's trivial public /banks read in 0.84–1.44s,
- * so a healthy lookup lands well inside this deadline. But the
- * lookup used to run with the adapter's full 15s timeout, serially,
- * before the consent screen could even open — a slow Yebeck held
- * the payer on "Checking the number…" for up to 15s, and the prompt
- * went out late by that whole wait (the /momo leg still has to run
- * after the payer confirms). The lookup is advisory-only (owner
- * order 2026-11-27, PERMANENT) — it must never block the prompt —
+ * The lookup is advisory-only — it must never block the prompt —
  * so a lookup that misses the deadline answers 201 with
  * account_name null and the payer goes straight to consent. The
- * /collections leg keeps its full 15s: a timeout there is
+ * prompt leg itself keeps its full timeout: a timeout there is
  * AMBIGUOUS (money may have moved), never something to shorten.
  */
-const YEBECK_LOOKUP_DEADLINE_MS = 2_500;
+const ACCOUNT_LOOKUP_DEADLINE_MS = 2_500;
 
 /* ------------------------------------------------------------------ *
  * Cross-origin browser calls (2026-11-23).
@@ -163,7 +177,7 @@ export interface ApiConfig {
   readonly payments: PaymentsRepo;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   readonly sql?: any;
-  /** providerKey → adapter. The routing engine picks; the merchant never does. */
+  /** providerKey → adapter. Paystack is the only gateway; the merchant never picks. */
   readonly providers: Map<string, PaymentProvider>;
   readonly defaultProviderKey: string;
   readonly callbackBaseUrl: string;
@@ -235,50 +249,25 @@ export interface ApiConfig {
    */
   readonly checkoutRecheckEnabled?: boolean;
   /**
-   * Override for YEBECK_LOOKUP_DEADLINE_MS (ms). Tests only: lets
-   * a test force a slow lookup to miss the deadline without
+   * Override for ACCOUNT_LOOKUP_DEADLINE_MS (ms). Tests only:
+   * lets a test force a slow lookup to miss the deadline without
    * waiting 2.5s. Absent → the module default applies.
    */
-  readonly yebeckLookupDeadlineMs?: number;
+  readonly accountLookupDeadlineMs?: number;
   /**
-   * Optional pre-prompt account check (owner decision, 2026-10-17).
-   * Given the network and the canonical (233…) phone, confirm the
-   * number holds a live mobile-money account and return the
-   * registered holder name. Wired for BluPay in main.ts (portal
-   * account-holder-validation). A 'no_account' result refuses the
-   * initiation before any prompt is sent; 'unavailable' fails open.
-   * Absent → no check runs.
+   * Optional pre-prompt account check, ADVISORY-ONLY: given the
+   * network and the canonical (233…) phone, resolve the
+   * registered holder name via Paystack and log the outcome.
+   * The result NEVER refuses initiation — the prompt itself is
+   * the final check. Absent → no check runs.
    */
   readonly accountHolderCheck?: AccountHolderCheck;
   /**
-   * Optional active-gateway resolver (migration 027, owner order
-   * 2026-10-19). Returns the platform_settings.active_gateway value
-   * ('blupay' | 'mojopay'), or null when the toggle is unset /
-   * pre-migration / unreadable. executeCreateIntent routes the new
-   * charge by it: active gateway when registered, else
-   * defaultProviderKey. Resolved PER REQUEST, so a console flip
-   * takes effect on the next charge without a restart. Wired in
-   * main.ts against the settings table; absent → today's behaviour.
-   */
-  readonly resolveActiveGatewayKey?: () => Promise<string | null>;
-  /**
-   * Optional per-gateway account checker: given the gateway this
-   * charge will route to, return the checker that gateway uses
-   * (BluPay portal validation / MojoPay msisdn verification), or
-   * undefined for no check on that rail. The pre-prompt gate uses
-   * the ACTIVE gateway's checker — a number is verified against the
-   * rail that will actually prompt it. Falls back to
-   * accountHolderCheck when absent.
-   */
-  readonly accountHolderCheckForGateway?: (gatewayKey: string) => AccountHolderCheck | undefined;
-  /**
-   * Explicit number-verification checker for POST /v1/verify-number
-   * (owner order, 2026-10-31). This is NOT the pre-prompt gate: the
-   * gate stays unwired (owner order, 2026-10-30) and prompts go out
-   * without any check unless the merchant calls this endpoint first
-   * and only sends the prompt when it answers verified. Same
-   * AccountHolderCheck shape; wired in main.ts from the sealed
-   * chain (preferred) or the direct portal client.
+   * Explicit number-verification checker for POST
+   * /v1/verify-number. This is NOT a pre-prompt gate: prompts go
+   * out without any check unless the merchant calls that
+   * endpoint first. Wired in main.ts from the Paystack account
+   * lookup; absent → the endpoint answers 501 plainly.
    */
   readonly numberVerification?: AccountHolderCheck;
   /** Optional: without these, endpoint registration returns 501. */
@@ -427,25 +416,6 @@ async function route(
     });
   }
 
-  // Public — no auth, no client_secret. This is reference data (a list of
-  // Nigerian/Ghanaian bank names and codes), needed by the checkout page
-  // BEFORE a payment method is even chosen, so it cannot be gated behind
-  // the same client_secret the rest of /v1/checkout/ uses.
-  //
-  // Selected = active, never substituted (same rule as charge routing):
-  // bank codes are rail-specific, so the list must come from the rail
-  // that will actually use them. For GH that is the bank-method gateway
-  // when one is selected (Paystack: its adapter calls Paystack's
-  // GET /bank?country=ghana with the admin-set secret key), else the
-  // active MoMo gateway (Yebeck lists the Ghana banks), else the
-  // configured default when nothing is selected. A selected gateway
-  // that is unregistered or cannot list banks refuses plainly — the
-  // old behaviour read defaultProviderKey unconditionally, which went
-  // stale the moment the admin flipped the gateway toggle after boot
-  // and answered 501 not_supported on the live deployment even with a
-  // bank-capable gateway selected. For NG there is no Nigeria gateway
-  // live: only a registered Flutterwave adapter may answer, anything
-  // else is a plain not_supported rather than a Ghana rail's error.
   // Public — the admin-set commission rates (migration 044), so the
   // homepage pricing, dashboards and checkout quote the rate now in
   // force instead of a hard-coded figure. Rates only, no secrets.
@@ -475,52 +445,33 @@ async function route(
     });
   }
 
+  // Public — no auth, no client_secret. Reference data (Ghana bank
+  // names and codes) the checkout page needs before a payment
+  // method is chosen. Paystack is the only gateway, so the list is
+  // Paystack's Ghana bank list; when Paystack is not configured
+  // the answer is a plain 503, never another gateway's codes.
+  // Nigeria is not offered.
   if (req.method === 'GET' && path === '/v1/banks') {
     const country = url.searchParams.get('country');
-    if (country !== 'NG' && country !== 'GH') {
-      return sendError(res, 400, 'invalid_country', 'country must be NG or GH.');
-    }
-    if (!cfg.providers || !cfg.defaultProviderKey) {
-      return sendError(res, 501, 'not_configured', 'No payment provider configured.');
-    }
-    let providerKey: string;
     if (country === 'NG') {
-      if (!cfg.providers.has('flutterwave')) {
-        return sendError(res, 501, 'not_supported', 'Nigeria bank list is not available: no Nigeria gateway is live on this deployment.');
-      }
-      providerKey = 'flutterwave';
-    } else {
-      const sql = (cfg as any).sql;
-      const methodGateways = sql
-        ? await getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null }))
-        : { cardGateway: null, bankGateway: null };
-      if (methodGateways.bankGateway === 'paystack') {
-        // Lazy-ensure so keys saved after boot work without reload —
-        // the same pattern charge creation uses. Admin-set keys only;
-        // no keys means a plain refusal, never another gateway's list.
-        if (!cfg.providers.has('paystack')) {
-          await ensurePaystackProvider(
-            { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
-            { sql, vault: cfg.vault ?? null },
-          ).catch(() => undefined);
-        }
-        if (!cfg.providers.has('paystack')) {
-          return sendError(res, 503, 'gateway_unavailable', 'Paystack is selected for bank payments but its keys are not saved yet. An admin must save them in Settings → Paystack. No other gateway was substituted.');
-        }
-        providerKey = 'paystack';
-      } else {
-        const activeGatewayKey = cfg.resolveActiveGatewayKey
-          ? await cfg.resolveActiveGatewayKey().catch(() => null)
-          : null;
-        providerKey = activeGatewayKey ?? cfg.defaultProviderKey;
-      }
+      return sendError(res, 501, 'not_supported', 'Nigeria bank list is not available — payments are Ghana (GHS) only.');
     }
-    const provider = cfg.providers.get(providerKey);
+    if (country !== 'GH') {
+      return sendError(res, 400, 'invalid_country', 'country must be GH.');
+    }
+    const sql = (cfg as any).sql;
+    if (!cfg.providers.has('paystack')) {
+      await ensurePaystackProvider(
+        { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+        { sql, vault: cfg.vault ?? null },
+      ).catch(() => undefined);
+    }
+    const provider = cfg.providers.get('paystack');
     if (!provider || !('listBanks' in provider) || typeof provider.listBanks !== 'function') {
-      return sendError(res, 501, 'not_supported', 'Bank list is not available for the selected gateway. No other gateway was substituted.');
+      return sendError(res, 503, 'gateway_unavailable', 'Bank payments are not available right now — Paystack is not configured. No other gateway was substituted.');
     }
-    const result = await provider.listBanks(country, {
-      correlationId: `banks-${country}-${Date.now()}`,
+    const result = await provider.listBanks('GH', {
+      correlationId: `banks-GH-${Date.now()}`,
       log,
       recordAttempt: () => {},
     });
@@ -565,7 +516,7 @@ async function route(
   }
 
   // The public refund endpoints are capability-authenticated (the
-  // BluPay reference + the paying number verify the request; the
+  // provider reference + the paying number verify the request; the
   // rfd_ id is the status capability), so they too are matched
   // before the API-key check.
   if (cfg.refundDeps && path.startsWith('/v1/refunds')) {
@@ -583,29 +534,24 @@ async function route(
     const cs = url.searchParams.get('cs');
     if (!cs) return sendError(res, 401, 'client_secret_required', 'Pass ?cs=cs_... in the URL.');
 
-    // FIXED: this used to always resolve `cfg.defaultProviderKey` — the
-    // GLOBAL default — rather than whichever gateway actually handled THIS
-    // charge. That's silently wrong the moment two charges route to two
-    // different gateways, which is the entire point of routing at all: an
-    // OTP for a charge that landed on gateway B would get validated against
-    // gateway A's adapter instead. See findIntentWithHandlingProvider().
+    // Resolve the gateway that actually handled THIS charge (the
+    // recorded attempt), never a global default: a historical
+    // charge from a removed gateway has no adapter and answers
+    // 501 plainly below instead of validating against Paystack.
     const resolved = await cfg.payments.findIntentWithHandlingProvider(publicValidateMatch[1], cs);
     if (!resolved) return sendError(res, 404, 'not_found', 'No payment intent found, or it has no provider attempt yet to validate against.');
 
-    let body: { otp?: string; flw_ref?: string; provider_ref?: string };
+    let body: { otp?: string; provider_ref?: string };
     try {
-      body = JSON.parse(await readBody(req, MAX_BODY_BYTES)) as { otp?: string; flw_ref?: string; provider_ref?: string };
+      body = JSON.parse(await readBody(req, MAX_BODY_BYTES)) as { otp?: string; provider_ref?: string };
     } catch {
       return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
     }
     if (!body.otp) return sendError(res, 400, 'otp_required', 'otp is required.');
 
-    // `flw_ref` accepted for backwards compatibility with any existing
-    // Flutterwave-specific frontend code; `provider_ref` is the generic name
-    // going forward, and either way we now trust the SERVER-resolved
-    // provider_ref from the actual attempt row over anything the client
-    // sends, rather than requiring the client to know or supply it at all.
-    const clientSuppliedRef = body.provider_ref ?? body.flw_ref;
+    // The SERVER-resolved provider_ref from the actual attempt row
+    // is trusted over anything the client sends.
+    const clientSuppliedRef = body.provider_ref;
     if (clientSuppliedRef && clientSuppliedRef !== resolved.providerRef) {
       log('warn', 'OTP validate: client-supplied provider ref does not match the server-recorded one — using the server-recorded one', {
         intentId: resolved.intentId, clientSuppliedRef, serverRef: resolved.providerRef,
@@ -617,43 +563,20 @@ async function route(
       return sendError(res, 501, 'not_supported', `No adapter registered for provider '${resolved.providerKey}'.`);
     }
     if (!('validateOtp' in provider)) {
-      // CONFIRMED case right now: Moolre. Its official Postman collection
-      // documents no OTP-submission endpoint at all — see
-      // packages/providers/moolre/v1/index.ts header, open item #1. Money
-      // already collected by the gateway is NOT at risk from this 501 — the
-      // charge simply stays at `requires_action`/`unknown` and the poller
-      // keeps re-checking; nothing here can double-charge or lose track of
-      // it. But it does mean the customer's flow cannot complete via this
-      // API until that endpoint is confirmed with Moolre support and
-      // validateOtp() is implemented for that adapter.
       return sendError(res, 501, 'not_supported', `OTP validation is not implemented for provider '${resolved.providerKey}'.`);
     }
-    // For Moolre: OTP handling is two calls (verify, then trigger), and
-    // both need the original request's parameters, packed as JSON into
-    // next_action.hint at initiation time. Parse and pass them as ctx.meta.
-    const storedNextAction = resolved.nextAction as { type?: string; hint?: string } | null;
-    const moolreOtpMeta =
-      storedNextAction?.type === 'submit_otp' && storedNextAction.hint
-        ? (() => { try { return JSON.parse(storedNextAction.hint); } catch { return undefined; } })()
-        : undefined;
-
     const providerCtx: ProviderContext = {
       correlationId: publicValidateMatch[1],
       log,
       recordAttempt: () => {},
-      ...(moolreOtpMeta ? { meta: moolreOtpMeta } : {}),
     };
     const result = await (provider as any).validateOtp(resolved.providerRef, body.otp, providerCtx);
     if (!result.ok) return sendError(res, 402, 'otp_invalid', result.error.message);
 
-    // CRITICAL: Moolre's OTP flow is two calls — verify, then trigger — and
-    // the trigger call can return a DIFFERENT providerRef than the one
-    // captured when the OTP was first requested. If that new reference is
-    // never saved, the status poller keeps checking the OLD reference
-    // forever, which never resolves — the charge sits at unknown/processing
-    // permanently even though the real payment (under the new reference)
-    // may actually go on to succeed. This is what "paid but never credited"
-    // looks like from the merchant's side. Persist it here.
+    // If validation returns a DIFFERENT providerRef than the one
+    // captured at initiation, persist it — otherwise the status
+    // poller keeps checking the old reference forever and a paid
+    // charge never credits.
     if (result.value.providerRef && result.value.providerRef !== resolved.providerRef) {
       try {
         await cfg.payments.updateAttemptProviderRef(resolved.chargeId, result.value.providerRef);
@@ -679,37 +602,35 @@ async function route(
     return send(res, 200, { status: 'requires_action', next_action: result.value.nextAction });
   }
 
-  // Public Yebeck checkout route — authenticated by client_secret, not API key
-  // POST /v1/checkout/:id/yebeck?cs=cs_...
+  // Public MoMo verify route — authenticated by client_secret, not API key
+  // POST /v1/checkout/:id/momo-verify?cs=cs_...
   // Body: { phone: string, network: "MTN" | "TELECEL" | "AIRTELTIGO" }
   //
-  // Step 1 of the direct MoMo flow (owner order, 2026-11-27 — Yebeck
-  // replaces the Payteller hosted checkout, removed entirely): verify
-  // the payer's number against Yebeck (POST /account-name) and bind
-  // the phone + network + the registered account name to the intent,
-  // server-side. NOTHING is charged and no prompt is sent here — the
-  // checkout page shows the registered name on a consent screen, and
-  // only the payer's confirm calls POST /momo, which sends the prompt.
-  // A lookup that finds no account, answers without a name, or
-  // cannot run (gateway down, no adapter) fails OPEN with
-  // account_name null — the prompt itself is the final check, and
-  // a dead number simply never approves it. The lookup never
-  // refuses (owner order, 2026-11-27, commit 4b00f0a).
+  // Step 1 of the direct MoMo flow: verify the payer's number
+  // against Paystack (account resolve) and bind the phone +
+  // network + the registered account name to the intent,
+  // server-side. NOTHING is charged and no prompt is sent here —
+  // the checkout page shows the registered name on a consent
+  // screen, and only the payer's confirm calls POST /momo, which
+  // sends the prompt. A lookup that finds no account, answers
+  // without a name, or cannot run fails OPEN with account_name
+  // null — the prompt itself is the final check, and a dead
+  // number simply never approves it. The lookup never refuses.
   // The payer never sees the gateway's name anywhere in this flow.
   //
   // Idempotent: a repeat call on an intent that already carries a
-  // stored yebeck_ready next_action returns the stored details (200),
-  // never a second lookup. A succeeded charge, or a live prompt,
-  // reports its current state the same way.
-  const yebeckInitiateMatch = /^\/v1\/checkout\/([A-Za-z0-9_]+)\/yebeck$/.exec(path);
-  if (req.method === 'POST' && yebeckInitiateMatch) {
-    const ybPublicId = yebeckInitiateMatch[1];
-    const ybUrl = new URL(req.url ?? '/', 'http://localhost');
-    const ybCs = ybUrl.searchParams.get('cs');
-    if (!ybCs) return sendError(res, 401, 'client_secret_required', 'Pass ?cs=cs_... in the URL.');
+  // stored momo_ready next_action returns the stored details
+  // (200), never a second lookup. A succeeded charge, or a live
+  // prompt, reports its current state the same way.
+  const momoVerifyMatch = /^\/v1\/checkout\/([A-Za-z0-9_]+)\/momo-verify$/.exec(path);
+  if (req.method === 'POST' && momoVerifyMatch) {
+    const mvPublicId = momoVerifyMatch[1];
+    const mvUrl = new URL(req.url ?? '/', 'http://localhost');
+    const mvCs = mvUrl.searchParams.get('cs');
+    if (!mvCs) return sendError(res, 401, 'client_secret_required', 'Pass ?cs=cs_... in the URL.');
 
-    const ybIntent = await cfg.payments.findIntentByPublicIdAndSecret(ybPublicId, ybCs);
-    if (!ybIntent) return sendError(res, 404, 'not_found', 'No payment intent found.');
+    const mvIntent = await cfg.payments.findIntentByPublicIdAndSecret(mvPublicId, mvCs);
+    if (!mvIntent) return sendError(res, 404, 'not_found', 'No payment intent found.');
 
     // A null body is a valid empty body: several callers POST here
     // with no body at all (the test page's Steps 2–3, and the
@@ -720,9 +641,9 @@ async function route(
     // then resolved from the stored intent contact below, or refused
     // with the usual phone_required / invalid_network. Malformed
     // non-empty JSON still 400s as invalid_json.
-    let ybBody: { phone?: string; network?: string };
+    let mvBody: { phone?: string; network?: string };
     try {
-      ybBody = (await readJsonBodyOrEmpty(req)) as { phone?: string; network?: string };
+      mvBody = (await readJsonBodyOrEmpty(req)) as { phone?: string; network?: string };
     } catch {
       return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
     }
@@ -735,157 +656,151 @@ async function route(
     // makes the test page's Steps 2–3 work when they send no body.
     // No stored contact (an intent created without a customer
     // phone) still refuses with phone_required below.
-    const ybStoredContact = await readStoredIntentContact(cfg, ybPublicId);
-    if (!ybBody.phone && ybStoredContact?.phone) ybBody.phone = ybStoredContact.phone;
-    if (!ybBody.network && ybStoredContact?.network) ybBody.network = ybStoredContact.network;
-    if (!ybBody.phone) return sendError(res, 400, 'phone_required', 'phone is required.');
-    if (!ybBody.network || !['MTN', 'TELECEL', 'AIRTELTIGO'].includes(ybBody.network)) {
+    const mvStoredContact = await readStoredIntentContact(cfg, mvPublicId);
+    if (!mvBody.phone && mvStoredContact?.phone) mvBody.phone = mvStoredContact.phone;
+    if (!mvBody.network && mvStoredContact?.network) mvBody.network = mvStoredContact.network;
+    if (!mvBody.phone) return sendError(res, 400, 'phone_required', 'phone is required.');
+    if (!mvBody.network || !['MTN', 'TELECEL', 'AIRTELTIGO'].includes(mvBody.network)) {
       return sendError(res, 400, 'invalid_network', 'network must be MTN, TELECEL or AIRTELTIGO.');
     }
 
-    const ybCharge = await cfg.payments.findChargeByPublicId(ybPublicId.replace(/^pi_/, 'chg_'));
-    if (!ybCharge) return sendError(res, 404, 'not_found', 'No charge found.');
+    const mvCharge = await cfg.payments.findChargeByPublicId(mvPublicId.replace(/^pi_/, 'chg_'));
+    if (!mvCharge) return sendError(res, 404, 'not_found', 'No charge found.');
 
-    // A stored yebeck_ready action means step 1 already ran: return
-    // it verbatim (200), never a second lookup.
-    const ybStored = (ybCharge.nextAction ?? null) as { type?: string; phone?: string; network?: string; account_name?: string | null } | null;
-    if (ybStored?.type === 'yebeck_ready') {
+    // A stored momo_ready action (or its legacy pre-removal type)
+    // means step 1 already ran: return it healed (200), never a
+    // second lookup.
+    const mvStored = (mvCharge.nextAction ?? null) as { type?: string; phone?: string; network?: string; account_name?: string | null } | null;
+    if (mvStored && isMomoReadyType(mvStored.type)) {
       res.setHeader('Access-Control-Allow-Origin', '*');
       return send(res, 200, {
-        status: ybCharge.status,
-        phone: ybStored.phone ?? ybBody.phone,
-        network: ybStored.network ?? ybBody.network,
-        account_name: ybStored.account_name ?? null,
-        amount_minor: Number(ybCharge.amountMinor),
-        currency: ybCharge.currency,
-        next_action: ybStored,
+        status: mvCharge.status,
+        phone: mvStored.phone ?? mvBody.phone,
+        network: mvStored.network ?? mvBody.network,
+        account_name: mvStored.account_name ?? null,
+        amount_minor: Number(mvCharge.amountMinor),
+        currency: mvCharge.currency,
+        next_action: normalizeNextAction(mvStored),
       });
     }
 
     // Same never-re-initiate guard as the momo route: a succeeded
     // charge reports success, a live prompt reports its in-flight
     // state. Only a charge with no prompt yet reaches the lookup.
-    const ybAttemptLive =
-      ybCharge.status === 'requires_action' || ybCharge.status === 'processing' ||
-      ybCharge.status === 'unknown' || ybCharge.status === 'manual_review';
-    if (ybCharge.status === 'succeeded' || ybAttemptLive) {
+    const mvAttemptLive =
+      mvCharge.status === 'requires_action' || mvCharge.status === 'processing' ||
+      mvCharge.status === 'unknown' || mvCharge.status === 'manual_review';
+    if (mvCharge.status === 'succeeded' || mvAttemptLive) {
       res.setHeader('Access-Control-Allow-Origin', '*');
       return send(res, 200, {
-        status: ybCharge.status,
-        next_action: ybCharge.nextAction ?? null,
-        intentId: ybPublicId,
-        clientSecret: ybCs,
+        status: mvCharge.status,
+        next_action: normalizeNextAction(mvCharge.nextAction),
+        intentId: mvPublicId,
+        clientSecret: mvCs,
       });
     }
-    if (ybCharge.status === 'expired') {
+    if (mvCharge.status === 'expired') {
       return sendError(res, 410, 'checkout_expired', 'This checkout has expired. Create a new payment and try again.');
     }
-    const ybMethodRefusal = await merchantMethodRefusal((cfg as any).sql, ybIntent.merchantId, 'mobile_money');
-    if (ybMethodRefusal) return sendError(res, 503, 'method_disabled', ybMethodRefusal);
+    const mvMethodRefusal = await merchantMethodRefusal((cfg as any).sql, mvIntent.merchantId, 'mobile_money');
+    if (mvMethodRefusal) return sendError(res, 503, 'method_disabled', mvMethodRefusal);
 
-    // Resolve Yebeck as the gateway: lazy-ensure the adapter from
-    // current credentials (admin settings or env) so keys saved after
-    // boot work even if nobody pressed reload. Then the toggle: an
-    // active gateway naming another rail means Yebeck is not the
-    // live gateway, and this endpoint must not verify numbers on it.
-    // An unset toggle (null) allows it when configured — the same
-    // fail-soft posture as the rest of the routing.
-    let ybProvider = cfg.providers.get('yebeck');
-    if (!ybProvider) {
-      await ensureYebeckProvider(
+    // Paystack is the only gateway: lazy-ensure the adapter from
+    // current credentials (admin settings or env) so keys saved
+    // after boot work even if nobody pressed reload. Not
+    // configured, or MoMo switched off, refuses plainly — the
+    // method is disabled, never substituted.
+    let mvProvider = cfg.providers.get('paystack');
+    if (!mvProvider) {
+      await ensurePaystackProvider(
         { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
         { sql: (cfg as any).sql, vault: cfg.vault ?? null },
       ).catch(() => undefined);
-      ybProvider = cfg.providers.get('yebeck');
+      mvProvider = cfg.providers.get('paystack');
     }
-    const ybActive = cfg.resolveActiveGatewayKey
-      ? await cfg.resolveActiveGatewayKey().catch(() => null)
-      : null;
-    if (!ybProvider || (ybActive !== null && ybActive !== 'yebeck')) {
+    const mvToggles = (cfg as any).sql
+      ? await getPaystackToggles((cfg as any).sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
+      : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
+    if (!mvProvider || !mvToggles.momoEnabled) {
       return sendError(
-        res, 503, 'yebeck_unavailable',
-        !ybProvider
-          ? 'Yebeck is not configured. An admin must save its credentials in the admin console and set the active gateway to Yebeck.'
-          : 'Yebeck is configured, but the active gateway is not Yebeck.',
+        res, 503, 'gateway_unavailable',
+        !mvProvider
+          ? 'MoMo payments are not available right now. Nothing has been taken.'
+          : 'MoMo payments are switched off. Nothing has been taken.',
       );
     }
 
-    // Account-name lookup (Yebeck POST /account-name), via the
-    // adapter's lookupAccountName when it exposes one. FAIL OPEN,
-    // always (owner order 2026-11-27, PERMANENT): a lookup that
-    // finds no name — Yebeck 422, or a 2xx that names nobody —
-    // returns 201 with account_name null instead of refusing.
-    // The lookup must never block a payment: the checkout page's
-    // auto-verify hard-stops on a 422, so a refusal here is a
-    // refused payment. The prompt is the final check — a dead
-    // number simply never approves it. The two no-name outcomes
-    // are logged distinctly so the next one is diagnosable.
+    // Account-name lookup (Paystack account resolve), via the
+    // adapter's lookupAccountName. FAIL OPEN, always: a lookup
+    // that finds no name returns 201 with account_name null
+    // instead of refusing. The lookup must never block a payment:
+    // the prompt is the final check — a dead number simply never
+    // approves it. The no-name outcomes are logged distinctly so
+    // the next one is diagnosable.
     //
-    // Raced against YEBECK_LOOKUP_DEADLINE_MS (owner order
-    // 2026-11-29): a lookup that misses the deadline fails open
-    // the same way, with account_name null — the payer goes
-    // straight to consent instead of waiting up to the adapter's
-    // 15s timeout for an advisory name. The late answer is
-    // discarded: the lookup is a pure read, so dropping it
-    // changes nothing downstream.
-    let ybAccountName: string | null = null;
-    const ybLookup = (ybProvider as unknown as {
+    // Raced against ACCOUNT_LOOKUP_DEADLINE_MS: a lookup that
+    // misses the deadline fails open the same way — the payer
+    // goes straight to consent instead of waiting on an advisory
+    // name. The late answer is discarded: the lookup is a pure
+    // read, so dropping it changes nothing downstream.
+    let mvAccountName: string | null = null;
+    const mvLookup = (mvProvider as unknown as {
       lookupAccountName?: (input: { type: 'momo' | 'bank'; network?: 'mtn' | 'telecel' | 'at'; bankCode?: string; accountNumber: string }) => Promise<string | null>;
     }).lookupAccountName;
-    if (typeof ybLookup === 'function') {
-      const ybDeadlineMs = cfg.yebeckLookupDeadlineMs ?? YEBECK_LOOKUP_DEADLINE_MS;
+    if (typeof mvLookup === 'function') {
+      const mvDeadlineMs = cfg.accountLookupDeadlineMs ?? ACCOUNT_LOOKUP_DEADLINE_MS;
       // Capture the narrowed phone/network: the lookup runs
       // inside a closure, where the earlier field checks no
-      // longer narrow ybBody's optional fields.
-      const ybPhone = ybBody.phone;
-      const ybNetwork = ybBody.network;
+      // longer narrow mvBody's optional fields.
+      const mvPhone = mvBody.phone;
+      const mvNetwork = mvBody.network;
       // Settle the lookup into a never-rejecting outcome so the
       // race loser can never surface as an unhandled rejection.
       // The async wrapper also catches a synchronous throw from
       // the adapter itself.
-      const ybLookupOutcome = (async () => {
+      const mvLookupOutcome = (async () => {
         try {
-          const name = await ybLookup({
+          const name = await mvLookup({
             type: 'momo',
-            network: ybNetwork === 'MTN' ? 'mtn' : ybNetwork === 'TELECEL' ? 'telecel' : 'at',
-            accountNumber: ybPhone,
+            network: mvNetwork === 'MTN' ? 'mtn' : mvNetwork === 'TELECEL' ? 'telecel' : 'at',
+            accountNumber: mvPhone,
           });
           return { done: true as const, name };
         } catch (err: unknown) {
           return { done: true as const, err };
         }
       })();
-      let ybTimer: ReturnType<typeof setTimeout> | undefined;
-      const ybDeadline = new Promise<{ done: false }>((resolve) => {
-        ybTimer = setTimeout(() => resolve({ done: false as const }), ybDeadlineMs);
+      let mvTimer: ReturnType<typeof setTimeout> | undefined;
+      const mvDeadline = new Promise<{ done: false }>((resolve) => {
+        mvTimer = setTimeout(() => resolve({ done: false as const }), mvDeadlineMs);
       });
-      const ybOutcome = await Promise.race([ybLookupOutcome, ybDeadline]);
-      if (ybTimer) clearTimeout(ybTimer);
-      if (!ybOutcome.done) {
-        log('warn', 'yebeck account lookup too slow — proceeding without a verified name', {
-          chargeId: ybCharge.publicId, deadlineMs: ybDeadlineMs,
+      const mvOutcome = await Promise.race([mvLookupOutcome, mvDeadline]);
+      if (mvTimer) clearTimeout(mvTimer);
+      if (!mvOutcome.done) {
+        log('warn', 'account lookup too slow — proceeding without a verified name', {
+          chargeId: mvCharge.publicId, deadlineMs: mvDeadlineMs,
         });
-        ybAccountName = null;
-      } else if ('err' in ybOutcome) {
+        mvAccountName = null;
+      } else if ('err' in mvOutcome) {
         // Transport/timeout: the lookup could not run. Fail OPEN
         // with a null name — the prompt is the final check, and a
         // dead number simply never approves it.
-        log('warn', 'yebeck account lookup failed — proceeding without a verified name', {
-          chargeId: ybCharge.publicId, error: String(ybOutcome.err),
+        log('warn', 'account lookup failed — proceeding without a verified name', {
+          chargeId: mvCharge.publicId, error: String(mvOutcome.err),
         });
-        ybAccountName = null;
+        mvAccountName = null;
       } else {
-        const ybRawName = ybOutcome.name;
-        if (ybRawName === null) {
-          log('warn', 'yebeck account lookup: no account (422) — proceeding without a verified name', {
-            chargeId: ybCharge.publicId,
+        const mvRawName = mvOutcome.name;
+        if (mvRawName === null) {
+          log('warn', 'account lookup: no account — proceeding without a verified name', {
+            chargeId: mvCharge.publicId,
           });
-        } else if (!ybRawName.trim()) {
-          log('warn', 'yebeck account lookup: answered with no name — proceeding without a verified name', {
-            chargeId: ybCharge.publicId,
+        } else if (!mvRawName.trim()) {
+          log('warn', 'account lookup: answered with no name — proceeding without a verified name', {
+            chargeId: mvCharge.publicId,
           });
         }
-        ybAccountName = ybRawName && ybRawName.trim() ? ybRawName.trim() : null;
+        mvAccountName = mvRawName && mvRawName.trim() ? mvRawName.trim() : null;
       }
     }
 
@@ -894,24 +809,24 @@ async function route(
     // next-step state. POST /momo reads it back, so the phone and
     // network never have to be trusted from the frontend alone.
     // The charge stays 'created' until the prompt is actually sent.
-    const ybStoredNextAction = {
-      type: 'yebeck_ready',
-      phone: ybBody.phone,
-      network: ybBody.network,
-      account_name: ybAccountName,
+    const mvStoredNextAction = {
+      type: 'momo_ready',
+      phone: mvBody.phone,
+      network: mvBody.network,
+      account_name: mvAccountName,
     };
-    await cfg.payments.updateIntentNextAction(ybIntent.intentId, ybStoredNextAction).catch(() => {});
+    await cfg.payments.updateIntentNextAction(mvIntent.intentId, mvStoredNextAction).catch(() => {});
 
     res.setHeader('Access-Control-Allow-Origin', '*');
     return send(res, 201, {
       status: 'created',
-      phone: ybBody.phone,
-      network: ybBody.network,
-      account_name: ybAccountName,
-      amount_minor: Number(ybCharge.amountMinor),
-      amount: toDecimalString({ amount: BigInt(ybCharge.amountMinor), currency: ybCharge.currency as 'GHS' | 'NGN' }),
-      currency: ybCharge.currency,
-      next_action: ybStoredNextAction,
+      phone: mvBody.phone,
+      network: mvBody.network,
+      account_name: mvAccountName,
+      amount_minor: Number(mvCharge.amountMinor),
+      amount: toDecimalString({ amount: BigInt(mvCharge.amountMinor), currency: mvCharge.currency as 'GHS' }),
+      currency: mvCharge.currency,
+      next_action: mvStoredNextAction,
     });
   }
 
@@ -930,9 +845,9 @@ async function route(
     const intent = await cfg.payments.findIntentByPublicIdAndSecret(momoPublicId, momoCs);
     if (!intent) return sendError(res, 404, 'not_found', 'No payment intent found.');
 
-    // Same empty-body tolerance as /yebeck above: a POST with no
-    // body at all (the test page's Step 3) reads as {}, and the
-    // stored yebeck_ready binding below supplies the phone and
+    // Same empty-body tolerance as /momo-verify above: a POST with
+    // no body at all reads as {}, and the stored momo_ready
+    // binding below supplies the phone and
     // network. Without a stored binding and without a body this
     // still refuses with phone_required — the tolerance alone never
     // invents a number to prompt.
@@ -947,13 +862,14 @@ async function route(
     const charge = await cfg.payments.findChargeByPublicId(momoPublicId.replace(/^pi_/, 'chg_'));
     if (!charge) return sendError(res, 404, 'not_found', 'No charge found.');
 
-    // The /yebeck step binds the payer's phone + network server-side
-    // (next_action type 'yebeck_ready'): the confirm call may carry
-    // them again, but the stored values are the fallback — never
-    // trust the frontend alone for the number that gets prompted.
+    // The /momo-verify step binds the payer's phone + network
+    // server-side (next_action type 'momo_ready', legacy type
+    // healed): the confirm call may carry them again, but the
+    // stored values are the fallback — never trust the frontend
+    // alone for the number that gets prompted.
     const momoStored = (charge.nextAction ?? null) as { type?: string; phone?: string; network?: string } | null;
-    const momoPhone = momoBody.phone ?? (momoStored?.type === 'yebeck_ready' ? momoStored.phone : undefined);
-    const momoNetwork = momoBody.network ?? (momoStored?.type === 'yebeck_ready' ? momoStored.network : undefined);
+    const momoPhone = momoBody.phone ?? (isMomoReadyType(momoStored?.type) ? momoStored?.phone : undefined);
+    const momoNetwork = momoBody.network ?? (isMomoReadyType(momoStored?.type) ? momoStored?.network : undefined);
 
     if (!momoPhone) return sendError(res, 400, 'phone_required', 'phone is required.');
     if (!momoNetwork || !['MTN', 'TELECEL', 'AIRTELTIGO'].includes(momoNetwork)) {
@@ -981,20 +897,20 @@ async function route(
     //   terminal-dead        → re-initiation is the legitimate retry
     //     (failed / expired /    and falls through.
     //      reversed)
-    // A stored 'yebeck_ready' action is NOT a live prompt — it is
-    // the /yebeck step's binding, and this call is what sends the
+    // A stored 'momo_ready' action is NOT a live prompt — it is
+    // the /momo-verify step's binding, and this call sends the
     // prompt. Every other stored next_action on a 'created' charge
     // still counts as in flight, exactly as before.
     const momoStoredType = (charge.nextAction as { type?: string } | null)?.type;
     const attemptLive =
       charge.status === 'requires_action' || charge.status === 'processing' ||
       charge.status === 'unknown' || charge.status === 'manual_review' ||
-      (charge.status === 'created' && charge.nextAction != null && momoStoredType !== 'yebeck_ready');
+      (charge.status === 'created' && charge.nextAction != null && !isMomoReadyType(momoStoredType));
     if (charge.status === 'succeeded') {
       res.setHeader('Access-Control-Allow-Origin', '*');
       return send(res, 200, {
         status: charge.status,
-        next_action: charge.nextAction ?? null,
+        next_action: normalizeNextAction(charge.nextAction),
         intentId: momoPublicId,
         clientSecret: momoCs,
       });
@@ -1008,7 +924,7 @@ async function route(
       res.setHeader('Access-Control-Allow-Origin', '*');
       return send(res, 200, {
         status: charge.status,
-        next_action: charge.nextAction ?? null,
+        next_action: normalizeNextAction(charge.nextAction),
         intentId: momoPublicId,
         clientSecret: momoCs,
       });
@@ -1019,50 +935,35 @@ async function route(
     const momoMethodRefusal = await merchantMethodRefusal((cfg as any).sql, intent.merchantId, 'mobile_money');
     if (momoMethodRefusal) return sendError(res, 503, 'method_disabled', momoMethodRefusal);
 
-    // Route through the SELECTED MoMo gateway, resolved per
-    // request (migration 043): the active gateway when set —
-    // Paystack selected means the direct MoMo push goes through
-    // Paystack, and if its keys/toggle are missing the method is
-    // disabled plainly, never silently substituted. Unset toggle
-    // keeps the historical default.
-    const momoActive = cfg.resolveActiveGatewayKey
-      ? await cfg.resolveActiveGatewayKey().catch(() => null)
-      : null;
-    let provider = cfg.providers.get(cfg.defaultProviderKey);
-    if (momoActive === 'paystack') {
-      if (!cfg.providers.has('paystack')) {
-        await ensurePaystackProvider(
-          { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
-          { sql: (cfg as any).sql, vault: cfg.vault ?? null },
-        ).catch(() => undefined);
-      }
-      const momoToggles = (cfg as any).sql
-        ? await getPaystackToggles((cfg as any).sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
-        : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
-      if (!momoToggles.momoEnabled) {
-        return sendError(res, 503, 'gateway_unavailable', 'MoMo payments via Paystack are switched off. No other gateway was substituted.');
-      }
-      provider = cfg.providers.get('paystack');
-      if (!provider) {
-        return sendError(res, 503, 'gateway_unavailable', 'Paystack is selected but its keys are not saved yet. No other gateway was substituted.');
-      }
-      log('info', '[PM-PAYSTACK] direct MoMo push from checkout', { chargeId: charge.publicId, network: momoBody.network });
-    } else if (momoActive && cfg.providers.has(momoActive)) {
-      provider = cfg.providers.get(momoActive);
+    // Paystack is the only gateway: the direct MoMo push goes
+    // through Paystack, and if its keys/toggle are missing the
+    // method is disabled plainly, never silently substituted.
+    if (!cfg.providers.has('paystack')) {
+      await ensurePaystackProvider(
+        { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+        { sql: (cfg as any).sql, vault: cfg.vault ?? null },
+      ).catch(() => undefined);
     }
-    if (!provider) return sendError(res, 503, 'gateway_unavailable', 'No payment gateway available.');
+    const momoToggles = (cfg as any).sql
+      ? await getPaystackToggles((cfg as any).sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
+      : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
+    if (!momoToggles.momoEnabled) {
+      return sendError(res, 503, 'gateway_unavailable', 'MoMo payments are switched off. Nothing has been taken.');
+    }
+    const provider = cfg.providers.get('paystack');
+    if (!provider) {
+      return sendError(res, 503, 'gateway_unavailable', 'MoMo payments are not available right now. Nothing has been taken.');
+    }
+    log('info', '[PM-PAYSTACK] direct MoMo push from checkout', { chargeId: charge.publicId, network: momoBody.network });
 
     const newRef    = `${charge.reference}-momo-${Date.now()}`;
     const momoCtx: ProviderContext = {
       correlationId: momoPublicId,
       log,
-      // Record the attempt for real (owner order 2026-11-27): this
-      // used to be a no-op, so the Yebeck request and response for a
-      // checkout initiation were discarded — a failed initiation left
-      // no row in provider_attempts and no line in the log, and the
-      // exact Yebeck response was unrecoverable. Fire and forget: a
-      // failure to record must not fail the payment (same pattern as
-      // the callback worker).
+      // Record the attempt for real: a failed initiation must
+      // leave a row in provider_attempts and a line in the log.
+      // Fire and forget: a failure to record must not fail the
+      // payment (same pattern as the callback worker).
       recordAttempt: (rec) => {
         void cfg.payments
           .recordAttempt({
@@ -1107,7 +1008,7 @@ async function route(
         reference:      newRef,
         description:    intentDescription,
         customer:       { msisdn: momoBody.phone, email: momoBody.email },
-        callbackUrl:    `${callbackBaseUrl}/provider/${provider.key}/callback`,
+        callbackUrl:    `${callbackBaseUrl}/provider/paystack/callback`,
         returnUrl:      undefined,
         metadata:       {},
       },
@@ -1115,12 +1016,10 @@ async function route(
     );
 
     if (!result.ok) {
-      // A failed initiation MUST leave a clear error line in the api
-      // log (owner order 2026-11-27): this used to return the 402
-      // silently, so a GH₵10 ZentraPay deposit failing at initiation
-      // showed nothing as an error in the Railway log. The Yebeck
-      // body is redacted (phones masked) — the full redacted
-      // request/response also lands in provider_attempts now.
+      // A failed initiation MUST leave a clear error line in the
+      // api log. The provider body is redacted (phones masked) —
+      // the full redacted request/response also lands in
+      // provider_attempts.
       log('error', 'checkout initiation rejected by provider', {
         chargeId: charge.publicId,
         intentId: momoPublicId,
@@ -1134,7 +1033,7 @@ async function route(
         message: result.error.message,
         httpStatus: result.error.httpStatus,
         providerCode: result.error.providerCode,
-        yebeckBody: redact(result.error.raw),
+        providerBody: redact(result.error.raw),
       });
       return sendError(res, 402, 'payment_failed', result.error.message);
     }
@@ -1160,15 +1059,11 @@ async function route(
     }
 
     // Move the charge out of 'created' now the prompt is sent:
-    // 'created → succeeded' is an ILLEGAL transition (both the
-    // app table and the DB trigger refuse it), so a charge left
-    // 'created' could never settle — the poller would catch the
-    // refusal as "already resolved" and the customer would pay
-    // without ever being credited. 'processing' is the legal
-    // middle state (created → processing → succeeded). The old
-    // Payteller direct-submit did exactly this. Non-fatal on
-    // failure: a terminal-dead retry ('failed') cannot move at
-    // all, and the prompt is already live.
+    // 'created → succeeded' is an ILLEGAL transition, so a charge
+    // left 'created' could never settle. 'processing' is the
+    // legal middle state (created → processing → succeeded).
+    // Non-fatal on failure: a terminal-dead retry ('failed')
+    // cannot move at all, and the prompt is already live.
     try {
       await cfg.payments.updateChargeStatus(charge.id, 'processing');
     } catch (err) {
@@ -1232,16 +1127,9 @@ async function route(
     }
     const psMethodRefusal = await merchantMethodRefusal((cfg as any).sql, psIntent.merchantId, psMethod);
     if (psMethodRefusal) return sendError(res, 503, 'method_disabled', psMethodRefusal);
-    // Selected = active, never substituted.
+    // Paystack is the only gateway — never substituted.
     const psSql = (cfg as any).sql;
-    const psGateways = psSql
-      ? await getMethodGateways(psSql).catch(() => ({ cardGateway: null, bankGateway: null }))
-      : { cardGateway: null, bankGateway: null };
-    const psSelected = psMethod === 'card' ? psGateways.cardGateway : psGateways.bankGateway;
     const psLabel = psMethod === 'card' ? 'Card' : 'Bank';
-    if (psSelected !== 'paystack') {
-      return sendError(res, 503, 'gateway_unavailable', `${psLabel} payments are not enabled yet.`);
-    }
     if (!cfg.providers.has('paystack')) {
       await ensurePaystackProvider(
         { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
@@ -1250,13 +1138,13 @@ async function route(
     }
     const psProvider = cfg.providers.get('paystack');
     if (!psProvider) {
-      return sendError(res, 503, 'gateway_unavailable', 'Paystack is selected but its keys are not saved yet. No other gateway was substituted.');
+      return sendError(res, 503, 'gateway_unavailable', `${psLabel} payments are not available right now. Nothing has been taken.`);
     }
     const psToggles = psSql
       ? await getPaystackToggles(psSql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
       : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
     if (psMethod === 'card' ? !psToggles.cardEnabled : !psToggles.bankEnabled) {
-      return sendError(res, 503, 'gateway_unavailable', `${psLabel} payments via Paystack are switched off. No other gateway was substituted.`);
+      return sendError(res, 503, 'gateway_unavailable', `${psLabel} payments are switched off. Nothing has been taken.`);
     }
     let psDescription = 'Payment';
     let psReturnUrl: string | undefined;
@@ -1294,7 +1182,7 @@ async function route(
     const psResult = await psProvider.initiateCollection({
       chargeId: psCharge.publicId,
       idempotencyKey: psRef,
-      amount: { amount: BigInt(psCharge.amountMinor), currency: psCharge.currency as 'GHS' | 'NGN' },
+      amount: { amount: BigInt(psCharge.amountMinor), currency: psCharge.currency as 'GHS' },
       method: psMethod,
       reference: psRef,
       description: psDescription,
@@ -1352,32 +1240,34 @@ async function route(
       executeCreateIntent: (ctx, raw, idem) => executeCreateIntent(cfg, ctx, raw, idem, log),
       methods: async (merchantId: string) => {
         const sql = (cfg as any).sql;
-        if (!sql) return { mobile_money: true, card: false, bank: false };
-        const [gateways, toggles, active] = await Promise.all([
-          getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null })),
-          getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true })),
-          cfg.resolveActiveGatewayKey ? cfg.resolveActiveGatewayKey().catch(() => null) : Promise.resolve(null),
-        ]);
-        const paystackSelected = active === 'paystack' || gateways.cardGateway === 'paystack' || gateways.bankGateway === 'paystack';
-        if (paystackSelected && !cfg.providers.has('paystack')) {
+        // Paystack only: a method is available exactly when
+        // Paystack is configured, its toggle is on, and the
+        // merchant has the method enabled. Not configured means
+        // plainly unavailable — never another gateway.
+        if (!cfg.providers.has('paystack')) {
           await ensurePaystackProvider(
             { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
             { sql, vault: cfg.vault ?? null },
           ).catch(() => undefined);
         }
+        const toggles = sql
+          ? await getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
+          : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
         const paystackReady = cfg.providers.has('paystack');
         const platform = {
-          mobile_money: active === 'paystack' ? paystackReady && toggles.momoEnabled : true,
-          card: gateways.cardGateway === 'paystack' && paystackReady && toggles.cardEnabled,
-          bank: gateways.bankGateway === 'paystack' && paystackReady && toggles.bankEnabled,
+          mobile_money: paystackReady && toggles.momoEnabled,
+          card: paystackReady && toggles.cardEnabled,
+          bank: paystackReady && toggles.bankEnabled,
         };
-        const merchant = await getMerchantPaymentMethods(sql, merchantId);
+        const merchant = sql
+          ? await getMerchantPaymentMethods(sql, merchantId)
+          : { momo: true, card: true, bank: true };
         return {
           ...combinePaymentMethods(platform, merchant),
           method_reasons: {
             mobile_money: !merchant.momo ? 'Turned off for this merchant.' : !platform.mobile_money ? 'Not available right now.' : null,
-            card: !merchant.card ? 'Turned off for this merchant.' : !platform.card ? 'Not enabled yet.' : null,
-            bank: !merchant.bank ? 'Turned off for this merchant.' : !platform.bank ? 'Not enabled yet.' : null,
+            card: !merchant.card ? 'Turned off for this merchant.' : !platform.card ? 'Not available right now.' : null,
+            bank: !merchant.bank ? 'Turned off for this merchant.' : !platform.bank ? 'Not available right now.' : null,
           },
         };
       },
@@ -1524,10 +1414,8 @@ interface VerifyNumberBody {
  * pre-prompt gate stands. Verification here is opt-in per payment,
  * driven by the merchant.
  *
- * Quota note: each verification is a provider validation call
- * against the same BluPay daily quota as collections and payouts —
- * verify once per number (e.g. first payment) and reuse the result,
- * don't verify every payment.
+ * Each verification is a Paystack account-resolve call — verify
+ * once per number (e.g. first payment) and reuse the result.
  */
 async function verifyNumber(
   req: IncomingMessage,
@@ -1562,6 +1450,9 @@ async function verifyNumber(
   const currency = typeof body.currency === 'string' && body.currency.trim()
     ? body.currency.trim().toUpperCase()
     : 'GHS';
+  if (currency !== 'GHS') {
+    return sendError(res, 400, 'unsupported_currency', 'Only GHS is supported.');
+  }
   let amountMinor: bigint | null = null;
   if (body.amount_minor !== undefined && body.amount_minor !== null) {
     if (typeof body.amount_minor !== 'number' || !Number.isInteger(body.amount_minor) || body.amount_minor <= 0) {
@@ -1570,30 +1461,12 @@ async function verifyNumber(
     amountMinor = BigInt(body.amount_minor);
   }
 
-  // The checker for the rail that will actually prompt: the active
-  // gateway's checker when the active gateway is MojoPay or Yebeck,
-  // else the explicit BluPay verification checker. A MojoPay/Yebeck
-  // rail with no checker must NOT fall back to BluPay — that would
-  // verify against the wrong rail.
-  //
-  // Yebeck (2026-11-27) publishes an account-name lookup (POST
-  // /account-name), wired as the 'yebeck' checker in main.ts — so
-  // verify-number works on the live Ghana rail, backed by the rail
-  // that will actually prompt.
-  let checker: AccountHolderCheck | undefined;
-  let activeGateway: string | null = null;
-  if (cfg.resolveActiveGatewayKey) {
-    try {
-      activeGateway = await cfg.resolveActiveGatewayKey();
-    } catch { /* an active-gateway lookup must never block verification */ }
-  }
-  if (activeGateway === 'mojopay' || activeGateway === 'yebeck') {
-    checker = cfg.accountHolderCheckForGateway?.(activeGateway);
-  } else {
-    checker = cfg.numberVerification;
-  }
+  // Paystack account resolve is the checker — the same rail that
+  // will actually prompt. No checker wired (Paystack not
+  // configured) answers 501 plainly, never another rail's answer.
+  const checker = cfg.numberVerification;
   if (!checker) {
-    return sendError(res, 501, 'number_verification_unavailable', 'Number verification is not configured for the active gateway.');
+    return sendError(res, 501, 'number_verification_unavailable', 'Number verification is not available right now.');
   }
 
   const canonical = normaliseGhPhone(phone) ?? phone;
@@ -1642,7 +1515,7 @@ interface CreateIntentBody {
   description?: string;
   method?: string;
   network?: string;
-  /** Required for method='ussd' (Nigeria only) — the customer's own bank's numeric code. */
+  /** Optional bank code for bank_transfer destinations. */
   bank_code?: string;
   customer?: { phone?: string; email?: string; name?: string };
   return_url?: string;
@@ -1693,9 +1566,7 @@ async function createPaymentIntent(
  * order 2026-10-21): Gabi's charges must not carry the merchant's
  * full trade/legal name as the payee/reference — just "Gabi".
  * Scoped by name to the Gabi merchant; every other merchant keeps
- * its trade name (2026-10-15 decision). The MojoPay adapter reads
- * the same value (the request's payeeName) to prefix Gabi's Mojo
- * transaction references "GABI" instead of "PRIMEMARKETPAY".
+ * its trade name (2026-10-15 decision).
  */
 export function customerPayeeName(merchantName: string): string {
   return /gabi/i.test(merchantName) ? 'Gabi' : merchantName;
@@ -1765,102 +1636,50 @@ export async function executeCreateIntent(
       }
     }
 
-    // Active-gateway routing (migration 027, owner order 2026-10-19):
-    // this charge routes to the ACTIVE gateway when that provider is
-    // registered, else the configured default. Resolved here, once,
-    // and used for BOTH the pre-prompt account check (the checker of
-    // the rail that will actually prompt) and the provider call
-    // below. The chosen provider is recorded on the charge row, so
-    // in-flight resolution (poller, callbacks) always uses the
-    // RECORDED provider — flipping the toggle never reroutes a
-    // charge that already exists.
-    const activeGatewayKey = cfg.resolveActiveGatewayKey
-      ? await cfg.resolveActiveGatewayKey().catch(() => null)
-      : null;
-    // Per-method routing (migration 043, owner order 2026-12-25):
-    // MoMo rides the active gateway; GHS card/bank ride their own
-    // selectors (card_gateway / bank_gateway). Selected = active,
-    // never silently substituted: Paystack selected but keys
-    // missing / toggle off / unregistered refuses plainly with
-    // the method disabled, and no other gateway is tried.
+    // Paystack is the only gateway (owner order, 2026-12-26):
+    // every new charge routes to Paystack for MoMo, card and
+    // bank. Keys missing or the method toggle off refuses
+    // plainly with the method disabled — no other gateway is
+    // substituted, and a saved legacy selection heals to
+    // Paystack instead of resurrecting a removed gateway. The
+    // provider is recorded on the charge row, so in-flight
+    // resolution (poller, callbacks) uses the RECORDED provider.
     const refuseGateway = async (message: string) => {
       await cfg.identity.releaseIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode).catch(() => {});
       log('warn', '[PM-PAYSTACK] payment refused — gateway not available', { method: body.method, message });
       return { status: 503, payload: { error: { code: 'gateway_unavailable', message } } };
     };
-    let routedProviderKey = resolveGatewayKey({
-      activeGateway: activeGatewayKey,
-      isRegistered: (key) => cfg.providers.has(key),
-      defaultKey: cfg.defaultProviderKey,
-    });
-    const isGhsCardOrBank = (body.currency ?? 'GHS') === 'GHS'
-      && (body.method === 'card' || body.method === 'bank_transfer');
-    if (isGhsCardOrBank) {
-      const methodGateways = sql
-        ? await getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null }))
-        : { cardGateway: null, bankGateway: null };
-      const selected = body.method === 'card' ? methodGateways.cardGateway : methodGateways.bankGateway;
-      const label = body.method === 'card' ? 'Card' : 'Bank';
-      if (!selected) {
-        return refuseGateway(`${label} payments are not enabled yet. An admin can enable them in Settings → Gateway routing.`);
-      }
-      routedProviderKey = selected;
+    const routedProviderKey = 'paystack';
+    // Lazy-ensure so keys saved after boot work without reload.
+    if (!cfg.providers.has('paystack')) {
+      await ensurePaystackProvider(
+        { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+        { sql, vault: cfg.vault ?? null },
+      ).catch(() => undefined);
     }
-    if (routedProviderKey === 'paystack' || activeGatewayKey === 'paystack') {
-      // Lazy-ensure so keys saved after boot work without reload.
-      if (!cfg.providers.has('paystack')) {
-        await ensurePaystackProvider(
-          { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
-          { sql, vault: cfg.vault ?? null },
-        ).catch(() => undefined);
-      }
-      if (activeGatewayKey === 'paystack' && body.method === 'mobile_money') {
-        routedProviderKey = 'paystack';
-      }
-      if (routedProviderKey === 'paystack') {
-        if (!cfg.providers.has('paystack')) {
-          return refuseGateway('Paystack is selected but its keys are not saved yet. An admin must save them in Settings → Paystack. No other gateway was substituted.');
-        }
-        const toggles = sql
-          ? await getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
-          : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
-        const methodOn = body.method === 'mobile_money' ? toggles.momoEnabled
-          : body.method === 'card' ? toggles.cardEnabled
-          : body.method === 'bank_transfer' ? toggles.bankEnabled
-          : false;
-        if (!methodOn) {
-          const label = body.method === 'mobile_money' ? 'MoMo' : body.method === 'card' ? 'Card' : 'Bank';
-          return refuseGateway(`${label} payments via Paystack are switched off in Settings → Paystack. No other gateway was substituted.`);
-        }
-        log('info', '[PM-PAYSTACK] charge routed to Paystack', { method: body.method, merchantId: ctx.merchantId });
-      }
+    if (!cfg.providers.has('paystack')) {
+      return refuseGateway('Payments are not available right now — Paystack is not configured. Nothing has been taken.');
     }
-    // Selected = active for EVERY gateway, not just Paystack
-    // (audit 2026-12-25): an explicitly selected gateway that is
-    // not registered/configured refuses plainly — never a silent
-    // substitution with the default rail.
-    if (!cfg.providers.has(routedProviderKey)) {
-      return refuseGateway(`The selected gateway (${routedProviderKey}) is not configured on this service. An admin must configure it or select another gateway in Settings. No other gateway was substituted.`);
+    const toggles = sql
+      ? await getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
+      : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
+    const methodOn = body.method === 'mobile_money' ? toggles.momoEnabled
+      : body.method === 'card' ? toggles.cardEnabled
+      : body.method === 'bank_transfer' ? toggles.bankEnabled
+      : false;
+    if (!methodOn) {
+      const label = body.method === 'mobile_money' ? 'MoMo' : body.method === 'card' ? 'Card' : 'Bank';
+      return refuseGateway(`${label} payments are switched off. Nothing has been taken.`);
     }
-    if (body.method === 'mobile_money' && activeGatewayKey && activeGatewayKey !== routedProviderKey) {
-      return refuseGateway(`The selected gateway (${activeGatewayKey}) is not configured on this service. An admin must configure it or select another gateway in Settings. No other gateway was substituted.`);
-    }
-    // Yebeck defers initiation (2026-11-27): when it is the
-    // routed gateway, this function creates the intent + charge
-    // WITHOUT calling initiateCollection — charge status
-    // 'created', no next_action, no attempt row. The checkout
-    // page then drives creation via POST /yebeck (account-name
-    // lookup + payer binding) and POST /momo (the prompt), which
-    // writes the attempt + next_action and moves the charge to
-    // processing. Without this, a fresh intent is born
-    // requires_action and the checkout page only ever shows its
-    // waiting card — the payer never reaches the pay form and
-    // /momo's never-re-initiate guard refuses to send anything.
-    // Scoped narrowly to the resolved provider being Yebeck
-    // (same resolution as the rest of this path — no new toggle);
-    // any other gateway initiates here, exactly as before.
-    const deferInitiation = routedProviderKey === 'yebeck' || (routedProviderKey === 'paystack' && body.method === 'mobile_money');
-    const accountCheck = cfg.accountHolderCheckForGateway?.(routedProviderKey) ?? cfg.accountHolderCheck;
+    log('info', '[PM-PAYSTACK] charge routed to Paystack', { method: body.method, merchantId: ctx.merchantId });
+    // MoMo defers initiation: create the intent + charge WITHOUT
+    // calling initiateCollection — charge status 'created', no
+    // next_action, no attempt row. The checkout page then drives
+    // POST /momo-verify (account-name lookup + payer binding)
+    // and POST /momo (the direct prompt). Card/bank initiate the
+    // Paystack hosted checkout here.
+    const deferInitiation = body.method === 'mobile_money';
+    const accountCheck = cfg.accountHolderCheck;
 
     // Phone blockade (migration 021, owner decision 2026-10-08): a
     // number blocked for repeated failed initiations cannot start
@@ -1901,8 +1720,8 @@ export async function executeCreateIntent(
         if (check.ok) {
           log('info', 'account holder check: name found, proceeding', { phone: maskPhone(guardPhone), network: body.network, name: check.name });
         } else {
-          // reason 'no_account' = Yebeck 422; 'unavailable' =
-          // answered with no name, or the lookup could not run.
+          // reason 'no_account' = definitively unresolved;
+          // 'unavailable' = no name, or the lookup could not run.
           // Either way the intent is created — the line exists so
           // the next failure is diagnosable from the Railway log.
           log('warn', 'account holder check: proceeding without a verified name', { phone: maskPhone(guardPhone), network: body.network, reason: check.reason, error: check.error });
@@ -1996,13 +1815,10 @@ export async function executeCreateIntent(
 
     const provider = cfg.providers.get(routedProviderKey);
     if (!provider) {
-      // No gateway is configured on this deployment at all (no
-      // provider credentials — e.g. the active gateway is Yebeck
-      // but its keys were never saved, and BluPay/MojoPay have no
-      // credentials either). That is a configuration state, not a
-      // crash: refuse cleanly as 503 so the payer gets a real
-      // message instead of a bare 500, and release the idempotency
-      // key so the payment can be retried once a gateway is live.
+      // Paystack is not configured on this deployment. That is a
+      // configuration state, not a crash: refuse cleanly as 503
+      // and release the idempotency key so the payment can be
+      // retried once Paystack is live.
       await cfg.identity.releaseIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode).catch(() => {});
       log('warn', 'payment intent refused: no provider configured', { providerKey: routedProviderKey, merchantId: ctx.merchantId });
       return {
@@ -2016,7 +1832,7 @@ export async function executeCreateIntent(
       };
     }
 
-    const currency = (body.currency ?? 'GHS') as 'GHS' | 'NGN';
+    const currency = (body.currency ?? 'GHS') as 'GHS';
     const amount = money(BigInt(body.amount!), currency);
     const reference = body.reference!;
 
@@ -2055,7 +1871,7 @@ export async function executeCreateIntent(
 
     // Ask the gateway first, then persist. The other order would leave a charge
     // row referencing a provider_ref that does not exist if the call fails.
-    const providerRef = reference; // MUST match Flutterwave tx_ref exactly - see initiateCollection below. No prefix.
+    const providerRef = reference; // Our reference; the gateway-issued ref replaces it below when different.
 
     const created = await cfg.payments.createIntentWithCharge({
       merchantId: ctx.merchantId,
@@ -2067,7 +1883,7 @@ export async function executeCreateIntent(
       currency,
       reference,
       description,
-      method: body.method as 'mobile_money' | 'card' | 'bank_transfer' | 'ussd',
+      method: body.method as 'mobile_money' | 'card' | 'bank_transfer',
       network: body.network as 'MTN' | 'TELECEL' | 'AIRTELTIGO' | undefined,
       bankCode: body.bank_code,
       customerMsisdn: body.customer?.phone,
@@ -2080,15 +1896,15 @@ export async function executeCreateIntent(
       pinnedPrimeMarketPayFeeMinor,
       pinnedCollectionFeeBps: rates.collectionFeeBps,
       metadata: body.metadata,
-      // Yebeck deferral (see above): born 'created', no
-      // attempt row, no initiation here.
+      // MoMo deferral (see above): born 'created', no attempt
+      // row, no initiation here.
       initialStatus: deferInitiation ? 'created' : undefined,
     });
 
     if (deferInitiation) {
       // No provider call was made: the intent + charge exist
       // (status 'created', no next_action) and the checkout page
-      // drives creation via POST /yebeck then POST /momo. The
+      // drives creation via POST /momo-verify then POST /momo. The
       // merchant-API 201 therefore carries the checkout_url but no
       // next_action — the direct-prompt model (create → verify →
       // prompt). Fee
@@ -2110,8 +1926,7 @@ export async function executeCreateIntent(
         fee_charged_to_customer: Number(customerFee),
         currency,
         reference,
-        // Never the gateway's name. A merchant who learns their payment went
-        // through Yebeck will build on that, and then you cannot change it.
+        // Never the gateway's name in a merchant-facing response.
         next_action: null,
         client_secret: created.clientSecret,
         checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'https://primemarketgateway-murex.vercel.app'}/checkout/${created.intentPublicId}?cs=${created.clientSecret}`,
@@ -2138,7 +1953,7 @@ export async function executeCreateIntent(
         chargeId: created.chargePublicId,
         reference,
         amount: gatewayChargeAmount,  // customer pays the requested amount plus the 3% fee
-        method: body.method as 'mobile_money' | 'card' | 'bank_transfer' | 'ussd',
+        method: body.method as 'mobile_money' | 'card' | 'bank_transfer',
         network: body.network as 'MTN' | 'TELECEL' | 'AIRTELTIGO' | undefined,
         bankCode: body.bank_code,
         customer: { msisdn: body.customer?.phone, email: body.customer?.email },
@@ -2186,18 +2001,11 @@ export async function executeCreateIntent(
     // finalisation paths), and a charge that resolves failed/expired
     // adds a strike from there too.
 
-    // Store the gateway's OWN reference if it issued one.
-    //
-    // We wrote our reference to provider_ref before the call, which is correct
-    // for gateways that echo it back (Flutterwave uses our string as tx_ref).
-    // RushPay mints its own and its /status endpoint accepts only that one, so
-    // leaving ours in place makes the charge permanently unpollable: the poller
-    // asks about a reference the gateway has never seen and gets not-found,
-    // forever, while the customer has already paid.
-    //
-    // Awaited, not fire-and-forget, unlike next_action below. If this write is
-    // lost the charge can never be reconciled by any means — that is worth a
-    // few milliseconds on the create path.
+    // Store the gateway's OWN reference if it issued one: the
+    // poller and webhook matching key on it, so leaving ours in
+    // place when the gateway minted a different one makes the
+    // charge permanently unpollable. Awaited, not fire-and-forget
+    // — if this write is lost the charge can never be reconciled.
     if (ack.value.providerRef && ack.value.providerRef !== providerRef) {
       try {
         await cfg.payments.updateAttemptProviderRef(created.chargeId, ack.value.providerRef);
@@ -2219,13 +2027,11 @@ export async function executeCreateIntent(
       }
     }
 
-    // Record the provider's own settlement deduction when it stated
-    // one (migration 027: charges.provider_fee_minor). MojoPay states
-    // merchant_settlement_amount on the collection response, so admin
-    // gross reporting nets the REAL figure for its charges instead of
-    // BluPay's 2% formula. Awaited but not fatal: pre-migration the
-    // column does not exist, and a reporting gap must never fail a
-    // payment that already reached the gateway.
+    // Record the provider's own settlement deduction when it
+    // stated one (charges.provider_fee_minor), so admin gross
+    // reporting nets the real figure. Awaited but not fatal: a
+    // reporting gap must never fail a payment that already
+    // reached the gateway.
     if (ack.value.providerFeeDeductionMinor != null) {
       try {
         await cfg.payments.recordChargeProviderFee(created.chargeId, ack.value.providerFeeDeductionMinor);
@@ -2260,8 +2066,7 @@ export async function executeCreateIntent(
       fee_charged_to_customer: Number(customerFee),
       currency,
       reference,
-      // Never the gateway's name. A merchant who learns their payment went
-      // through Nalo will build on that, and then you cannot change it.
+      // Never the gateway's name in a merchant-facing response.
       next_action: ack.value.nextAction,
       client_secret: created.clientSecret,
       checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'https://primemarketgateway-murex.vercel.app'}/checkout/${created.intentPublicId}?cs=${created.clientSecret}`,
@@ -2290,59 +2095,36 @@ function validateCreateIntent(b: CreateIntentBody): { code: string; message: str
     return {
       code: 'invalid_amount',
       // The single most common integration mistake, so the message is explicit.
-      message: 'amount must be a positive integer in pesewas (GHS) or kobo (NGN). GHS 50.00 is 5000, not 50.00.',
+      message: 'amount must be a positive integer in pesewas (GHS). GHS 50.00 is 5000, not 50.00.',
     };
   }
-  // 2026 Nigeria expansion: NGN added alongside GHS. Same 2-decimal minor
-  // unit structure (kobo vs pesewas), so no amount-conversion logic
-  // changes anywhere else — only this allowlist.
+  // Paystack Ghana is GHS only.
   const currency = b.currency ?? 'GHS';
-  if (!['GHS', 'NGN'].includes(currency)) {
-    return { code: 'unsupported_currency', message: `Only GHS and NGN are supported. Received ${b.currency}.` };
+  if (currency !== 'GHS') {
+    return { code: 'unsupported_currency', message: `Only GHS is supported. Received ${b.currency}.` };
   }
-  // Platform deposit ceiling (owner decision, 2026-10-15): no single
-  // deposit above 5,000.00 in the charge currency, judged on the
-  // requested amount — the 3% customer fee grosses up from here, so
-  // the largest prompt a customer can see is 5,150.00.
+  // Platform deposit ceiling: no single deposit above GH₵5,000.00,
+  // judged on the requested amount — the customer fee grosses up
+  // from here.
   if (b.amount > MAX_DEPOSIT_MINOR) {
     return {
       code: 'amount_above_maximum',
-      message: `A single deposit cannot exceed ${currency} 5,000.00. Split larger payments into separate deposits.`,
+      message: 'A single deposit cannot exceed GHS 5,000.00. Split larger payments into separate deposits.',
     };
   }
   if (!b.reference || typeof b.reference !== 'string') {
     return { code: 'reference_required', message: 'reference is required and must be unique within your account.' };
   }
-  if (!['mobile_money', 'card', 'bank_transfer', 'ussd'].includes(b.method ?? '')) {
-    return { code: 'invalid_method', message: 'method must be one of: mobile_money, card, bank_transfer, ussd.' };
+  if (!['mobile_money', 'card', 'bank_transfer'].includes(b.method ?? '')) {
+    return { code: 'invalid_method', message: 'method must be one of: mobile_money, card, bank_transfer.' };
   }
   if (b.method === 'mobile_money') {
-    // mobile_money is Ghana-only — Nigeria's equivalent wallet coverage
-    // (OPay) is not wired up yet, tracked separately.
-    if (currency !== 'GHS') {
-      return { code: 'invalid_method_for_currency', message: 'mobile_money is only available for GHS.' };
-    }
     if (!['MTN', 'TELECEL', 'AIRTELTIGO'].includes(b.network ?? '')) {
       return { code: 'invalid_network', message: 'mobile_money requires network: MTN, TELECEL or AIRTELTIGO.' };
     }
     if (!b.customer?.phone) {
       return { code: 'customer_phone_required', message: 'mobile_money requires customer.phone.' };
     }
-  }
-  if (b.method === 'ussd') {
-    if (currency !== 'NGN') {
-      return { code: 'invalid_method_for_currency', message: 'ussd is only available for NGN.' };
-    }
-    if (!b.bank_code || typeof b.bank_code !== 'string' || !/^\d{3,}$/.test(b.bank_code)) {
-      return { code: 'bank_code_required', message: 'ussd requires bank_code: your bank\'s numeric code (3+ digits), e.g. "058" for GTBank.' };
-    }
-  }
-  // bank_transfer: NGN rides the virtual-account rail; GHS rides
-  // the bank gateway selected in Admin Settings (Paystack hosted
-  // bank_transfer channel, migration 043) — routing below refuses
-  // plainly when no bank gateway is selected.
-  if (b.method === 'bank_transfer' && !['NGN', 'GHS'].includes(currency)) {
-    return { code: 'invalid_method_for_currency', message: 'bank_transfer is only available for GHS or NGN.' };
   }
   return null;
 }
@@ -2424,9 +2206,9 @@ async function validateOtp(
   publicId: string,
   log: NonNullable<ApiConfig['log']>,
 ): Promise<void> {
-  let body: { otp?: string; flw_ref?: string; provider_ref?: string };
+  let body: { otp?: string; provider_ref?: string };
   try {
-    body = JSON.parse(await readBody(req, MAX_BODY_BYTES)) as { otp?: string; flw_ref?: string; provider_ref?: string };
+    body = JSON.parse(await readBody(req, MAX_BODY_BYTES)) as { otp?: string; provider_ref?: string };
   } catch {
     return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
   }
@@ -2438,18 +2220,15 @@ async function validateOtp(
     return sendError(res, 404, 'not_found', `No payment intent with id ${publicId}.`);
   }
 
-  // FIXED: this used to always resolve `cfg.defaultProviderKey` regardless
-  // of which gateway this specific charge actually routed to — silently
-  // wrong the instant routing sends two charges to two different gateways,
-  // which is the entire reason routing exists. See
-  // findIntentWithHandlingProvider() in the public checkout route above for
-  // the same fix applied there.
+  // Resolve the gateway that actually handled THIS charge (the
+  // recorded attempt). A historical charge from a removed gateway
+  // has no adapter and answers 501 plainly below.
   const handling = await cfg.payments.findHandlingProviderForCharge(charge.id);
   if (!handling) {
     return sendError(res, 404, 'not_found', `No provider attempt recorded yet for ${publicId} — nothing to validate against.`);
   }
 
-  const clientSuppliedRef = body.provider_ref ?? body.flw_ref;
+  const clientSuppliedRef = body.provider_ref;
   if (clientSuppliedRef && clientSuppliedRef !== handling.providerRef) {
     log('warn', 'OTP validate: client-supplied provider ref does not match the server-recorded one — using the server-recorded one', {
       chargeId: charge.publicId, clientSuppliedRef, serverRef: handling.providerRef,
@@ -2461,23 +2240,12 @@ async function validateOtp(
     return sendError(res, 501, 'not_supported', `No adapter registered for provider '${handling.providerKey}'.`);
   }
   if (!('validateOtp' in provider)) {
-    // See the identical comment on the public /v1/checkout/:id/validate
-    // route above — this is the CONFIRMED-true case for Moolre right now.
     return sendError(res, 501, 'not_supported', `OTP validation is not implemented for provider '${handling.providerKey}'.`);
   }
-
-  // Same Moolre OTP context injection as the public route above.
-  const chargeNextAction = charge.nextAction as { type?: string; hint?: string } | null;
-  const moolreOtpMeta =
-    chargeNextAction?.type === 'submit_otp' && chargeNextAction.hint
-      ? (() => { try { return JSON.parse(chargeNextAction.hint); } catch { return undefined; } })()
-      : undefined;
-
   const providerCtx: ProviderContext = {
     correlationId: publicId,
     log,
     recordAttempt: () => {},
-    ...(moolreOtpMeta ? { meta: moolreOtpMeta } : {}),
   };
   const result = await (provider as any).validateOtp(handling.providerRef, body.otp, providerCtx);
 
@@ -2485,11 +2253,9 @@ async function validateOtp(
     return sendError(res, 402, 'otp_invalid', result.error.message);
   }
 
-  // See the identical block on the public /v1/checkout/:id/validate route
-  // above: Moolre's OTP flow is two calls, and the trigger call can return
-  // a different providerRef than the one captured at OTP-request time. If
-  // it's not persisted, the poller keeps checking the wrong reference
-  // forever — the charge never resolves even if the real payment succeeds.
+  // If validation returns a different providerRef, persist it —
+  // otherwise the poller keeps checking the wrong reference and a
+  // paid charge never resolves.
   if (result.value.providerRef && result.value.providerRef !== handling.providerRef) {
     try {
       await cfg.payments.updateAttemptProviderRef(charge.id, result.value.providerRef);
@@ -2603,49 +2369,29 @@ async function getCheckoutIntent(req: IncomingMessage, res: ServerResponse, cfg:
     });
   }
 
-  // Method availability (migration 043): which methods the payer
-  // can actually use right now, and which MoMo flow drives the
-  // prompt. Gateway names stay server-side except the flow kind
-  // the page needs to render the right steps.
-  let methods = { mobile_money: true, card: false, bank: false };
-  let momoFlow: 'yebeck' | 'direct' = 'yebeck';
+  // Method availability: Paystack is the only gateway, so a
+  // method is available exactly when Paystack is configured and
+  // its toggle is on (merchant flags combine below). The MoMo
+  // flow is always the direct prompt. Gateway names stay
+  // server-side.
+  let methods = { mobile_money: false, card: false, bank: false };
+  const momoFlow = 'direct' as const;
   try {
-    const active = cfg.resolveActiveGatewayKey
-      ? await cfg.resolveActiveGatewayKey().catch(() => null)
-      : null;
-    if (active === 'paystack') {
-      if (!cfg.providers.has('paystack')) {
-        await ensurePaystackProvider(
-          { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
-          { sql, vault: cfg.vault ?? null },
-        ).catch(() => undefined);
-      }
-      const toggles = sql
-        ? await getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
-        : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
-      const registered = cfg.providers.has('paystack');
-      methods.mobile_money = registered && toggles.momoEnabled;
-      momoFlow = 'direct';
-      const gateways = sql
-        ? await getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null }))
-        : { cardGateway: null, bankGateway: null };
-      methods.card = gateways.cardGateway === 'paystack' && registered && toggles.cardEnabled;
-      methods.bank = gateways.bankGateway === 'paystack' && registered && toggles.bankEnabled;
-    } else if (sql) {
-      const gateways = await getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null }));
-      if (gateways.cardGateway === 'paystack' || gateways.bankGateway === 'paystack') {
-        if (!cfg.providers.has('paystack')) {
-          await ensurePaystackProvider(
-            { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
-            { sql, vault: cfg.vault ?? null },
-          ).catch(() => undefined);
-        }
-        const toggles = await getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }));
-        const registered = cfg.providers.has('paystack');
-        methods.card = gateways.cardGateway === 'paystack' && registered && toggles.cardEnabled;
-        methods.bank = gateways.bankGateway === 'paystack' && registered && toggles.bankEnabled;
-      }
+    if (!cfg.providers.has('paystack')) {
+      await ensurePaystackProvider(
+        { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+        { sql, vault: cfg.vault ?? null },
+      ).catch(() => undefined);
     }
+    const toggles = sql
+      ? await getPaystackToggles(sql).catch(() => ({ momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true }))
+      : { momoEnabled: true, cardEnabled: true, bankEnabled: true, payoutsEnabled: true };
+    const registered = cfg.providers.has('paystack');
+    methods = {
+      mobile_money: registered && toggles.momoEnabled,
+      card: registered && toggles.cardEnabled,
+      bank: registered && toggles.bankEnabled,
+    };
   } catch { /* availability is advisory; the pay routes enforce */ }
 
   const merchantMethods = await getMerchantPaymentMethods(sql, charge.merchantId);
@@ -2672,7 +2418,7 @@ async function getCheckoutIntent(req: IncomingMessage, res: ServerResponse, cfg:
     method,
     network,
     customer_hint: customerHint,
-    next_action:   charge.nextAction ?? null,
+    next_action:   normalizeNextAction(charge.nextAction),
     return_url:    returnUrl,
     // The payment link this intent was created from, when it was
     // one — the hosted checkout offers a fresh payment on the same
@@ -2791,7 +2537,7 @@ async function readJsonBodyOrEmpty(req: IncomingMessage): Promise<unknown> {
  * contact, and the caller refuses with its usual field error.
  * The phone comes back exactly as stored (233-form from an
  * API-key create, 0-form from a payment link); callers that
- * display it normalise client-side, and the Yebeck adapter
+ * display it normalise client-side, and the Paystack adapter
  * normalises either form before the prompt goes out.
  */
 async function readStoredIntentContact(

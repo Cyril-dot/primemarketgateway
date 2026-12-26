@@ -281,7 +281,7 @@ test('a platform connection is routable immediately', async () => {
   const { repo } = makeRepo();
   const { merchant } = await throughProfile(repo);
 
-  await connectGateway(repo, vault, merchant.id, { providerKey: 'nalo', mode: 'test', model: 'platform', actorUserId: 'u1' });
+  await connectGateway(repo, vault, merchant.id, { providerKey: 'paystack', mode: 'test', model: 'platform', actorUserId: 'u1' });
   const routable = await routableConnections(repo, merchant.id, 'test');
   assert.equal(routable.length, 1);
 });
@@ -291,7 +291,7 @@ test('a BYO connection is NOT routable until it is verified', async () => {
   const { merchant } = await throughProfile(repo);
 
   const conn = await connectGateway(repo, vault, merchant.id, {
-    providerKey: 'flutterwave',
+    providerKey: 'paystack',
     mode: 'test',
     model: 'byo',
     credentials: { clientId: 'x', clientSecret: 'y' },
@@ -309,7 +309,7 @@ test('a failed verification records the error and stays unroutable', async () =>
   const { repo } = makeRepo();
   const { merchant } = await throughProfile(repo);
   const conn = await connectGateway(repo, vault, merchant.id, {
-    providerKey: 'nalo',
+    providerKey: 'paystack',
     mode: 'test',
     model: 'byo',
     credentials: { basicAuth: 'wrong' },
@@ -325,7 +325,7 @@ test('BYO without credentials is refused', async () => {
   const { repo } = makeRepo();
   const { merchant } = await throughProfile(repo);
   await assert.rejects(
-    () => connectGateway(repo, vault, merchant.id, { providerKey: 'nalo', mode: 'test', model: 'byo', actorUserId: 'u1' }),
+    () => connectGateway(repo, vault, merchant.id, { providerKey: 'paystack', mode: 'test', model: 'byo', actorUserId: 'u1' }),
     (e: ServiceError) => e.code === 'credentials_required',
   );
 });
@@ -334,7 +334,7 @@ test('an unknown gateway is refused', async () => {
   const { repo } = makeRepo();
   const { merchant } = await throughProfile(repo);
   await assert.rejects(
-    () => connectGateway(repo, vault, merchant.id, { providerKey: 'paystack', mode: 'test', model: 'platform', actorUserId: 'u1' }),
+    () => connectGateway(repo, vault, merchant.id, { providerKey: 'unknown-gateway', mode: 'test', model: 'platform', actorUserId: 'u1' }),
     (e: ServiceError) => e.code === 'unknown_provider',
   );
 });
@@ -343,7 +343,7 @@ test('gateway credentials never reach the audit log', async () => {
   const { repo, audits } = makeRepo();
   const { merchant } = await throughProfile(repo);
   await connectGateway(repo, vault, merchant.id, {
-    providerKey: 'nalo',
+    providerKey: 'paystack',
     mode: 'test',
     model: 'byo',
     credentials: { secretKey: 'SUPERSECRET123' },

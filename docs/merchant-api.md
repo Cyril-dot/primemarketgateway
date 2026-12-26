@@ -6,18 +6,16 @@ Base URL: `https://primemarketgateway.onrender.com/v1`
 
 Live checkout: `https://primemarketgateway-murex.vercel.app/checkout/{id}?cs={clientSecret}`
 
-Ghana mobile money (MTN, Telecel, AirtelTigo) runs by direct MoMo prompt on
-the gateway the platform admin has selected — Paystack is one selectable
-option alongside the existing gateways, never a silent substitute. Card and
-Ghana bank transfer route through Paystack hosted checkout when the admin
-selects Paystack for those methods, saves usable keys, and switches the
-method on; until then checkout shows the honest not-enabled state and the
-API refuses plainly (`503 gateway_unavailable`). Raw card or bank details
-are never collected on PrimeMarket Pay pages. There is no Nigeria gateway
-live on the production API: the Flutterwave adapter and the NGN methods
-(`card`, `bank_transfer`, `ussd`) exist in code, but no Nigeria gateway is
-registered on the live deployment, so an NGN payment cannot complete there.
-Build for GHS unless told otherwise in writing.
+**Paystack is the only gateway.** Ghana mobile money (MTN, Telecel,
+AirtelTigo) runs by direct Paystack prompt to the customer's phone.
+Card and Ghana bank transfer run on Paystack hosted checkout. Until
+the admin saves usable Paystack keys and switches a method on,
+checkout shows the honest not-enabled state and the API refuses
+plainly (`503 gateway_unavailable`) — there is no fallback gateway
+and nothing is silently substituted. Raw card or bank details are
+never collected on PrimeMarket Pay pages. There is no Nigeria
+gateway: NGN payments cannot complete. Build for GHS unless told
+otherwise in writing.
 
 ---
 
@@ -120,21 +118,23 @@ default rates and your admin-set rate may differ — `GET /v1/rates`);
 (default 1%) at settlement. Send the customer to
 `checkout_url` — the `?cs=` client secret is part of the URL.
 
-Before the prompt is sent, the number is looked up against the rail that will prompt —
-the check is advisory only (permanent, owner order 2026-11-27): the intent is always
-created, with or without a registered name, and the lookup never blocks a payment or
-strikes the number. The prompt itself is the final check.
+Creating the intent never sends a prompt — that happens at checkout,
+after the customer confirms. At checkout an advisory account-name
+lookup (Paystack account resolve) shows the registered name on the
+consent screen; it never gates the prompt — if it cannot answer, the
+prompt itself is the final check on the number.
 
 ### 2. Get the customer to act
 
-Direct MoMo push, by default. The checkout page auto-verifies the number the intent was
-created with as soon as it loads and lands straight on the consent screen — the registered
-account name, the amount and the total, with your business name on it. One Confirm tap
-sends the prompt to the customer's handset; they approve it with their MoMo PIN and the
-intent is `processing` while the prompt is out. Nothing is prompted before the customer
-confirms, and there is no hosted redirect anywhere on this rail — MTN, Telecel and
-AirtelTigo all pay by direct prompt. An intent created without a customer phone falls back
-to the manual form on the checkout page instead. Do not create another payment while one
+Direct MoMo push, by default. The checkout page lands on the consent
+screen — the number, the amount and the total, with your business name
+on it. One Confirm tap sends the Paystack prompt to the customer's
+handset; they approve it with their MoMo PIN and the intent is
+`processing` while the prompt is out. Nothing is prompted before the
+customer confirms, and there is no hosted redirect for MoMo — MTN,
+Telecel and AirtelTigo all pay by direct prompt. An intent created
+without a customer phone falls back to the manual form on the
+checkout page instead. Do not create another payment while one
 is processing: if a prompt is already on the phone, a second submit answers `409` —
 poll instead, never a second charge. If the checkout has expired the answer is `410` and
 the customer needs a fresh payment link. Poll the intent no faster than every 5 seconds;
@@ -145,33 +145,33 @@ pending or processing payments never redirect, and the return itself is not proo
 payment. Refreshing after a success starts a fresh payment session.
 
 If you drive your own UI instead of the checkout page, the calls are
-`POST /v1/checkout/{id}/yebeck` (account check, Yebeck rail),
-`POST /v1/checkout/{id}/momo` (send the direct MoMo prompt),
-`POST /v1/checkout/{id}/paystack` (hosted card/bank, when Paystack is
-selected for that method), `POST /v1/checkout/{id}/validate` (OTP), and
+`POST /v1/checkout/{id}/momo-verify` (advisory name lookup + bind the
+number), `POST /v1/checkout/{id}/momo` (send the direct MoMo prompt),
+`POST /v1/checkout/{id}/paystack` (hosted card/bank),
+`POST /v1/checkout/{id}/validate` (OTP, only if Paystack asks), and
 `GET /v1/checkout/{id}` (status) — see [Direct checkout](#direct-checkout)
-below. The MoMo POSTs accept an empty body and fall back to the number the
-intent was created with.
+below. The verify POST accepts an empty body and falls back to the
+number the intent was created with; the MoMo POST accepts an empty
+body and uses the verified binding.
 
 ### How fast it settles
 
-A payment approved on the handset credits the merchant in about 5–7 seconds with the
-checkout page open, and within 15–20 seconds with it closed. `GET /v1/checkout/{id}`
-re-queries the gateway itself when the charge is still open (throttled to once per 10
-seconds per charge), and the worker sweeps open charges every 15 seconds with a
-5-minute reconciliation backstop — so the status you poll is provider truth, not a
-stale read. A charge is never flipped to paid without the gateway confirming it, and
-never credited twice.
+Confirmation is the signed Paystack webhook plus a verify re-query:
+the webhook is the doorbell, verify is the truth. `GET /v1/checkout/{id}`
+re-queries Paystack itself when the charge is still open (throttled),
+and the worker sweeps open charges with a reconciliation backstop —
+so the status you poll is provider truth, not a stale read. A charge
+is never flipped to paid without Paystack confirming the verified
+amount/currency/reference, and it credits **exactly once**; duplicate
+webhooks are replay-safe.
 
 If you drive your own UI instead of the checkout page, branch on `next_action.type`:
 
 | `type` | What to do |
 |---|---|
-| `await_prompt` | Show "check your phone and approve". On the Nigeria USSD rail (not live) a `ussd_fallback` may be present — display it; the Ghana rail has no USSD fallback. |
-| `redirect` | Send the browser to `next_action.url`. |
+| `await_prompt` | Show "check your phone and approve". |
+| `redirect` | Send the browser to `next_action.url` (Paystack hosted card/bank checkout). |
 | `submit_otp` | Collect the OTP and `POST /v1/payment_intents/{id}/validate` with `{ otp }`. A wrong code answers `402 otp_invalid`. |
-| `submit_pin` | Collect the PIN and POST it to the same `/validate` endpoint. |
-| `virtual_account` | NGN bank transfer only (not live). Show `accountNumber`, `bankName` and `accountName`, with a countdown to `expiresAt`. |
 | `none` | Nothing to do; wait for the webhook. |
 
 Or skip all of that and redirect to `checkout_url`, which handles every branch for you.
@@ -194,25 +194,28 @@ only — `merchant_amount` (the requested figure), `fee_charged_to_customer`, an
 grossed total. When the charge is still open this read also re-queries the gateway
 (see [How fast it settles](#how-fast-it-settles)).
 
-### Check the account name
+### Verify the number and bind it (advisory)
 
 ```http
-POST /v1/checkout/{id}/yebeck?cs={client_secret}
+POST /v1/checkout/{id}/momo-verify?cs={client_secret}
 ```
 
 ```json
 { "phone": "0244123456", "network": "MTN" }
 ```
 
-Looks the number up and returns the registered account name (`201`), binding the
-phone, network and name to the intent server-side. The lookup never refuses: a
-lookup that finds no account, answers without a name, or cannot run (gateway down,
-no adapter) returns `201` with `account_name: null` — the prompt itself is the
-final check. A repeat call returns the stored binding (`200`), never a second
-lookup. The body may be empty (`{}` or no body at all): the call then falls back to
-the phone and network the intent was created with, and refuses `400 phone_required`
-only when the intent has no stored phone. `503 yebeck_unavailable` when Yebeck is
-not the active gateway; `410 checkout_expired` when the checkout has expired.
+Step 1 of the direct MoMo flow: resolves the registered account name
+(Paystack account resolve) and binds phone + network + name to the
+intent server-side (`next_action.type: "momo_ready"`). Nothing is
+charged and no prompt is sent. The lookup is advisory and fails open:
+no account, no name, or a lookup that cannot run still answers `201`
+with `account_name: null` — show the consent screen without a name
+and let the prompt be the final check. The body may be empty; the
+call then uses the phone/network the intent was created with
+(`400 phone_required` when there is no stored contact either).
+`503 gateway_unavailable` when Paystack is not configured or MoMo is
+switched off. A repeat call on an already-bound intent returns the
+stored details (`200`), never a second lookup.
 
 ### Send the MoMo prompt
 
@@ -224,13 +227,14 @@ POST /v1/checkout/{id}/momo?cs={client_secret}
 { "phone": "0244123456", "network": "MTN" }
 ```
 
-Sends the prompt to the customer's handset. `201` means `processing` / `await_prompt`
-— the prompt is out. Like `/yebeck`, the body may be empty and the call then uses the
-number bound by the account check. `409 already_submitted` when a prompt is already
-waiting — poll instead, never a second prompt. `410 checkout_expired` when the
-checkout has expired. Nothing is charged and no prompt is sent by the account check
-above — only this call sends the prompt, and only after the customer confirmed on
-the consent screen.
+Sends the Paystack prompt to the customer's handset. `201` means
+`processing` / `await_prompt` — the prompt is out. The body may be
+empty; the call then uses the phone/network bound by momo-verify. `409 already_submitted` when a prompt is already waiting — poll
+instead, never a second prompt. `410 checkout_expired` when the
+checkout has expired. `503 gateway_unavailable` when Paystack is not
+configured (keys not saved) or MoMo is switched off — plainly, with
+no substitute. Only this call sends the prompt, and only after the
+customer confirmed on the consent screen.
 
 ### Validate an OTP at checkout
 
@@ -256,40 +260,40 @@ POST /v1/checkout/{id}/paystack?cs={client_secret}
 { "method": "card", "email": "customer@example.com" }
 ```
 
-`method` is `card` or `bank`. This opens only when the admin has selected
-Paystack for that method, saved usable keys, and switched it on — otherwise
-the API refuses plainly (`503 gateway_unavailable`) and no other gateway is
-substituted. The response carries a `redirect` next action; send the browser
+`method` is `card` or `bank`. This opens only when the admin has
+saved usable Paystack keys and switched that method on — otherwise
+the API refuses plainly (`503 gateway_unavailable`); there is no
+fallback gateway. The response carries a `redirect` next action; send the browser
 to `next_action.url` and the customer enters card or bank details only on
 that secure hosted page. Returning to PrimeMarket Pay is not proof of
 payment — poll the checkout or wait for the webhook, and fulfil only on
 verified `succeeded`. The same applies at intent creation: `method: "card"`
 or `"bank_transfer"` with `currency: "GHS"` (customer email required for
-hosted checkout); NGN card/bank/USSD validate in code but cannot complete —
-no Nigeria gateway is live.
+hosted checkout). NGN payments cannot complete — no Nigeria gateway.
 
 ### Verify a number before prompting
 
 ```http
 POST /v1/verify-number
-Authorization: Bearer sk_live_...
 ```
 
-Secret-key only. Body: `{ "phone": "0244123456", "network": "MTN",
-"amount_minor": 5000, "currency": "GHS" }` (`network` is detected from the
-prefix when omitted; `amount_minor` and `currency` are optional). It
-confirms the number holds a live MoMo account on the network and returns
-the registered account name plus, when `amount_minor` is given, the total
-the customer will pay — requested plus the customer fee (3% at the default
-rate; at default rates `5000` → fee `150` → total `5150`, GH₵51.50; rates
-are admin-set, `GET /v1/rates`). Only `verified: true` approves sending the
-prompt; `no_account` means do not prompt; a `502 verification_unavailable`
-means the check could not run — retry later. If number verification is not
-configured for the active gateway the answer is
-`501 number_verification_unavailable`. This endpoint never sends a prompt
-and never gates the payment path — it advises, and the prompt itself is the
-final check. Verify once per number and reuse the result: each verification
-is a provider call.
+```json
+{ "phone": "0244123456", "network": "MTN", "amount_minor": 5000 }
+```
+
+The explicit verify-first step (secret key): checks the number holds
+a live MoMo account via Paystack account resolve before you prompt,
+and returns the amount the customer will actually pay (requested +
+customer fee). `verified: true` with `account_name` and
+`can_prompt: true` approves sending the prompt;
+`verified: false, reason: "no_account", can_prompt: false` means do
+not send it; `502 verification_unavailable` means the check itself
+could not run — retry, do not prompt on an unapproved verification.
+When Paystack is not configured the answer is
+`501 number_verification_unavailable`, plainly — never another
+rail's answer. Verification is opt-in and never gates the prompt
+endpoint; each call is one account-resolve, so verify once per
+number and reuse the result.
 
 ### 3. Wait for the webhook
 
@@ -337,22 +341,15 @@ GET /v1/banks?country=GH
 GET /v1/banks?country=NG
 ```
 
-Public, no key. Bank codes are rail-specific, so the list comes from the
-selected rail and another gateway is never substituted. For Ghana: when
-Paystack is selected for bank payments, the list is Paystack's Ghana bank
-list, fetched with the admin-set Paystack keys — if Paystack is selected
-but its keys are not saved yet, the answer is a plain
-`503 gateway_unavailable` and no other gateway's list is served instead.
-When no bank gateway is selected, the active Ghana gateway answers (on the
-Yebeck rail, the Ghana banks with codes `3003xx`). If the selected gateway
-cannot list banks, the answer is `501 not_supported`. Response shape:
-`{ "data": [{ "code": "300304", "name": "GCB Bank Limited" }] }` — use the
-returned codes exactly as given, for the rail they came from.
+Public, no key. The Ghana list is Paystack's Ghana bank list, fetched
+with the admin-set Paystack keys. If Paystack keys are not saved yet,
+the answer is a plain `503 gateway_unavailable` — no other list is
+served instead, and no list is made up. Response shape:
+`{ "data": [{ "code": "230100", "name": "GCB Bank" }] }` — use the
+returned codes exactly as given.
 
-For Nigeria: no Nigeria gateway is live on the production API today, so
-`country=NG` answers a plain `501 not_supported`. A Ghana rail is never
-asked for Nigeria banks and no list is substituted. Any other `country`
-answers `400 invalid_country`.
+For Nigeria: no Nigeria gateway, so `country=NG` answers a plain
+`501 not_supported`. Any other `country` answers `400 invalid_country`.
 
 ## Webhooks
 
@@ -435,11 +432,10 @@ created → requires_action → processing → succeeded
                                        ↘ unknown → succeeded / failed
 ```
 
-On the direct-prompt Ghana rails (Yebeck, or Paystack MoMo when selected)
-create returns `created` and the intent only moves to `requires_action`
-once the prompt is sent from the checkout page. On other rails create can
-return `requires_action` directly, with the `next_action` to branch on —
-the Nigeria rail is not live, so do not build against that path today.
+For MoMo, create returns `created` (initiation defers to checkout)
+and the intent moves on once the prompt is sent from the checkout
+page. Card/bank create can return `requires_action` directly, with
+the hosted-checkout `next_action` to branch on.
 
 `unknown` is the one to handle properly. It means we asked a gateway to move money and did not get a clear answer — usually a timeout. The money may or may not have left the customer's wallet.
 
@@ -451,29 +447,22 @@ We never guess and we never re-charge. The intent stays `unknown` while we poll 
 
 ## Gateways
 
-The platform admin selects the active Ghana MoMo gateway — **Yebeck** (direct
-mobile money prompt on MTN, Telecel and AirtelTigo, plus account-name lookup
-and automatic payouts) and **Paystack** (direct MoMo push) are the selectable
-options, alongside the other registered gateways. Card and Ghana bank
-transfer are separate admin selections: they open only when Paystack is
-selected for that method, its keys are saved, and its toggle is on, and they
-run on Paystack hosted checkout. For Nigeria the **Flutterwave**
-adapter exists in code (v3 by default, v4 when configured) — bank transfer, USSD and
-card — but it is **not registered on the live deployment**, so an NGN payment cannot
-complete there today. Other adapters (Nalo, expressPay,
-RushPay, Moolre, BluPay, MojoPay) exist in the code but are dormant: they only register
-when their credentials are configured, and they are not the live rail.
+**Paystack is the only gateway.** Ghana MoMo is a direct Paystack
+prompt; card and Ghana bank run on Paystack hosted checkout;
+payouts and refunds run through Paystack. A saved gateway selection
+naming a removed gateway heals to Paystack automatically — there is
+nothing to select and no failover, because there is nothing to fail
+over to.
 
-You do not choose a gateway per charge, and there is no failover between gateways:
-selected = active, never substituted. If the selected gateway is not
-configured, its keys are missing, or its method toggle is off, the API
-refuses plainly (`503 gateway_unavailable`, with the reason in the message)
-rather than silently moving to another rail. You cannot pin a gateway or
-connect your own gateway account — gateway credentials are set by the
-platform admin, not by merchants.
+If Paystack is not configured (keys not saved), a method toggle is
+off, or the method is turned off for your merchant account, the API
+refuses plainly (`503 gateway_unavailable` / `method_disabled`, with
+the reason in the message) rather than silently moving to another
+rail. You cannot pin a gateway or connect your own gateway account —
+Paystack credentials are set by the platform admin, not by merchants.
 
-The gateway never appears in anything the customer sees: the checkout page and the prompt
-show your business name, never the gateway's.
+The gateway never appears in anything the customer sees: the checkout
+page and the prompt show your business name, never the gateway's.
 
 ---
 
@@ -507,18 +496,15 @@ move → GH₵940.50 reaches your account.
 
 ### How a payment is confirmed
 
-When Yebeck reports a payment, PrimeMarket Pay checks the reported amount against
-the stored total before it credits anything. Yebeck reports the gross **plus
-its own 0.3% fee**, with the fee stated separately — so a GH₵510.00 payment is
-reported as 51153 pesewas with fee 153. A reported amount reconciles when it
-is exactly one of: the gross, the gross minus the pinned customer fee, the
-gross minus Yebeck's fee, or the gross plus Yebeck's fee. **Anything else is
-never credited** — it is parked for a human to review. In short: when
-confirming, the pinned customer fee is added back; when crediting the
-merchant, it is deducted. You
-do not need to do any of this yourself — but if you reconcile against our
-figures, use the **requested** amount (`merchant_amount`, and `data.amount`
-in the webhook), never the grossed total.
+When Paystack reports a payment, PrimeMarket Pay verifies it against
+Paystack (signed webhook + verify re-query) and checks the verified
+amount, currency and reference against the stored charge before
+crediting anything. A figure that does not reconcile exactly is
+**never credited** — it is parked for a human to review. Credit
+happens exactly once; duplicate webhooks are replay-safe. You do not
+need to do any of this yourself — but if you reconcile against our
+figures, use the **requested** amount (`merchant_amount`, and
+`data.amount` in the webhook), never the grossed total.
 
 That is the manual move. An automatic withdrawal takes the withdrawal
 commission **plus** the payout platform fee in one stored total — at default
@@ -531,59 +517,84 @@ manual-move commission only, so the platform fee is never mixed into it.
 
 ## Withdrawals
 
-Withdrawals are automatic. Move money from your balance into your payout account, then send
-it from there:
+Withdrawals are automatic and send via Paystack. Move money from your
+balance into your payout account, then send it from there:
 
-1. `POST /v1/me/payout-account/move` — moves an amount into the payout account. The
-   withdrawal commission is taken here (default 5%; rates are admin-set and a
-   per-merchant override can apply — `GET /v1/rates`).
-2. `POST /v1/me/payout-account/disburse` — creates a disbursement from the payout account
-   with `amount_minor`, `account`, `account_name` and `network`. `account_name` is
-   optional on the Yebeck rail — the lookup below supplies the verified name, and a
-   typed name is replaced by it; on rails that do not verify, the typed name is
-   required.
+1. `POST /v1/me/payout-account/move` — moves an amount into the payout
+   account. The withdrawal commission is taken here (default 5%; rates
+   are admin-set and a per-merchant override can apply — `GET /v1/rates`).
+2. `POST /v1/me/payout-account/disburse` — creates a disbursement from
+   the payout account with `amount_minor`, `account`, `account_name`
+   and `network`. `account_name` is optional — the advisory
+   Paystack account-name lookup supplies the verified name and
+   replaces the typed one when it answers; it never refuses the
+   disbursement.
 
-A disbursement rides the active gateway selected by the admin (stamped on
-the payout; the response `provider` field names it), to a Ghana MoMo number.
-On the Yebeck rail the account name is looked up first — ADVISORY-ONLY
-(owner order, 2026-11-27): a lookup that finds no account, answers without
-a name, or cannot run never refuses the payout; the verified name replaces
-the typed one when it comes back, and the disbursement itself is the final
-check. No approval lock (owner order, 2026-11-27 — the ≥ GH₵1,000 approval
-tier is REMOVED): a disbursement is created `approved` and sent **instantly
-at any amount** through the active gateway as soon as it is requested, no
-admin involved. Payouts parked as `pending` by the old lock are re-driven
-by the worker sweep.
+A disbursement is created `approved` and sent **instantly at any
+amount** through Paystack as soon as it is requested — no approval
+lock, no admin involved. It is tracked by verify/webhook and never
+blindly resent; a retry replays the same deterministic reference so
+Paystack cannot double-pay. Payouts parked as `pending` by an old
+lock are re-driven by the worker sweep, and a legacy `pending`
+withdrawal still shows as `pending` everywhere — never "awaiting
+approval". Check status with `GET /v1/me/payouts`.
 
-A legacy `pending` withdrawal still shows as `pending` everywhere —
-dashboard, admin queue, and `GET /v1/me/payouts` — never "awaiting approval".
-Check status with `GET /v1/me/payouts`.
+One withdrawal is at most **GH₵10,000** by default
+(`400 amount_too_large`; the cap is admin-set in platform settings).
+A successful disburse returns `201` with `{ id, status, currency,
+amount_minor, commission_minor: 0, commission_percent: 0,
+platform_fee_minor: 0, platform_fee_percent: 0, provider_fee_minor: 0,
+provider: "paystack", net_minor, message }` — `net_minor` is what
+lands with the recipient, the full entered amount (no pre-set send
+fee is deducted; Paystack's own transfer fee, when reported, is
+recorded at settlement). No commission is taken at the send; it was
+taken at the move.
 
-One withdrawal is at most **GH₵10,000** by default (`400 amount_too_large`;
-the cap is admin-set in platform settings). A successful disburse returns
-`201` with `{ id, status, currency, amount_minor, commission_minor: 0,
-commission_percent: 0, platform_fee_minor: 0, platform_fee_percent: 0,
-provider_fee_minor, provider, net_minor, message }` — `provider` names the
-active gateway the disbursement rides, and `net_minor` is what lands with
-the recipient: the entered amount less any provider send fee (0 on some
-rails; a pass-through send fee applies on others and is shown in
-`provider_fee_minor`). No commission is taken at the send; it was taken at
-the move.
+**There is no public payouts API.** Withdrawals are dashboard
+operations, authenticated by your signed-in session — not by a secret
+key. There are no `POST /v1/payouts` or `POST /v1/disbursements`
+endpoints on PrimeMarket Pay; do not build against them.
 
-**There is no public payouts API.** Withdrawals are dashboard operations,
-authenticated by your signed-in session — not by a secret key. There are no
-`POST /v1/payouts` or `POST /v1/disbursements` endpoints on PrimeMarket Pay; do not
-build against them.
+`POST /v1/me/payouts` is retired and answers `410 withdrawals_replaced`
+— use the payout-account endpoints above.
 
-`POST /v1/me/payouts` is retired and answers `410 withdrawals_replaced` — use the
-payout-account endpoints above.
+### Admin payout — ready-for-disbursement gate
+
+Admin-only — no API key, admin session (`primemarketpay_admin`
+cookie). An admin pays a merchant out through Paystack **only from
+ready-for-disbursement money**: the merchant's settled, moved
+payout-account balance. Pending or unsettled collections never pay
+out.
+
+```http
+GET /v1/admin/payouts/readiness?merchant_id=mch_...
+POST /v1/admin/payouts/paystack
+Content-Type: application/json
+
+{
+  "merchant_id": "mch_...",
+  "amount_minor": 30000,
+  "destination_kind": "mobile_money",
+  "account": "0244123456",
+  "account_name": "Ama Serwaa",
+  "network": "MTN"
+}
+```
+
+Readiness reports ready vs pending-settlement vs settled-not-moved
+amounts and whether the gate is open. The payout refuses plainly —
+nothing sent, no row created — when the money is only pending
+(`400 funds_not_ready`), when the Paystack balance cannot cover it
+(`400 insufficient_paystack_balance`), when Paystack keys are not
+saved, or when payouts are switched off (`503 gateway_disabled`).
+There is no substitute gateway. A successful payout is dispatched
+once via Paystack and the ready balance is debited exactly once.
 
 ### Admin direct withdrawal
 
-Admin-only — no API key. An admin withdraws straight from the gateway
-float (the active gateway's available balance — the same source the auto-sweep
-disburses from) to a MoMo number, on demand, with an admin session
-(`primemarketpay_admin` cookie). No merchant is involved.
+Admin-only — no API key. An admin withdraws straight from the
+Paystack balance to a MoMo number, on demand, with an admin session.
+No merchant is involved.
 
 ```http
 POST /v1/admin/withdraw
@@ -592,67 +603,41 @@ Content-Type: application/json
 
 {
   "amount_minor": 500000,
-  "account": "0248774213",
+  "account": "0244123456",
   "network": "MTN",
-  "account_name": "Danny",
+  "account_name": "Ama Serwaa",
   "narration": "owner draw"
 }
 ```
 
-`account_name` and `narration` are optional. The account name is
-looked up first — ADVISORY-ONLY (owner order, 2026-11-27): a lookup
-that finds no account, answers without a name, or cannot run never
-refuses the withdrawal; the verified name replaces the typed one
-when it comes back, and the disbursement itself is the final check.
-
-**Charges — none on this path.** No commission is taken on an
-admin withdrawal (owner order, 2026-11-28): the withdrawal
-commission (default 5%) is the MERCHANT commission, and an admin
-withdrawing from the gateway float is the platform owner taking
-their own money, so commission is always 0 — whatever any
-per-merchant override says, this path never reads one. No payout
-platform fee (default 2%) rides here either — that is
-auto-withdrawal pricing only. The
-provider send fee, where the rail charges one, is shown
-separately in `provider_fee_minor` (0 on the Yebeck rail — its
-own fee is reported at settlement and stamped on the row, never
-pre-deducted). The **actual amount withdrawn** is
-net = gross − commission − send fee, which here is just the
-gross: GH₵5,000 → GH₵0 commission → **GH₵5,000.00 sent**.
+`account_name` is optional (the advisory lookup supplies the verified name); `narration` is
+optional. **Charges — none on this path:** no withdrawal commission
+and no payout platform fee — the admin is the platform owner taking
+their own money. GH₵5,000 → **GH₵5,000.00 sent**.
 
 A successful withdraw returns `201` with `{ id, status, currency,
 amount_minor, commission_minor: 0, commission_percent: 0,
-provider_fee_minor, provider, net_minor, destination:
-{ account, name, network }, provider_ref, message }` — `net_minor`
-is what lands with the recipient. The payout goes through the same
-dispatcher as every merchant payout (atomic claim,
-re-query-before-resend, amount guard, two-strike rule). One
-withdrawal is at most **GH₵10,000** (`400 amount_too_large`); if
-the gateway float cannot cover the net, the request is refused
-with `400 insufficient_float` and nothing is sent. Send
-`Idempotency-Key`: a retry with the same key returns the original
-payout (same `id`, live status) and never pays twice. Finance and
-owner roles can withdraw; support and reviewer cannot (`403
-forbidden`). Needs database migration 041 — before it runs, the
-endpoint answers `409 migration_required`.
+provider_fee_minor: 0, provider: "paystack", net_minor, destination:
+{ account, name, network }, provider_ref, message }`. One withdrawal
+is at most **GH₵10,000** (`400 amount_too_large`); if the Paystack
+balance cannot cover it, the request is refused and nothing is
+sent. Send `Idempotency-Key`: a retry with the same key returns the
+original payout and never pays twice. Finance and owner roles can
+withdraw; support and reviewer cannot (`403 forbidden`).
 
-#### Gateway float balance
+#### Paystack balance
 
-Admin-only — no API key. A live read of the active gateway's
-available balance — the same float, read the same way, as the
-withdrawal float check. No caching: every call reads it fresh, so the
-number the admin sees is the number a withdrawal is judged
-against. The Withdraw tab shows it beside the form.
+Admin-only — no API key. A live read of the Paystack available
+balance, read fresh on every call — never cached, never made up.
 
 ```http
 GET /v1/admin/balance
 ```
 
-`200` returns `{ provider, currency: "GHS",` with `provider` naming the active gateway, e.g. `{ provider: "yebeck", currency: "GHS",
-available_minor: 1495635 }`. If the gateway cannot be reached the
-endpoint answers `503 balance_unavailable` — never a stale or
-made-up number. Finance and owner roles can read it; support
-and reviewer cannot (`403 forbidden`).
+`200` returns `{ provider: "paystack", currency: "GHS",
+available_minor: 1495635 }`. If Paystack cannot be reached the
+endpoint answers `503 balance_unavailable`. Finance and owner roles
+can read it; support and reviewer cannot (`403 forbidden`).
 
 ## Refunds
 
@@ -666,7 +651,7 @@ POST /v1/refunds/request
 
 ```json
 {
-  "provider_ref": "MVN-261126-CF3D0D56",
+  "provider_ref": "order-4471",
   "phone": "0244123456",
   "reason": "Customer requested a refund"
 }
@@ -725,16 +710,15 @@ Other codes you may see:
 | `merchant_suspended` | 403 | Account suspended or closed. |
 | `live_not_available` | 403 | Live keys / live webhooks before verification clears. |
 | `invalid_amount` | 400 | Not a positive integer in minor units. |
-| `unsupported_currency` | 400 | Only `GHS` and `NGN` are supported. |
+| `unsupported_currency` | 400 | Only `GHS` is supported. |
 | `amount_above_maximum` | 400 | One payment above GH₵5,000.00 requested. |
 | `reference_required` | 400 | `reference` missing. |
 | `duplicate_reference` | 409 | That reference already exists on your account. |
 | `invalid_method` / `invalid_method_for_currency` | 400 | `method` not recognised, or not valid for the currency. |
 | `invalid_network` | 400 | `network` is not `MTN`, `TELECEL` or `AIRTELTIGO`. |
 | `customer_phone_required` | 400 | `mobile_money` needs `customer.phone`. |
-| `bank_code_required` | 400 | `ussd` needs `bank_code`. |
 | `invalid_phone` / `phone_required` | 400 | Not a valid MoMo number, or no phone anywhere to prompt. |
-| `invalid_json` | 400 | Body is not valid JSON. (A null/empty body is fine on `/yebeck` and `/momo` — it falls back to the stored contact.) |
+| `invalid_json` | 400 | Body is not valid JSON. (A null/empty body is fine on `/momo` — it falls back to the stored contact.) |
 | `invalid_input` | 400 | Refund request missing provider reference or phone. |
 | `invalid_country` | 400 | `GET /v1/banks` needs `country=GH` or `NG`. |
 | `payload_too_large` | 413 | Body over the limit. |
@@ -751,10 +735,11 @@ Other codes you may see:
 | `withdrawals_disabled` / `not_active` / `insufficient_balance` / `insufficient_payout_balance` / `amount_too_large` / `amount_too_small` / `destination_required` / `no_previous_destination` / `move_failed` | 400/403 | Payout-account errors — see Withdrawals. |
 | `gateway_error` | 502 | The gateway answered with an error. |
 | `verification_unavailable` | 502 | A number check could not run. |
-| `gateway_unavailable` / `yebeck_unavailable` | 503 | The selected gateway is not available (not enabled, keys not saved, or switched off — the message names which), or Yebeck is not the active gateway. No other gateway is substituted. |
-| `not_configured` / `not_supported` | 501 | The feature is not configured on this deployment, or the selected gateway does not support that call (e.g. `GET /v1/banks?country=NG` while no Nigeria gateway is live). No other gateway is substituted. |
-| `number_verification_unavailable` | 501 | Number verification is not configured for the active gateway. |
-| `invalid_body` / `otp_required` / `url_required` / `https_required` / `endpoint_rejected` | 400 | Verify-number body not JSON; validate without an OTP; webhook registration without a URL, with a non-HTTPS URL (localhost accepted in test mode only), or rejected — the message says why. |
+| `gateway_unavailable` / `gateway_disabled` / `method_disabled` | 503 | Paystack is not available for that method (keys not saved, method switched off, or turned off for this merchant — the message names which). There is no fallback gateway. |
+| `not_configured` / `not_supported` | 501 | The feature is not available (e.g. `GET /v1/banks?country=NG` — no Nigeria gateway). |
+| `number_verification_unavailable` | 501 | Paystack is not configured, so number verification cannot run. |
+| `verification_unavailable` | 502 | The number check could not be completed — retry; do not prompt on an unapproved verification. |
+| `invalid_body` / `otp_required` / `url_required` / `https_required` / `endpoint_rejected` | 400 | Verify-number body not JSON; validate without an OTP; webhook registration without a URL, with a non-HTTPS URL (a local URL is accepted in test mode only), or rejected — the message says why. |
 
 ---
 

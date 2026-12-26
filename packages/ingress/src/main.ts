@@ -35,14 +35,14 @@ export async function main(): Promise<void> {
       [
         'No callback tokens configured — ingress would accept nothing.',
         '',
-        'Add at least one to your .env. These are secrets YOU generate, not values',
-        'from the gateway; they go in the callback URL you send with each charge.',
+        'Paystack is the only gateway. Add its callback token to your .env —',
+        'a secret YOU generate, not a value from Paystack; it goes in the',
+        'callback URL registered in the Paystack dashboard. Saving keys in',
+        'Admin Settings also mints one (the combined service adopts it).',
         '',
-        `  NALOPAY_CALLBACK_TOKEN=${randomBytes(32).toString('base64url')}`,
-        `  EXPRESSPAY_CALLBACK_TOKEN=${randomBytes(32).toString('base64url')}`,
-        `  FLUTTERWAVE_CALLBACK_TOKEN=${randomBytes(32).toString('base64url')}`,
+        `  PAYSTACK_CALLBACK_TOKEN=${randomBytes(32).toString('base64url')}`,
         '',
-        '(those are freshly generated — safe to copy)',
+        '(that is freshly generated — safe to copy)',
       ].join('\n'),
     );
     process.exit(1);

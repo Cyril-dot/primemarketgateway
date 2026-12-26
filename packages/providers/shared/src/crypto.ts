@@ -5,14 +5,13 @@
  * *different*, which is the argument for keeping the primitives here and the
  * field-ordering in each adapter's signer:
  *
- *   NALOPAY     HMAC-SHA256 over concatenated request fields  (they sign the REQUEST)
- *   expressPay  no signature at all — a shared secret and an IP allowlist
- *   Flutterwave a static `verif-hash` secret compared constant-time
+ *   Paystack    HMAC-SHA512 over the raw webhook body
+ *               (`x-paystack-signature`), or the t=,v1= form
  */
 
 import { createHmac, timingSafeEqual, randomBytes } from 'node:crypto';
 
-/** Hex-encoded HMAC-SHA256. NALOPAY's trans_hash. */
+/** Hex-encoded HMAC-SHA256. */
 export function hmacSha256Hex(key: string, message: string): string {
   return createHmac('sha256', key).update(message, 'utf8').digest('hex');
 }
@@ -38,7 +37,7 @@ export function secureCompare(a: string, b: string): boolean {
   return timingSafeEqual(ha, hb);
 }
 
-/** URL-path-safe token for callback URLs (NALOPAY_API.md §6 ships the token in the path). */
+/** URL-path-safe token for callback URLs (the token ships in the path). */
 export function generateCallbackToken(bytes = 32): string {
   return randomBytes(bytes).toString('base64url');
 }
@@ -76,7 +75,7 @@ export function verifyOutboundWebhookSignature(
  * forged callback arrives.
  */
 export function ipAllowed(ip: string, allowlist: readonly string[]): boolean {
-  if (allowlist.length === 0) return true; // empty = disabled, per NALOPAY config semantics
+  if (allowlist.length === 0) return true; // empty = disabled
   const target = ipv4ToInt(ip);
   if (target === null) return false;
 

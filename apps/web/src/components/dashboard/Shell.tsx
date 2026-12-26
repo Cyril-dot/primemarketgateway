@@ -133,7 +133,7 @@ const NAV = [
 ];
 
 /**
- * Grouped nav, Stripe-style: home first, then everything about
+ * Grouped nav, Grouped: home first, then everything about
  * money, then the build tools. Account stays pinned at the
  * bottom with sign-out. Same list in the desktop rail and the
  * mobile drawer — there is no bottom nav.

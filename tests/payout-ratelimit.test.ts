@@ -1,9 +1,8 @@
 /**
  * Payout rate-limit permanent fix (owner order, 2026-10-26).
  *
- * The 22afro payout po_507b14c11b184d1a stuck at `approved` on 2026-10-26
- * with `BluPay payout rejected: HTTP 429`: the sweep used to fire every
- * due payout back-to-back, and a burst of BluPay cashouts inside seconds
+ * A payout stuck at `approved` after `HTTP 429`: the sweep used to fire every
+ * due payout back-to-back, and a burst of cashouts inside seconds
  * trips the provider's rate limit. Worse, the failed payout stayed due,
  * so the next sweep fired it straight back into the same throttle.
  *
@@ -44,7 +43,7 @@ function payoutHarness(opts: {
   const deferred: Array<{ id: string; until: Date }> = [];
   let call = 0;
   const provider = {
-    key: 'blupay',
+    key: 'paystack',
     capabilities: { collections: true, payouts: true },
     async initiatePayout(req: { payoutId: string }) {
       attempted.push(req.payoutId);
@@ -53,7 +52,7 @@ function payoutHarness(opts: {
       return result;
     },
     async queryPayoutStatus() {
-      return { ok: true, value: { status: 'succeeded', providerRef: 'BLUPAY_REF' } };
+      return { ok: true, value: { status: 'succeeded', providerRef: 'PAYSTACK_REF' } };
     },
   };
   const base = {
@@ -64,7 +63,7 @@ function payoutHarness(opts: {
     currency: 'GHS',
     source: 'payout_account' as const,
     destination: { kind: 'mobile_money' as const, accountNumber: '0244000000', accountName: 'Ama', bankCode: null, network: 'MTN' },
-    providerKey: 'blupay',
+    providerKey: 'paystack',
     providerFeeMinor: null,
   };
   const due = opts.due.map((p, i) => ({
@@ -91,9 +90,9 @@ function payoutHarness(opts: {
   const dispatcher = new PayoutDispatcher({
     payouts: payouts as never,
     ledger: ledger as never,
-    providers: new Map([['blupay', provider as never]]),
+    providers: new Map([['paystack', provider as never]]),
     mode: 'live',
-    defaultProviderKey: 'blupay',
+    defaultProviderKey: 'paystack',
     dispatchIntervalMs: opts.dispatchIntervalMs ?? 10,
     sleep: async (ms: number) => { sleeps.push(ms); },
     log: () => {},
@@ -101,7 +100,7 @@ function payoutHarness(opts: {
   return { dispatcher, attempted, sleeps, failedAttempts, failedBeforeDispatch, markedUnknown, strikes, deferred, due };
 }
 
-const rateLimitError = { code: 'PROVIDER_ERROR', message: 'BluPay payout rejected: HTTP 429' };
+const rateLimitError = { code: 'PROVIDER_ERROR', message: 'Paystack payout rejected: HTTP 429' };
 
 test('dispatcher: a 429 rejection defers the payout by 1 minute on the first failure', async () => {
   const h = payoutHarness({
@@ -133,7 +132,7 @@ test('dispatcher: backoff grows with attempts — third failure waits ~4 minutes
 
 test('dispatcher: a 429 via PROVIDER_UNAVAILABLE code also defers', async () => {
   const h = payoutHarness({
-    script: [{ ok: false, error: { code: 'PROVIDER_UNAVAILABLE', message: 'blupay unreachable on initiatePayout: socket hangup' } }],
+    script: [{ ok: false, error: { code: 'PROVIDER_UNAVAILABLE', message: 'paystack unreachable on initiatePayout: socket hangup' } }],
     due: [{}],
   });
   const outcome = await h.dispatcher.dispatchOne(h.due[0]);
@@ -165,9 +164,9 @@ test('dispatcher: a non-rate-limited rejection does NOT defer — it is strike 1
 test('sweep: pacing between dispatches, and a 429 stops the sweep at once', async () => {
   const h = payoutHarness({
     script: [
-      { ok: true, value: { providerRef: 'BLUPAY_REF', status: 'processing' } },
+      { ok: true, value: { providerRef: 'PAYSTACK_REF', status: 'processing' } },
       { ok: false, error: rateLimitError },
-      { ok: true, value: { providerRef: 'BLUPAY_REF', status: 'processing' } },
+      { ok: true, value: { providerRef: 'PAYSTACK_REF', status: 'processing' } },
     ],
     due: [{}, {}, {}],
   });
@@ -182,7 +181,7 @@ test('sweep: pacing between dispatches, and a 429 stops the sweep at once', asyn
 
 test('sweep: pacing runs between every dispatch when all succeed', async () => {
   const h = payoutHarness({
-    script: [{ ok: true, value: { providerRef: 'BLUPAY_REF', status: 'processing' } }],
+    script: [{ ok: true, value: { providerRef: 'PAYSTACK_REF', status: 'processing' } }],
     due: [{}, {}, {}],
   });
   const result = await h.dispatcher.sweep();

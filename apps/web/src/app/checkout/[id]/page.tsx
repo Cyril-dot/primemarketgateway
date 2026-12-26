@@ -30,7 +30,7 @@ import { LockGlyph } from "@/components/checkout/LockGlyph";
  * URL — read only to know a return happened, never trusted as
  * proof of payment; the verified status comes from the poll).
  *
- * Design (v7): Stripe/Paystack hosted-checkout craft in
+ * Design (v7): Paystack hosted-checkout craft in
  * PrimeMarket red + deep green on mint — merchant header and
  * amount summary in the deep-green panel (branded coin inline),
  * MoMo/Card/Bank tabs in the white form card, trust footer.
@@ -98,7 +98,6 @@ export default function CheckoutPage({
           id={id}
           cs={cs}
           isReturn={isReturn}
-          autoVerifyStored
           layout="split"
           onStartNew={(data) => {
             // A NEW payment session after this one completes (owner

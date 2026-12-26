@@ -51,13 +51,13 @@ export interface ProviderContext {
   readonly log: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
   /** Threaded into every log line, span and provider call. */
   readonly correlationId: string;
-  /** Adapter-specific pass-through metadata (e.g. Moolre OTP context). */
+  /** Adapter-specific pass-through metadata. */
   readonly meta?: Record<string, unknown>;
 }
 
 export interface PaymentProvider {
-  readonly key: string;              // 'nalo' | 'expresspay' | 'flutterwave'
-  readonly version: string;          // 'v1' | 'v4' — side-by-side, never in-place (§19.5)
+  readonly key: string;              // 'paystack' (the internal mock uses 'mock')
+  readonly version: string;          // 'v1' — side-by-side, never in-place (§19.5)
   readonly mode: 'test' | 'live';
   readonly capabilities: ProviderCapabilities;
 
@@ -77,9 +77,8 @@ export interface PaymentProvider {
   healthCheck(): Promise<HealthStatus>;
 
   /**
-   * Optional — only meaningful for gateways that support NGN ussd/bank
-   * transfer (currently Flutterwave only). Returns the numeric bank codes
-   * a checkout UI needs to build a bank picker for `ussd` charges, since
+   * Optional — bank list for a checkout bank picker. Returns the
+   * numeric bank codes a checkout UI needs, since
    * asking a customer to type their own bank's code from memory is not
    * realistic. Adapters without NGN support simply omit this method
    * rather than implementing a stub that always throws — check for its

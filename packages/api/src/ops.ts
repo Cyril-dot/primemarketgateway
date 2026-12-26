@@ -56,6 +56,7 @@ interface PayoutRow {
   destination_name: string;
   destination_network: string | null;
   provider_ref: string | null;
+  provider_key: string | null;
   failure_reason: string | null;
   requested_at: string;
   completed_at: string | null;
@@ -82,6 +83,8 @@ function present(row: PayoutRow) {
       network: row.destination_network,
     },
     provider_ref: row.provider_ref,
+    // Historical gateway label, kept for rendering old records.
+    provider: row.provider_key ?? null,
     failure_reason: row.failure_reason,
     requested_at: row.requested_at,
     completed_at: row.completed_at,
@@ -125,7 +128,7 @@ export async function handleOpsRoutes(
              p.net_minor::text AS net_minor,
              p.currency,
              p.destination_account, p.destination_name, p.destination_network,
-             p.provider_ref, p.failure_reason, p.requested_at, p.completed_at
+             p.provider_ref, p.provider_key, p.failure_reason, p.requested_at, p.completed_at
       FROM payouts p
       JOIN merchants m ON m.id = p.merchant_id
       WHERE p.public_id = ${publicId}
@@ -144,7 +147,7 @@ export async function handleOpsRoutes(
              p.net_minor::text AS net_minor,
              p.currency,
              p.destination_account, p.destination_name, p.destination_network,
-             p.provider_ref, p.failure_reason, p.requested_at, p.completed_at
+             p.provider_ref, p.provider_key, p.failure_reason, p.requested_at, p.completed_at
       FROM payouts p
       JOIN merchants m ON m.id = p.merchant_id
       WHERE p.status = 'awaiting_code'::payout_status
@@ -182,7 +185,7 @@ export async function handleOpsRoutes(
       }
       await deps.sql`
         UPDATE payouts
-        SET status = 'processing'::payout_status, provider_key = 'blupay', updated_at = now()
+        SET status = 'processing'::payout_status, provider_key = COALESCE(provider_key, 'paystack'), updated_at = now()
         WHERE public_id = ${publicId} AND status = 'awaiting_code'::payout_status
       `;
       deps.log("info", "ops: payout transfer begun", { publicId });
@@ -259,7 +262,8 @@ export async function handleOpsRoutes(
           occurredAt: new Date(),
           amountMinor: BigInt(row.amount_minor),
           commissionMinor: BigInt(row.commission_minor),
-          providerKey: "blupay",
+          // Preserve the row's historical provider label.
+          providerKey: row.provider_key ?? "paystack",
         }));
       } catch (err) {
         deps.log("error", "ops: completion ledger write failed", { publicId, error: String(err) });

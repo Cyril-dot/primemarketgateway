@@ -35,8 +35,11 @@
  * dispatched. dispatchOne skips such a row at the top, recording
  * nothing, and findDueForDispatch excludes them from the sweep
  * outright. No new manual row can be created — the manual path was
- * removed with Payteller (owner order, 2026-11-27) and Yebeck
+ * removed with Payteller (owner order, 2026-11-27); Paystack
  * disbursements go through the normal approved → dispatch path.
+ * A payout pinned to a gateway removed since (2026-12-26) is
+ * likewise never re-routed: it stays pinned, dispatch records
+ * "no adapter registered", and a human resolves it.
  *
  * Same posture as every other money-moving call in this codebase: NEVER
  * retry a dispatch blind. A timeout means we don't know whether the
@@ -89,15 +92,14 @@
  * paced, never burst: the sweep waits between dispatches and stops at
  * once on a 429 instead of feeding every due payout into the throttle.
  *
- * DAILY DISPATCH CAP (2026-10-30, BluPay's 1000/day merchant limit):
- * dispatchOne holds — skipped, nothing recorded — once the count of
- * distinct payouts attempted today (Ghana day = UTC date) reaches
- * dailyDispatchCap (default 800, leaving headroom for collections,
- * which share the quota). The sweep breaks on the first cap skip, so
- * held payouts stay approved and due for the next day. The count is
- * distinct payouts, not raw provider requests (see
- * countDispatchedSince), so this is a soft guard; the BluPay limit
- * raise is still the real fix for volume above the quota.
+ * DAILY DISPATCH CAP (2026-10-30): dispatchOne holds — skipped,
+ * nothing recorded — once the count of distinct payouts attempted
+ * today (Ghana day = UTC date) reaches dailyDispatchCap (default
+ * 800, leaving headroom for collections, which share the
+ * provider quota). The sweep breaks on the first cap skip, so
+ * held payouts stay approved and due for the next day. The count
+ * is distinct payouts, not raw provider requests (see
+ * countDispatchedSince), so this is a soft guard.
  *
  * PAYOUTS PAUSE (migration 028; owner order, 2026-10-27 — the
  * dispatcher gate moved here from the withdrawals switch, so the
@@ -129,8 +131,7 @@
  * for the same approved rows and interleave at every await, but
  * the second sees 'held' and skips the row, and while it is
  * `processing` findDueForDispatch cannot return it at all.
- * Yebeck takes no reference or idempotency key on a disbursement,
- * so the claim is the only thing stopping two sends: the gateway
+ * The claim is the only thing stopping two sends: the gateway
  * cannot dedupe for us. A caller that finds the row already
  * claimed skips it; a pre-migration database degrades to the old
  * unclaimed flow (provider call, then markProcessing) with a loud
@@ -189,12 +190,11 @@ export interface PayoutDispatcherDeps {
   /** Used when a payout carries no provider_key of its own (manual payouts predate that column). */
   readonly defaultProviderKey: string;
   /**
-   * The active-gateway toggle (migration 027), read per dispatch:
-   * a payout with no recorded provider routes to the active gateway
-   * when registered, else the default. A payout WITH a recorded
-   * provider (a pin, or the gateway that already accepted it) always
-   * keeps it — a flip never reroutes in-flight work. Absent → the
-   * default always wins, exactly the pre-toggle behaviour.
+   * Healed gateway selector, read per dispatch: always 'paystack'
+   * (the only gateway since 2026-12-26; a saved legacy selection
+   * heals on read). A payout WITH a recorded provider (a pin, or
+   * the gateway that already accepted it) always keeps it — a
+   * historical pin is never rerouted. Absent → the default wins.
    */
   readonly getActiveGatewayKey?: () => Promise<string | null>;
   /**
@@ -224,29 +224,28 @@ export interface PayoutDispatcherDeps {
   readonly paystackPayoutsEnabled?: () => Promise<boolean>;
   /**
    * The provider send fee for a dispatch, in minor units, DEDUCTED
-   * from the sent amount (MojoPay move-fee pass-through; owner
-   * correction 2026-10-20 — the provider is instructed to send
-   * net − fee and the funding account is debited exactly the net).
-   * Defaults to @primemarketpay/db's providerSendFeeMinor
-   * (MOJOPAY_MOVE_FEE_BPS, default 150, on the MojoPay rail;
-   * hard-coded 150 on BluPay; 0 on any other rail).
+   * from the sent amount. Paystack's transfer fee is reported by
+   * the provider at settlement and never pre-deducted, so the
+   * schedule is 0; a fee stamped on a historical row is honoured
+   * as recorded. Defaults to @primemarketpay/db's
+   * providerSendFeeMinor (always 0).
    */
   readonly sendFeeMinorFor?: (providerKey: string, sentMinor: bigint) => bigint;
   /**
    * Pacing between consecutive dispatches inside one sweep (2026-10-26,
    * the 429 permanent fix): a sweep used to fire every due payout
-   * back-to-back, and a burst of BluPay cashouts inside seconds is
+   * back-to-back, and a burst of cashouts inside seconds is
    * exactly what trips the provider's rate limit. Default 2000ms —
    * 25 payouts take ~50s a sweep instead of ~2s. Overridable for
    * tests and for tuning if a provider's limit turns out tighter.
    */
   readonly dispatchIntervalMs?: number;
   /**
-   * Daily dispatch cap (2026-10-30, BluPay's 1000/day merchant limit):
-   * the sweep sends at most this many distinct payouts per Ghana day,
-   * then holds the rest for tomorrow instead of firing them into an
-   * exhausted quota. Default 800, keeping headroom for collections,
-   * which share the same BluPay quota but are customer-initiated and
+   * Daily dispatch cap (2026-10-30): the sweep sends at most this
+   * many distinct payouts per Ghana day, then holds the rest for
+   * tomorrow instead of firing them into an exhausted quota.
+   * Default 800, keeping headroom for collections, which share
+   * the same provider quota but are customer-initiated and
    * cannot be queued here. 0 disables the cap. The count is distinct
    * payouts attempted today (see countDispatchedSince), so it is a
    * soft guard, not an exact meter of provider requests.
@@ -310,8 +309,8 @@ export class PayoutDispatcher {
 
   /**
    * A provider rejection that means "try again later, nothing was sent":
-   * HTTP 429, surfaced by the BluPay/MojoPay adapters inside the message
-   * (`BluPay payout rejected: HTTP 429`), or the shared client's
+   * HTTP 429, surfaced by an adapter inside the message
+   * (`payout rejected: HTTP 429`), or the shared client's
    * PROVIDER_UNAVAILABLE (429 / 5xx / unreachable on a returned error).
    * A 429 is a pre-processing refusal — the request never ran — so a
    * backoff-scheduled retry is safe. This is deliberately NOT the
@@ -340,8 +339,8 @@ export class PayoutDispatcher {
    *                moved to `unknown` for a human to resolve.
    *
    * The one PROVIDER_ERROR that IS terminal: a 2xx response that
-   * reports the disbursement itself failed at initiation (Yebeck
-   * accepted the request and answered failed — see the adapter).
+   * reports the disbursement itself failed at initiation (the
+   * gateway accepted the request and answered failed).
    * A 2xx that returns no reference is AMBIGUOUS in the adapter, so
    * it never reaches this branch as PROVIDER_ERROR.
    */
@@ -496,19 +495,17 @@ export class PayoutDispatcher {
     return minutes * 60_000;
   }
 
-  /** The routing rule (migration 027): recorded pin → active gateway → default. */
+  /** The routing rule: recorded pin wins; unpinned → Paystack. */
   private async resolveProviderKey(payout: DispatchablePayout): Promise<string> {
     if (payout.providerKey) return payout.providerKey;
     const active = this.deps.getActiveGatewayKey
       ? await this.deps.getActiveGatewayKey().catch(() => null)
       : null;
-    // Yebeck supports payouts, so the active gateway routes here
-    // normally — no exclusion. A payout whose row already pins a
-    // collections-only provider (a legacy 'payteller' stamp, from
-    // before the gateway was removed) is NOT re-routed — it hits
-    // the capabilities check in dispatchOne and is recorded as
-    // skipped, so a human sees it instead of money going out on
-    // the wrong rail.
+    // Paystack is the only gateway, so unpinned payouts route
+    // there. A payout whose row already pins a removed historical
+    // provider returned above and is NOT re-routed — it records
+    // "no adapter registered" in dispatchOne, so a human sees it
+    // instead of money going out on the wrong rail.
     return resolveGatewayKey({
       activeGateway: active,
       isRegistered: (key) => this.deps.providers.has(key),
@@ -550,8 +547,7 @@ export class PayoutDispatcher {
     //   so the gateway already accepted a disbursement for it.
     //   pollProcessing owns it from here (re-query by that
     //   reference, mark paid/failed from the truth); dispatching
-    //   it again would pay the same payout twice, and Yebeck
-    //   takes no reference or idempotency key we could dedupe on.
+    //   it again would pay the same payout twice.
     //
     //   not_dispatchable — the row's status is not one the sweep
     //   ever sends (processing / unknown / paid / failed / ...): a
@@ -738,16 +734,13 @@ export class PayoutDispatcher {
     // and retries after backoff.
     // Account-name lookup (owner order, 2026-11-27 — ADVISORY-ONLY,
     // the payout-side twin of the 4b00f0a collection fix): when the
-    // provider exposes lookupAccountName (Yebeck), ask it for the
-    // destination's name and LOG the outcome, but NEVER hold the
-    // payout on it. A null answer (Yebeck 422 — no such account),
-    // a 2xx that names nobody, or a lookup that throws all proceed
-    // to dispatch — the disbursement itself is the final check:
-    // Yebeck validates the recipient at dispatch, so a dead
-    // destination is refused there by the provider, with no money
-    // moving. Providers without the method (BluPay, MoJoPay,
-    // mocks) skip this entirely: their own verification already
-    // ran at request time, or not at all.
+    // provider exposes lookupAccountName (Paystack), ask it for
+    // the destination's name and LOG the outcome, but NEVER hold
+    // the payout on it. A null answer (no such account), an answer
+    // that names nobody, or a lookup that throws all proceed to
+    // dispatch — the disbursement itself is the final check, and a
+    // dead destination is refused there with no money moving.
+    // Providers without the method (the internal mock) skip this.
     const lookupFn = (provider as unknown as {
       lookupAccountName?: (input: { type: 'momo' | 'bank'; network?: 'mtn' | 'telecel' | 'at'; bankCode?: string; accountNumber: string }) => Promise<string | null>;
     }).lookupAccountName;
@@ -790,9 +783,8 @@ export class PayoutDispatcher {
     // the row is `processing`, findDueForDispatch cannot return it,
     // so no other path can even see it as due.
     //
-    // Yebeck takes no reference or idempotency key on a
-    // disbursement (see the adapter header), so the claim is the
-    // only thing stopping two sends: the gateway cannot dedupe for
+    // The claim is the only thing stopping two sends: the gateway
+    // cannot dedupe for
     // us. A timed-out send is therefore never re-issued — the row
     // goes to `unknown`, where pollProcessing re-queries it by
     // provider_ref, and a row with no reference at all waits for a
@@ -848,7 +840,7 @@ export class PayoutDispatcher {
         payoutId: payout.publicId, providerKey, error: result.error.code, attempts: payout.dispatchAttempts + 1,
       });
       if (this.isRateLimited(result.error)) {
-        // The rate-limit check runs FIRST: the old BluPay 429 arrives
+        // The rate-limit check runs FIRST: a 429 may arrive
         // as PROVIDER_ERROR with 'HTTP 429' in the message, and the
         // 2026-10-26 fix (defer, retry after backoff) must keep
         // winning for it — classification below would otherwise read
@@ -960,7 +952,7 @@ export class PayoutDispatcher {
     // the initiation entry below splits it out of the net into
     // fee_revenue, itemised in its metadata and stamped on the
     // payout row. The field is only passed when non-zero, so a
-    // BluPay entry is byte-identical to before.
+    // entry is byte-identical to before.
     // Payout-account disbursements debit merchant_payout (the commission
     // was taken at the move); admin direct withdrawals debit the
     // platform's own equity in the float (no merchant is involved);
@@ -1021,13 +1013,13 @@ export class PayoutDispatcher {
       }
     }
 
-    // Some adapters (mock, some Moolre flows [VERIFY]) confirm success
+    // Some adapters (the internal mock) confirm success
     // synchronously on the initiate call itself. Most report `processing`
     // and settle via callback/poll, exactly like a collection.
     if (result.value.status === 'succeeded') {
       await this.deps.payouts.markPaid(payout.id);
       // Settlement reporting: the fee the provider itself states
-      // (Yebeck's disbursement response) is stamped on the row
+      // (the transfer response) is stamped on the row
       // now that the payout is paid — never hard-coded, never
       // re-deducted. Stamping only on the paid branch keeps the
       // failure reversal exact: a failed payout never carries a

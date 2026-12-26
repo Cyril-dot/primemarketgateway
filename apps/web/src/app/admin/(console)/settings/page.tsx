@@ -6,23 +6,10 @@ import { api } from "@/lib/api";
 import { demoSettings } from "@/components/admin/demo";
 import {
   BTN_GHOST, BTN_PRIMARY, DemoBanner, DemoTag, ErrorState, IconAlert,
-  IconBank, IconCard, IconCheck, IconPhone, IconRefresh, Notice, PageHeader,
+  IconBank, IconCard, IconCheck, IconPhone, IconRefresh, IconSend, Notice, PageHeader,
   Pill, SectionCard, SkeletonRows, Toggle, classifyAdminError, hintCls,
   inputCls, labelCls,
 } from "@/components/admin/ui";
-
-interface YebeckView {
-  configured: boolean;
-  api_key_masked: string | null;
-  callback_token_masked: string | null;
-  webhook_url: string | null;
-  updated_at: string | null;
-  environment: string;
-  ingress_token_env_set: boolean;
-  ingress_token_matches_env: boolean | null;
-  max_disbursement_minor: number;
-  max_withdrawal_minor: number;
-}
 
 interface PlatformSettings {
   active_gateway?: string;
@@ -75,89 +62,78 @@ interface PayoutReadiness {
   reason: string | null;
 }
 
-interface SweepWalletView {
-  id: string;
-  admin_user_id: string;
-  admin_name: string;
-  destination_kind: "mobile_money" | "bank";
-  account_number: string;
-  network: string | null;
-  bank_code: string | null;
-  account_name: string;
-  created_at: string;
-}
-
-interface SweepSettingsView {
-  threshold_minor: string;
-  wallets: SweepWalletView[];
-}
-
-interface TestResult {
-  ok: boolean;
-  environment: string;
-  status: number | null;
-  message: string;
-}
-
-interface ReloadResult {
-  ok: boolean;
-  registered: boolean;
-  source: string;
-  error?: string;
-  environment: string;
-}
-
 const SECTIONS = [
   { id: "routing", label: "Gateway routing" },
-  { id: "credentials", label: "Yebeck credentials" },
   { id: "paystack", label: "Paystack gateway" },
-  { id: "webhook", label: "Webhook URL" },
-  { id: "connection", label: "Connection test" },
   { id: "fees", label: "Fees & commissions" },
   { id: "platform", label: "Platform toggles" },
-  { id: "sweep", label: "Auto-sweep" },
 ];
 
+/** A Paystack view with every field present, whatever the backend
+ *  version sent. Missing fields read as not configured / off —
+ *  the panel renders plainly instead of crashing. */
+const EMPTY_PAYSTACK: PaystackView = {
+  configured: false, secret_key_masked: null, public_key_masked: null,
+  webhook_secret_masked: null, callback_token_masked: null, mode: null,
+  momo_enabled: false, card_enabled: false, bank_enabled: false,
+  payouts_enabled: false, webhook_url: null, updated_at: null,
+  registered: false, ingress_token_env_set: false, ingress_token_matches_env: null,
+};
+
+function normalizePaystack(raw: Partial<PaystackView> | null | undefined): PaystackView {
+  const r = raw ?? {};
+  return {
+    ...EMPTY_PAYSTACK,
+    ...r,
+    configured: r.configured === true,
+    mode: r.mode === "live" ? "live" : r.mode === "test" ? "test" : null,
+    momo_enabled: r.momo_enabled === true,
+    card_enabled: r.card_enabled === true,
+    bank_enabled: r.bank_enabled === true,
+    payouts_enabled: r.payouts_enabled === true,
+    registered: r.registered === true,
+    ingress_token_env_set: r.ingress_token_env_set === true,
+  };
+}
+
+/** Routing values from any backend version: only Paystack (or off)
+ *  is a live choice now. A legacy value stored by an older backend
+ *  reads as off here — the method stays disabled with a plain
+ *  message until Paystack is selected, never silently substituted. */
+const routingValue = (v: string | null | undefined): "paystack" | null =>
+  v === "paystack" ? "paystack" : null;
+
 /**
- * Platform settings (v7).
+ * Platform settings — Paystack is the only gateway.
  *
- * Yebeck gateway credentials, the active gateway, payout limits,
- * the webhook URL, fees, platform toggles and auto-sweep.
- * Admin-only on the API (guard("*") on every endpoint here), so a
- * non-admin hitting this page gets a 401/403 from the backend and
- * sees the access message below instead of the form — same pattern
- * as the payouts page, no separate client-side auth scheme.
+ * Gateway routing is Paystack-or-off per method (MoMo direct push,
+ * card hosted, bank hosted, payouts by transfer). The Paystack
+ * panel holds the keys (masked, never round-tripped: an empty
+ * secret field on save keeps the stored one), the per-method
+ * switches, Test connection, the webhook URL to paste into
+ * Paystack, and the ready-for-disbursement payout gate — pending
+ * money never pays out. Fees and platform toggles sit below.
  *
- * Secrets are masked on read (•••• + last 4) and never round-trip:
- * an empty secret field on save means "keep the stored one", and
- * the API rejects a masked value outright, so the form never sends
- * the display value back. The show/hide toggle reveals only what
- * the operator just typed, never the stored secret.
- *
- * Honesty notes: routing is one active gateway today (Yebeck or
- * BluPay) for mobile-money collections — card and bank have no
- * routing endpoint yet and say so. Platform commission rates are
- * admin-set here (migration 044): collection, withdrawal, customer
- * fee and payout platform fee save to /admin/settings/commission
- * and apply to new transactions immediately; settled money keeps
- * its stamped fees. Merchant-level commission is wired separately,
- * on the Merchants page.
+ * Defensive against older backend payloads: missing fields read
+ * as not configured / off, and a legacy routing value reads as
+ * off. Nothing here crashes on a partial payload, and no other
+ * gateway is ever substituted for a method that is off.
  */
 export default function SettingsPage() {
-  const [view, setView] = useState<YebeckView | null>(null);
-  const [activeGateway, setActiveGateway] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [activeGateway, setActiveGateway] = useState<"paystack" | null>(null);
   const [loadError, setLoadError] = useState<{ kind: "auth" | "forbidden" | "unreachable"; message: string } | null>(null);
   const [demo, setDemo] = useState(false);
 
-  const [cardGateway, setCardGateway] = useState<string | null>(null);
-  const [bankGateway, setBankGateway] = useState<string | null>(null);
+  const [cardGateway, setCardGateway] = useState<"paystack" | null>(null);
+  const [bankGateway, setBankGateway] = useState<"paystack" | null>(null);
   const [routingBusy, setRoutingBusy] = useState<string | null>(null);
   const [psView, setPsView] = useState<PaystackView | null>(null);
   const [psSecret, setPsSecret] = useState("");
   const [showPsSecret, setShowPsSecret] = useState(false);
   const [psPublic, setPsPublic] = useState("");
   const [psWebhookSecret, setPsWebhookSecret] = useState("");
-  const [psToggles, setPsToggles] = useState({ momo_enabled: true, card_enabled: true, bank_enabled: true, payouts_enabled: true });
+  const [psToggles, setPsToggles] = useState({ momo_enabled: false, card_enabled: false, bank_enabled: false, payouts_enabled: false });
   const [psSaving, setPsSaving] = useState(false);
   const [psTesting, setPsTesting] = useState(false);
   const [psReloading, setPsReloading] = useState(false);
@@ -175,20 +151,7 @@ export default function SettingsPage() {
   const [payoutBusy, setPayoutBusy] = useState(false);
   const [payoutResult, setPayoutResult] = useState<{ ok: boolean; text: string } | null>(null);
   const payoutAmountMinor = Math.round(Number(payoutAmount || 0) * 100);
-
-  const [apiKey, setApiKey] = useState("");
-  const [showApiKey, setShowApiKey] = useState(false);
-  // Payout limits, in GH₵ as typed (the API stores minor units).
-  const [maxDisbursement, setMaxDisbursement] = useState("");
-  const [maxWithdrawal, setMaxWithdrawal] = useState("");
-
-  const [saving, setSaving] = useState(false);
-  const [reloading, setReloading] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [toggling, setToggling] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [note, setNote] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
-  const [testResult, setTestResult] = useState<TestResult | null>(null);
 
   // Platform toggles — same /admin/settings PATCH the Payouts
   // page uses for withdrawals_enabled / payouts_enabled.
@@ -207,39 +170,28 @@ export default function SettingsPage() {
   const [feesSaving, setFeesSaving] = useState(false);
   const [feesNote, setFeesNote] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
-  // Auto-sweep (owner order, 2026-11-27): the platform float out
-  // of the gateway to an admin wallet at the threshold.
-  const [sweep, setSweep] = useState<SweepSettingsView | null>(null);
-  const [sweepThreshold, setSweepThreshold] = useState("");
-  const [walletKind, setWalletKind] = useState<"mobile_money" | "bank">("mobile_money");
-  const [walletAccount, setWalletAccount] = useState("");
-  const [walletNetwork, setWalletNetwork] = useState<"MTN" | "TELECEL" | "AIRTELTIGO">("MTN");
-  const [walletBankCode, setWalletBankCode] = useState("");
-  const [walletName, setWalletName] = useState("");
-  const [savingSweep, setSavingSweep] = useState(false);
-  const [savingWallet, setSavingWallet] = useState(false);
-  const [removingWallet, setRemovingWallet] = useState(false);
-
   const load = useCallback(() => {
-    api<YebeckView>("/admin/settings/yebeck")
+    api<PlatformSettings>("/admin/settings")
       .then((r) => {
-        setView(r);
+        setActiveGateway(routingValue(r?.active_gateway));
+        setCardGateway(routingValue(r?.card_gateway));
+        setBankGateway(routingValue(r?.bank_gateway));
+        setWdEnabled(r?.withdrawals_enabled !== false);
+        setPoEnabled(r?.payouts_enabled !== false);
         setDemo(false);
         setLoadError(null);
-        setApiKey("");
-        setMaxDisbursement(String((r.max_disbursement_minor ?? 1000000) / 100));
-        setMaxWithdrawal(String((r.max_withdrawal_minor ?? 1000000) / 100));
+        setLoaded(true);
       })
       .catch((e) => {
         const c = classifyAdminError(e);
         setLoadError(c);
+        setLoaded(true);
         if (c.kind === "unreachable") {
           const d = demoSettings();
-          setView(d.view);
-          setActiveGateway(d.activeGateway);
-          setCardGateway(d.cardGateway);
-          setBankGateway(d.bankGateway);
-          setPsView(d.paystack);
+          setActiveGateway(routingValue(d.activeGateway));
+          setCardGateway(routingValue(d.cardGateway));
+          setBankGateway(routingValue(d.bankGateway));
+          setPsView(normalizePaystack(d.paystack));
           setPsToggles({
             momo_enabled: d.paystack.momo_enabled,
             card_enabled: d.paystack.card_enabled,
@@ -250,142 +202,52 @@ export default function SettingsPage() {
           setReadiness(d.paystackReadiness);
           setWdEnabled(d.withdrawalsEnabled);
           setPoEnabled(d.payoutsEnabled);
-          setSweep(d.sweep);
-          setSweepThreshold(String(Number(d.sweep.threshold_minor) / 100));
-          setMaxDisbursement(String(d.view.max_disbursement_minor / 100));
-          setMaxWithdrawal(String(d.view.max_withdrawal_minor / 100));
           setDemo(true);
         } else {
-          setView(null);
           setDemo(false);
         }
       });
-    api<PlatformSettings>("/admin/settings")
-      .then((r) => {
-        setActiveGateway(r.active_gateway ?? "blupay");
-        setCardGateway(r.card_gateway ?? null);
-        setBankGateway(r.bank_gateway ?? null);
-        setWdEnabled(r.withdrawals_enabled !== false);
-        setPoEnabled(r.payouts_enabled !== false);
-      })
-      .catch(() => {
-        // Demo values (set above) survive; live failures leave
-        // the toggles unknown rather than guessed.
-        setActiveGateway((prev) => prev);
-      });
     api<PaystackView>("/admin/settings/paystack")
       .then((r) => {
-        setPsView(r);
+        const view = normalizePaystack(r);
+        setPsView(view);
         setPsToggles({
-          momo_enabled: r.momo_enabled,
-          card_enabled: r.card_enabled,
-          bank_enabled: r.bank_enabled,
-          payouts_enabled: r.payouts_enabled,
+          momo_enabled: view.momo_enabled,
+          card_enabled: view.card_enabled,
+          bank_enabled: view.bank_enabled,
+          payouts_enabled: view.payouts_enabled,
         });
       })
       .catch(() => {
-        setPsView((prev) => prev);
+        // Older backend / endpoint missing: the panel shows plain
+        // "not configured" instead of spinning or crashing. Demo
+        // values, when set, survive.
+        setPsView((prev) => prev ?? EMPTY_PAYSTACK);
       });
     api<{ collection_fee_percent: number; withdrawal_commission_percent: number; customer_fee_percent: number; payout_platform_fee_percent: number }>("/admin/settings/commission")
       .then((r) => {
-        const fmt = (n: number) => String(Number(n.toFixed(2)));
-        const loaded = {
-          collection: fmt(r.collection_fee_percent),
-          withdrawal: fmt(r.withdrawal_commission_percent),
-          customer: fmt(r.customer_fee_percent),
-          payoutPlatform: fmt(r.payout_platform_fee_percent),
+        const fmt = (n: number) => String(Number((Number(n) || 0).toFixed(2)));
+        const loadedFees = {
+          collection: fmt(r?.collection_fee_percent),
+          withdrawal: fmt(r?.withdrawal_commission_percent),
+          customer: fmt(r?.customer_fee_percent),
+          payoutPlatform: fmt(r?.payout_platform_fee_percent),
         };
-        setCollectionFee(loaded.collection);
-        setWithdrawalFee(loaded.withdrawal);
-        setCustomerFee(loaded.customer);
-        setPayoutPlatformFee(loaded.payoutPlatform);
-        setSavedFees(loaded);
+        setCollectionFee(loadedFees.collection);
+        setWithdrawalFee(loadedFees.withdrawal);
+        setCustomerFee(loadedFees.customer);
+        setPayoutPlatformFee(loadedFees.payoutPlatform);
+        setSavedFees(loadedFees);
       })
       .catch(() => {
         // Demo/default values survive; a live failure leaves the
         // last known rates on screen rather than guessed ones.
       });
-    api<SweepSettingsView>("/admin/settings/sweep")
-      .then((r) => {
-        setSweep(r);
-        setSweepThreshold(String(Number(r.threshold_minor ?? 500000) / 100));
-      })
-      .catch(() => {
-        setSweep((prev) => prev);
-      });
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
-  async function save() {
-    setNote(null);
-    setTestResult(null);
-    if (!view?.configured && !apiKey) {
-      setNote({ tone: "error", text: "First save needs the live API key." });
-      return;
-    }
-    const disbursementMinor = maxDisbursement.trim() === "" ? undefined : Math.round(Number(maxDisbursement) * 100);
-    const withdrawalMinor = maxWithdrawal.trim() === "" ? undefined : Math.round(Number(maxWithdrawal) * 100);
-    for (const [label, v] of [["Max disbursement", disbursementMinor], ["Max withdrawal", withdrawalMinor]] as const) {
-      if (v !== undefined && (!Number.isInteger(v) || v < 0)) {
-        setNote({ tone: "error", text: `${label} must be a non-negative amount in GH₵.` });
-        return;
-      }
-    }
-    setSaving(true);
-    try {
-      const body: Record<string, string | number> = {};
-      if (apiKey) body.api_key = apiKey;
-      if (disbursementMinor !== undefined) body.max_disbursement_minor = disbursementMinor;
-      if (withdrawalMinor !== undefined) body.max_withdrawal_minor = withdrawalMinor;
-      const saved = await api<YebeckView>("/admin/settings/yebeck", {
-        method: "PUT",
-        body: JSON.stringify(body),
-      });
-      setView(saved);
-      setApiKey("");
-      setMaxDisbursement(String((saved.max_disbursement_minor ?? 1000000) / 100));
-      setMaxWithdrawal(String((saved.max_withdrawal_minor ?? 1000000) / 100));
-      setNote({ tone: "ok", text: "Yebeck credentials saved. Applying them now…" });
-      await reload();
-    } catch (e) {
-      setNote({ tone: "error", text: (e as Error).message });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function reload() {
-    setReloading(true);
-    try {
-      const r = await api<ReloadResult>("/admin/settings/yebeck/reload", { method: "POST" });
-      setNote({
-        tone: r.ok ? "ok" : "error",
-        text: r.ok
-          ? `Yebeck is live with the saved credentials (source: ${r.source}, ${r.environment}).`
-          : `Reload did not register Yebeck${r.error ? `: ${r.error}` : "."}`,
-      });
-    } catch (e) {
-      setNote({ tone: "error", text: (e as Error).message });
-    } finally {
-      setReloading(false);
-    }
-  }
-
-  async function testConnection() {
-    setTestResult(null);
-    setTesting(true);
-    try {
-      const r = await api<TestResult>("/admin/settings/yebeck/test", { method: "POST" });
-      setTestResult(r);
-    } catch (e) {
-      setTestResult({ ok: false, environment: view?.environment ?? "test", status: null, message: (e as Error).message });
-    } finally {
-      setTesting(false);
-    }
-  }
-
-  async function setGatewayRouting(field: "active_gateway" | "card_gateway" | "bank_gateway", value: string | null) {
+  async function setGatewayRouting(field: "active_gateway" | "card_gateway" | "bank_gateway", value: "paystack" | null) {
     if (demo) return;
     setRoutingBusy(field);
     try {
@@ -396,9 +258,8 @@ export default function SettingsPage() {
       if (field === "active_gateway") setActiveGateway(value);
       if (field === "card_gateway") setCardGateway(value);
       if (field === "bank_gateway") setBankGateway(value);
-      const label = field === "active_gateway" ? "Mobile money + payouts" : field === "card_gateway" ? "Card" : "Bank";
-      const name = value === null ? "Not enabled" : value === "paystack" ? "Paystack" : value === "yebeck" ? "Yebeck" : value === "mojopay" ? "MojoPay" : "BluPay";
-      setNote({ tone: "ok", text: `${label} now routes via ${name}. Selected is active — never silently substituted.` });
+      const label = field === "active_gateway" ? "Mobile money" : field === "card_gateway" ? "Card" : "Bank";
+      setNote({ tone: "ok", text: value === "paystack" ? `${label} now routes via Paystack.` : `${label} is off — it stays disabled until Paystack is selected. No other gateway is substituted.` });
     } catch (e) {
       setNote({ tone: "error", text: (e as Error).message });
     } finally {
@@ -423,14 +284,14 @@ export default function SettingsPage() {
         "/admin/settings/paystack",
         { method: "PUT", body: JSON.stringify(body) },
       );
-      setPsView(saved);
+      setPsView(normalizePaystack(saved));
       setPsSecret("");
       setPsPublic("");
       setPsWebhookSecret("");
       setNote({
         tone: saved.registration?.registered ? "ok" : "warn",
         text: saved.registration?.registered
-          ? `Paystack keys saved and applied (${saved.mode ?? "test"} mode). Test the connection, then select Paystack in Gateway routing.`
+          ? `Paystack keys saved and applied (${saved.mode ?? "test"} mode). Test the connection, then switch each method on in Gateway routing.`
           : `Paystack keys saved, but registration needs attention${saved.registration?.error ? `: ${saved.registration.error}` : "."}`,
       });
     } catch (e) {
@@ -541,29 +402,6 @@ export default function SettingsPage() {
     }
   }
 
-  async function toggleGateway() {
-    if (activeGateway === null || demo) return;
-    const next = activeGateway === "yebeck" ? "blupay" : "yebeck";
-    setToggling(true);
-    try {
-      await api("/admin/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ active_gateway: next }),
-      });
-      setActiveGateway(next);
-      setNote({
-        tone: "ok",
-        text: next === "yebeck"
-          ? "Yebeck is now the active gateway — new collections and payouts go through Yebeck."
-          : "Yebeck is off — collections are back on BluPay.",
-      });
-    } catch (e) {
-      setNote({ tone: "error", text: (e as Error).message });
-    } finally {
-      setToggling(false);
-    }
-  }
-
   async function togglePlatform(key: "withdrawals_enabled" | "payouts_enabled", next: boolean) {
     if (demo) return;
     setPlatformBusy(key);
@@ -582,8 +420,8 @@ export default function SettingsPage() {
               ? "Withdrawals are open — merchants can request payouts again."
               : "Withdrawals paused — merchants can no longer request new payouts."
             : next
-              ? "Payout sending is open — approved gateway payouts will go out again."
-              : "Payout sending paused — approved gateway payouts will wait until it reopens.",
+              ? "Payout sending is open — approved Paystack payouts will go out again."
+              : "Payout sending paused — approved Paystack payouts will wait until it reopens.",
       });
     } catch (e) {
       setNote({ tone: "error", text: (e as Error).message });
@@ -592,94 +430,6 @@ export default function SettingsPage() {
     }
   }
 
-  async function saveSweepThreshold() {
-    setNote(null);
-    const minor = Math.round(Number(sweepThreshold) * 100);
-    if (!Number.isInteger(minor) || minor < 0) {
-      setNote({ tone: "error", text: "Sweep threshold must be a non-negative amount in GH₵." });
-      return;
-    }
-    setSavingSweep(true);
-    try {
-      const r = await api<{ threshold_minor: string }>("/admin/settings/sweep", {
-        method: "PUT",
-        body: JSON.stringify({ threshold_minor: minor }),
-      });
-      setSweep((prev) => (prev ? { ...prev, threshold_minor: r.threshold_minor } : prev));
-      setNote({ tone: "ok", text: `Auto-sweep threshold set to GH₵${minor / 100}.` });
-    } catch (e) {
-      setNote({ tone: "error", text: (e as Error).message });
-    } finally {
-      setSavingSweep(false);
-    }
-  }
-
-  async function saveSweepWallet() {
-    setNote(null);
-    setSavingWallet(true);
-    try {
-      const r = await api<{ wallet: SweepWalletView }>("/admin/settings/sweep/wallet", {
-        method: "POST",
-        body: JSON.stringify({
-          destination_kind: walletKind,
-          account_number: walletAccount.trim(),
-          network: walletKind === "mobile_money" ? walletNetwork : undefined,
-          bank_code: walletKind === "bank" ? walletBankCode.trim() : undefined,
-          account_name: walletName.trim() || undefined,
-        }),
-      });
-      setSweep((prev) => {
-        if (!prev) return prev;
-        const rest = prev.wallets.filter((w) => w.admin_user_id !== r.wallet.admin_user_id);
-        return { ...prev, wallets: [...rest, r.wallet] };
-      });
-      setWalletAccount("");
-      setWalletBankCode("");
-      setWalletName("");
-      setNote({ tone: "ok", text: `Sweep wallet saved for ${r.wallet.admin_name} — ${r.wallet.account_name}.` });
-    } catch (e) {
-      setNote({ tone: "error", text: (e as Error).message });
-    } finally {
-      setSavingWallet(false);
-    }
-  }
-
-  async function removeSweepWallet() {
-    setNote(null);
-    setRemovingWallet(true);
-    try {
-      await api<{ deleted: boolean }>("/admin/settings/sweep/wallet", { method: "DELETE" });
-      load();
-      setNote({ tone: "ok", text: "Your sweep wallet was removed. Sweeps rotate over the wallets that remain." });
-    } catch (e) {
-      setNote({ tone: "error", text: (e as Error).message });
-    } finally {
-      setRemovingWallet(false);
-    }
-  }
-
-  async function copyWebhookUrl() {
-    if (!view?.webhook_url) return;
-    try {
-      await navigator.clipboard.writeText(view.webhook_url);
-    } catch {
-      // Clipboard API unavailable (non-secure context): select the
-      // text instead so the operator can copy it by hand.
-      const el = document.getElementById("yebeck-webhook-url");
-      if (el) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-      }
-      return;
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }
-
-  const yebeckActive = activeGateway === "yebeck";
   const feesDirty =
     collectionFee !== savedFees.collection ||
     withdrawalFee !== savedFees.withdrawal ||
@@ -749,7 +499,7 @@ export default function SettingsPage() {
           </>
         }
       >
-        Gateway routing, Paystack + Yebeck credentials, payout limits, fees, platform toggles and auto-sweep.
+        Paystack only: routing per method, keys, webhook, fees and platform toggles.
       </PageHeader>
 
       {demo && loadError && <DemoBanner detail={loadError.message} onRetry={load} />}
@@ -763,13 +513,13 @@ export default function SettingsPage() {
           signIn={loadError.kind === "auth"}
           onRetry={load}
         />
-      ) : view === null ? (
+      ) : !loaded ? (
         <SkeletonRows n={4} />
       ) : (
         <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[200px_minmax(0,1fr)] gap-5 sm:gap-6 items-start">
           {/* Section sub-nav (desktop rail, phone chip row) */}
           <nav aria-label="Settings sections" className="lg:sticky lg:top-24">
-            <div className="flex lg:grid gap-1.5 overflow-x-auto lg:overflow-visible pb-1 lg:pb-0 -mx-1 px-1">
+            <div className="flex flex-wrap lg:grid gap-1.5 pb-1 lg:pb-0">
               {SECTIONS.map((s) => (
                 <a
                   key={s.id}
@@ -783,14 +533,14 @@ export default function SettingsPage() {
           </nav>
 
           <div className="grid grid-cols-[minmax(0,1fr)] gap-5 sm:gap-6 min-w-0">
-            {/* ── Gateway routing ─────────────────────────────── */}
+            {/* ── Gateway routing — Paystack only, per method ── */}
             <SectionCard
               id="settings-routing"
               title="Gateway routing"
-              sub="Select the gateway per method. Selected is active — never silently substituted. No usable keys means the method is disabled with a plain message."
+              sub="Paystack is the only gateway. Each method is Paystack or off — an off or unconfigured method stays disabled with a plain message, never substituted."
               actions={
-                <Pill tone="mint" dot>
-                  {activeGateway === null ? "Unknown" : `${activeGateway === "paystack" ? "Paystack" : activeGateway === "yebeck" ? "Yebeck" : activeGateway === "mojopay" ? "MojoPay" : "BluPay"} active`}
+                <Pill tone={psView?.configured ? "mint" : "warn"} dot>
+                  {psView?.configured ? `Paystack ${psView.mode ?? ""} configured`.trim() : "Paystack not configured"}
                 </Pill>
               }
             >
@@ -798,40 +548,30 @@ export default function SettingsPage() {
                 {([
                   {
                     field: "active_gateway" as const,
-                    label: "Mobile money + payouts",
-                    sub: activeGateway === "paystack"
-                      ? "Direct MoMo push via Paystack; payouts by Paystack transfer."
-                      : activeGateway === "yebeck"
-                        ? "Direct MoMo prompt via Yebeck; payouts automatic."
-                        : "Collections and payouts ride the selected gateway.",
+                    label: "Mobile money",
+                    sub: activeGateway === "paystack" && psToggles.momo_enabled
+                      ? "Direct MoMo push via Paystack — prompt straight to the customer's phone."
+                      : "Off — select Paystack and switch MoMo on below to take MoMo payments.",
                     icon: <IconPhone size={19} />,
-                    value: activeGateway ?? "blupay",
-                    options: [
-                      ["blupay", "BluPay"],
-                      ["mojopay", "MojoPay"],
-                      ["yebeck", "Yebeck"],
-                      ["paystack", "Paystack"],
-                    ] as Array<[string, string]>,
+                    value: activeGateway ?? "",
                   },
                   {
                     field: "card_gateway" as const,
                     label: "Card",
-                    sub: cardGateway === "paystack"
+                    sub: cardGateway === "paystack" && psToggles.card_enabled
                       ? "Hosted Paystack checkout, card channel."
-                      : "Not enabled — select Paystack to turn card charging on.",
+                      : "Off — select Paystack and switch Card on below to take card payments.",
                     icon: <IconCard size={19} />,
                     value: cardGateway ?? "",
-                    options: [["", "Not enabled"], ["paystack", "Paystack"]] as Array<[string, string]>,
                   },
                   {
                     field: "bank_gateway" as const,
                     label: "Bank transfer",
-                    sub: bankGateway === "paystack"
+                    sub: bankGateway === "paystack" && psToggles.bank_enabled
                       ? "Hosted Paystack checkout, bank transfer channel."
-                      : "Not enabled — select Paystack to turn bank charging on.",
+                      : "Off — select Paystack and switch Bank on below to take bank payments.",
                     icon: <IconBank size={19} />,
                     value: bankGateway ?? "",
-                    options: [["", "Not enabled"], ["paystack", "Paystack"]] as Array<[string, string]>,
                   },
                 ]).map((row) => (
                   <div key={row.field} className="flex items-center gap-3.5 rounded-2xl border border-[#0A7C42]/35 bg-[#EAF4EE]/60 px-4 py-3.5 flex-wrap">
@@ -846,111 +586,37 @@ export default function SettingsPage() {
                       aria-label={`${row.label} gateway`}
                       value={row.value}
                       disabled={demo || routingBusy === row.field}
-                      onChange={(e) => void setGatewayRouting(row.field, e.target.value === "" ? null : e.target.value)}
+                      onChange={(e) => void setGatewayRouting(row.field, e.target.value === "paystack" ? "paystack" : null)}
                       className="shrink-0 rounded-full border border-[#0A7C42]/40 bg-white px-3.5 py-2 text-[0.87rem] font-semibold text-[#052E22] outline-none focus:border-[#0A7C42]"
                     >
-                      {row.options.map(([value, label]) => (
-                        <option key={value || "none"} value={value}>{label}</option>
-                      ))}
+                      <option value="">Not enabled</option>
+                      <option value="paystack">Paystack</option>
                     </select>
                   </div>
                 ))}
-              </div>
-            </SectionCard>
-
-            {/* ── Credentials ─────────────────────────────────── */}
-            <SectionCard
-              id="settings-credentials"
-              title="Yebeck credentials"
-              sub="From Yebeck Settings — the live API key. Secrets are stored encrypted and shown masked — leave a secret empty to keep the stored one."
-              actions={
-                <span className="flex w-full min-w-0 max-w-full gap-2 flex-wrap">
-                  <Pill tone={view.configured ? "mint" : "warn"} dot>
-                    {view.configured ? "Configured" : "Not configured"}
+                <div className="flex items-center gap-3.5 rounded-2xl border border-[#0A7C42]/35 bg-[#EAF4EE]/60 px-4 py-3.5 flex-wrap">
+                  <span className="grid place-items-center h-10 w-10 rounded-xl bg-[#052E22] text-[#6CE9A6] shrink-0">
+                    <IconSend size={19} />
+                  </span>
+                  <div className="flex-1 min-w-[min(100%,200px)]">
+                    <p className="font-semibold text-[0.94rem] text-[#0C1210]">Payouts</p>
+                    <p className="text-[0.82rem] text-[#5B6B61] leading-relaxed">
+                      {psToggles.payouts_enabled
+                        ? "Paystack transfer to merchant MoMo / bank, only from ready-for-disbursement money."
+                        : "Off — switch Payouts on in the Paystack panel below and save."}
+                    </p>
+                  </div>
+                  <Pill tone={psToggles.payouts_enabled ? "mint" : "neutral"} dot>
+                    {psToggles.payouts_enabled ? "Paystack" : "Not enabled"}
                   </Pill>
-                  {view.environment && <Pill tone="neutral">{view.environment}</Pill>}
-                </span>
-              }
-            >
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="grid gap-1.5 min-w-0 sm:col-span-2">
-                  <span className={labelCls}>API key</span>
-                  <span className="flex gap-2">
-                    <input
-                      type={showApiKey ? "text" : "password"}
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      placeholder={view.api_key_masked ?? "Paste the full API key"}
-                      autoComplete="off"
-                      disabled={demo}
-                      className={`${inputCls} type-mono min-w-0 flex-1`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowApiKey((v) => !v)}
-                      disabled={demo}
-                      className={`${BTN_GHOST} shrink-0`}
-                    >
-                      {showApiKey ? "Hide" : "Show"}
-                    </button>
-                  </span>
-                  {view.api_key_masked && (
-                    <span className="type-mono text-[0.72rem] text-[#7A8A80]">Stored: {view.api_key_masked}</span>
-                  )}
-                  <span className={hintCls}>
-                    Show reveals only what you just typed — the stored secret is never sent back to this page.
-                  </span>
-                </label>
-                <label className="grid gap-1.5 min-w-0">
-                  <span className={labelCls}>Max disbursement (GH₵)</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={maxDisbursement}
-                    onChange={(e) => setMaxDisbursement(e.target.value)}
-                    placeholder="10000"
-                    autoComplete="off"
-                    disabled={demo}
-                    className={`${inputCls} type-mono`}
-                  />
-                  <span className={hintCls}>Largest single payout the gateway will send.</span>
-                </label>
-                <label className="grid gap-1.5 min-w-0">
-                  <span className={labelCls}>Max withdrawal (GH₵)</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={maxWithdrawal}
-                    onChange={(e) => setMaxWithdrawal(e.target.value)}
-                    placeholder="10000"
-                    autoComplete="off"
-                    disabled={demo}
-                    className={`${inputCls} type-mono`}
-                  />
-                  <span className={hintCls}>Largest single merchant withdrawal request.</span>
-                </label>
+                </div>
               </div>
-
-              <div className="flex gap-2 flex-wrap mt-5">
-                <button onClick={() => void save()} disabled={saving || demo} className={BTN_PRIMARY}>
-                  {saving ? "Saving…" : "Save credentials"}
-                </button>
-                <button
-                  onClick={() => void reload()}
-                  disabled={reloading || !view.configured || demo}
-                  className={BTN_GHOST}
-                >
-                  {reloading ? "Applying…" : "Apply saved credentials now"}
-                </button>
-              </div>
-              <p className="text-[0.8rem] text-[#7A8A80] mt-3 max-w-[68ch] leading-relaxed">
-                Saving applies the credentials automatically. “Apply saved credentials now” rebuilds
-                the Yebeck adapter from the stored keys without a redeploy.
-                {view.updated_at && <> Last saved {new Date(view.updated_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.</>}
-                {demo && <> Demo preview — saving is disabled.</>}
-              </p>
+              {!psView?.configured && (
+                <p className="text-[0.85rem] text-[#7A5510] bg-[#FBF3DF] border border-[#E8A13A]/55 rounded-2xl px-4 py-3 mt-3 leading-relaxed">
+                  Paystack keys are not saved yet, so every method above stays disabled at checkout
+                  until keys are saved and tested below. Nothing is substituted.
+                </p>
+              )}
             </SectionCard>
 
             {/* ── Paystack gateway ────────────────────────────── */}
@@ -1103,7 +769,7 @@ export default function SettingsPage() {
                   <li><span className="type-mono text-[#6CE9A6]">1</span> Paste test secret + public keys above, save.</li>
                   <li><span className="type-mono text-[#6CE9A6]">2</span> Test connection — Paystack balance answers.</li>
                   <li><span className="type-mono text-[#6CE9A6]">3</span> Paste the webhook URL into Paystack, save there.</li>
-                  <li><span className="type-mono text-[#6CE9A6]">4</span> Select Paystack per method in Gateway routing.</li>
+                  <li><span className="type-mono text-[#6CE9A6]">4</span> Select Paystack per method in Gateway routing and switch each method on.</li>
                   <li><span className="type-mono text-[#6CE9A6]">5</span> Small test payment + payout, then swap to live keys.</li>
                 </ol>
                 <p className="text-[0.8rem] text-white/60 leading-relaxed mt-3">
@@ -1158,7 +824,7 @@ export default function SettingsPage() {
                       ))}
                     </div>
                     <p className="text-[0.82rem] text-[#5B6B61] mt-2.5">
-                      {readiness.merchant.name} · {readiness.mode} mode
+                      {readiness.merchant?.name ?? payoutMerchantId} · {readiness.mode ?? "test"} mode
                       {readiness.reason ? ` — ${readiness.reason}` : " — payout is open."}
                     </p>
                     <div className="grid gap-3 sm:grid-cols-2 mt-4">
@@ -1219,78 +885,6 @@ export default function SettingsPage() {
                   </>
                 )}
               </div>
-            </SectionCard>
-
-            {/* ── Webhook URL ─────────────────────────────────── */}
-            <SectionCard
-              id="settings-webhook"
-              title="Webhook URL"
-              sub="Paste exactly this URL into Yebeck Settings as the webhook / callback URL. It is shown before any save when the ingress token is set in the environment."
-            >
-              {view.webhook_url ? (
-                <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap">
-                  <code
-                    id="yebeck-webhook-url"
-                    className="flex-1 min-w-0 type-mono text-[0.78rem] text-[#0C1210] bg-[#F8FAF8] border border-[#E3EBE5] rounded-xl px-3.5 py-3 break-all"
-                  >
-                    {view.webhook_url}
-                  </code>
-                  <button type="button" onClick={() => void copyWebhookUrl()} className={`${BTN_GHOST} shrink-0`}>
-                    {copied ? <><IconCheck size={14} /> Copied</> : "Copy"}
-                  </button>
-                </div>
-              ) : (
-                <p className="text-[0.87rem] text-[#5B6B61]">
-                  No webhook URL yet — set YEBECK_CALLBACK_TOKEN in the ingress env, or save the credentials first.
-                </p>
-              )}
-              {view.configured && view.ingress_token_matches_env === false && (
-                <p className="flex items-start gap-2 text-[0.86rem] leading-relaxed text-[#7A5510] bg-[#FBF3DF] border border-[#E8A13A]/55 rounded-2xl px-4 py-3 mt-3">
-                  <IconAlert size={16} className="shrink-0 mt-[1px]" />
-                  <span>
-                    Warning: the stored callback token does not match the ingress environment.
-                    Set YEBECK_CALLBACK_TOKEN in the ingress env and restart ingress, or
-                    Yebeck callbacks will be rejected.
-                  </span>
-                </p>
-              )}
-            </SectionCard>
-
-            {/* ── Connection test ─────────────────────────────── */}
-            <SectionCard
-              id="settings-connection"
-              title="Connection test"
-              sub="Checks the stored credentials against Yebeck (account balance). Nothing is charged."
-            >
-              <button
-                onClick={() => void testConnection()}
-                disabled={testing || !view.configured || demo}
-                className={BTN_GHOST}
-              >
-                {testing ? "Testing…" : "Test connection"}
-              </button>
-              {demo && (
-                <p className="text-[0.82rem] text-[#7A5510] mt-3">
-                  Demo preview — the test runs against the real gateway once the backend answers.
-                </p>
-              )}
-              {testResult && (
-                <p
-                  role="status"
-                  className={`flex items-start gap-2 text-[0.87rem] leading-relaxed rounded-2xl px-4 py-3 border mt-4 ${
-                    testResult.ok
-                      ? "bg-[#EAF4EE] border-[#0A7C42]/35 text-[#14532D]"
-                      : "bg-[#FDECEC] border-[#D92D20]/40 text-[#8F1D14]"
-                  }`}
-                >
-                  {testResult.ok ? <IconCheck size={16} className="shrink-0 mt-[1px]" /> : <IconAlert size={16} className="shrink-0 mt-[1px]" />}
-                  <span>
-                    {testResult.ok ? "Passed" : "Failed"} — {testResult.message}
-                    {testResult.environment ? ` (${testResult.environment})` : ""}
-                    {testResult.status !== null ? ` [HTTP ${testResult.status}]` : ""}
-                  </span>
-                </p>
-              )}
             </SectionCard>
 
             {/* ── Fees & commissions ──────────────────────────── */}
@@ -1418,7 +1012,7 @@ export default function SettingsPage() {
                   busy={platformBusy === "payouts_enabled"}
                   disabled={demo}
                   onToggle={(next) => void togglePlatform("payouts_enabled", next)}
-                  body="Approved gateway payouts go out on the sweep and instant dispatch. Pausing holds them safely — nothing is failed or lost."
+                  body="Approved Paystack payouts go out on instant dispatch. Pausing holds them safely — nothing is failed or lost."
                 />
               </div>
               {demo && (
@@ -1428,170 +1022,6 @@ export default function SettingsPage() {
               )}
             </SectionCard>
 
-            {/* ── Auto-sweep ──────────────────────────────────── */}
-            <SectionCard
-              id="settings-sweep"
-              title="Auto-sweep"
-              sub="The gateway is not trusted to hold platform money: whenever the Yebeck balance reaches the threshold, the full balance is sent to an admin wallet automatically — no commission, no fee. When both admins have a wallet set, sweeps alternate between them, first-set first."
-              actions={
-                <Pill tone={sweep && sweep.wallets.length > 0 ? "mint" : "warn"} dot>
-                  {sweep === null ? "Loading" : sweep.wallets.length > 0 ? "On" : "Off — no wallet set"}
-                </Pill>
-              }
-            >
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="grid gap-1.5 min-w-0">
-                  <span className={labelCls}>Sweep threshold (GH₵)</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={sweepThreshold}
-                    onChange={(e) => setSweepThreshold(e.target.value)}
-                    placeholder="5000"
-                    autoComplete="off"
-                    disabled={demo}
-                    className={`${inputCls} type-mono`}
-                  />
-                  <span className={hintCls}>Sweep when the Yebeck balance reaches this amount.</span>
-                </label>
-              </div>
-              <div className="flex gap-2 flex-wrap mt-4">
-                <button
-                  onClick={() => void saveSweepThreshold()}
-                  disabled={savingSweep || sweep === null || demo}
-                  className={BTN_PRIMARY}
-                >
-                  {savingSweep ? "Saving…" : "Save threshold"}
-                </button>
-                <Link href="/admin/sweep-log" className={BTN_GHOST}>
-                  View sweep log
-                </Link>
-              </div>
-
-              <div className="border-t border-[#E3EBE5] mt-6 pt-5">
-                <h3 className="type-display text-[0.98rem] text-[#0C1210]">Your sweep wallet</h3>
-                <p className="text-[0.83rem] text-[#5B6B61] mt-1 max-w-[62ch] leading-relaxed">
-                  Where your share of the sweep goes. The account name is verified against Yebeck when you save —
-                  a wallet that does not exist is refused.
-                </p>
-                <div className="grid gap-4 mt-4 sm:grid-cols-2">
-                  <label className="grid gap-1.5 min-w-0">
-                    <span className={labelCls}>Destination</span>
-                    <select
-                      value={walletKind}
-                      onChange={(e) => setWalletKind(e.target.value as "mobile_money" | "bank")}
-                      disabled={demo}
-                      className={inputCls}
-                    >
-                      <option value="mobile_money">Mobile Money</option>
-                      <option value="bank">Bank account</option>
-                    </select>
-                  </label>
-                  <label className="grid gap-1.5 min-w-0">
-                    <span className={labelCls}>
-                      {walletKind === "mobile_money" ? "MoMo number" : "Account number"}
-                    </span>
-                    <input
-                      value={walletAccount}
-                      onChange={(e) => setWalletAccount(e.target.value)}
-                      placeholder={walletKind === "mobile_money" ? "024 000 0000" : "0123456789"}
-                      autoComplete="off"
-                      disabled={demo}
-                      className={`${inputCls} type-mono`}
-                    />
-                  </label>
-                  {walletKind === "mobile_money" ? (
-                    <label className="grid gap-1.5 min-w-0">
-                      <span className={labelCls}>Network</span>
-                      <select
-                        value={walletNetwork}
-                        onChange={(e) => setWalletNetwork(e.target.value as "MTN" | "TELECEL" | "AIRTELTIGO")}
-                        disabled={demo}
-                        className={inputCls}
-                      >
-                        <option value="MTN">MTN</option>
-                        <option value="TELECEL">Telecel</option>
-                        <option value="AIRTELTIGO">AirtelTigo</option>
-                      </select>
-                    </label>
-                  ) : (
-                    <label className="grid gap-1.5 min-w-0">
-                      <span className={labelCls}>Bank code</span>
-                      <input
-                        value={walletBankCode}
-                        onChange={(e) => setWalletBankCode(e.target.value)}
-                        placeholder="300301"
-                        autoComplete="off"
-                        disabled={demo}
-                        className={`${inputCls} type-mono`}
-                      />
-                    </label>
-                  )}
-                  <label className="grid gap-1.5 min-w-0">
-                    <span className={labelCls}>Account name (optional — verified on save)</span>
-                    <input
-                      value={walletName}
-                      onChange={(e) => setWalletName(e.target.value)}
-                      placeholder="As registered with the network"
-                      autoComplete="off"
-                      disabled={demo}
-                      className={inputCls}
-                    />
-                  </label>
-                </div>
-                <div className="flex gap-2 flex-wrap mt-4">
-                  <button
-                    onClick={() => void saveSweepWallet()}
-                    disabled={savingWallet || !walletAccount.trim() || demo}
-                    className={BTN_PRIMARY}
-                  >
-                    {savingWallet ? "Saving…" : "Save my sweep wallet"}
-                  </button>
-                  <button
-                    onClick={() => void removeSweepWallet()}
-                    disabled={removingWallet || demo}
-                    className="type-label inline-flex items-center justify-center gap-2 text-[0.86rem] px-5 py-2.5 rounded-full border border-[#D92D20]/40 bg-white text-[#B42318] transition hover:bg-[#FDECEC] active:scale-[0.98] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
-                  >
-                    {removingWallet ? "Removing…" : "Remove my sweep wallet"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="border-t border-[#E3EBE5] mt-6 pt-5">
-                <h3 className="type-display text-[0.98rem] text-[#0C1210]">Configured wallets</h3>
-                {sweep === null ? (
-                  <p className="text-[0.86rem] text-[#5B6B61] mt-2">Loading</p>
-                ) : sweep.wallets.length === 0 ? (
-                  <p className="text-[0.86rem] text-[#5B6B61] mt-2">
-                    No sweep wallet is set — the auto-sweep is off until an admin sets one.
-                  </p>
-                ) : (
-                  <>
-                    <p className="text-[0.82rem] text-[#5B6B61] mt-1">
-                      Sweeps rotate in this order — first sweep to the first wallet, next to the next.
-                    </p>
-                    <ul className="grid gap-2 mt-3">
-                      {sweep.wallets.map((w, i) => (
-                        <li
-                          key={w.id}
-                          className="flex items-center gap-3 rounded-2xl border border-[#E3EBE5] bg-[#F8FAF8] px-3.5 py-3 flex-wrap"
-                        >
-                          <span className="grid place-items-center h-7 w-7 rounded-full bg-[#052E22] text-white type-mono text-[0.72rem] font-semibold shrink-0">
-                            {i + 1}
-                          </span>
-                          <span className="text-[0.9rem] text-[#0C1210] font-semibold">{w.admin_name}</span>
-                          <span className="type-mono text-[0.8rem] text-[#5B6B61] break-all">
-                            {w.account_name} · {w.destination_kind === "mobile_money" ? `${w.network} ${w.account_number}` : `bank ${w.bank_code} · ${w.account_number}`}
-                          </span>
-                          {demo && <DemoTag />}
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
-              </div>
-            </SectionCard>
           </div>
         </div>
       )}

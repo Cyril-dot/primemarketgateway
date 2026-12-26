@@ -59,14 +59,14 @@ function payoutHarness(opts: {
   const deferred: string[] = [];
   let dueFetched = 0;
   const provider = {
-    key: 'blupay',
+    key: 'paystack',
     capabilities: { collections: true, payouts: true },
     async initiatePayout(req: { payoutId: string }) {
       attempted.push(req.payoutId);
-      return { ok: true, value: { providerRef: 'BLUPAY_REF', status: 'processing' as const } };
+      return { ok: true, value: { providerRef: 'PAYSTACK_REF', status: 'processing' as const } };
     },
     async queryPayoutStatus() {
-      return { ok: true, value: { status: 'succeeded', providerRef: 'BLUPAY_REF' } };
+      return { ok: true, value: { status: 'succeeded', providerRef: 'PAYSTACK_REF' } };
     },
   };
   const mkPayout = (source: DispatchablePayout['source'], publicId: string): DispatchablePayout => ({
@@ -80,7 +80,7 @@ function payoutHarness(opts: {
     currency: 'GHS',
     source,
     destination: { kind: 'mobile_money', accountNumber: '0244000000', accountName: 'Ama', bankCode: null, network: 'MTN' },
-    providerKey: 'blupay',
+    providerKey: 'paystack',
     providerFeeMinor: null,
     dispatchAttempts: 0,
   } as DispatchablePayout);
@@ -101,9 +101,9 @@ function payoutHarness(opts: {
   const dispatcher = new PayoutDispatcher({
     payouts: payouts as never,
     ledger: ledger as never,
-    providers: new Map([['blupay', provider as never]]),
+    providers: new Map([['paystack', provider as never]]),
     mode: 'live',
-    defaultProviderKey: 'blupay',
+    defaultProviderKey: 'paystack',
     ...(opts.dailyDispatchCap !== undefined ? { dailyDispatchCap: opts.dailyDispatchCap } : {}),
     dispatchIntervalMs: 1,
     sleep: async () => {},

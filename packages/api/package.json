@@ -12,12 +12,6 @@
     "@primemarketpay/identity": "*",
     "@primemarketpay/providers-contract": "*",
     "@primemarketpay/providers-shared": "*",
-    "@primemarketpay/provider-mock": "*",
-    "@primemarketpay/provider-nalo": "*",
-    "@primemarketpay/provider-flutterwave": "*",
-    "@primemarketpay/provider-expresspay": "*",
-    "@primemarketpay/provider-rushpay": "*",
-    "@primemarketpay/provider-yebeck": "*",
     "@primemarketpay/provider-paystack": "*"
   }
 }

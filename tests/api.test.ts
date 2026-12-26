@@ -125,8 +125,8 @@ async function withApi(
     mode: extra.mode,
     identity: f.identity,
     payments: f.payments,
-    providers: new Map([['mock', provider()]]),
-    defaultProviderKey: 'mock',
+    providers: new Map([['paystack', provider()]]),
+    defaultProviderKey: 'paystack',
     callbackBaseUrl: 'https://hooks.test',
     accountHolderCheck: extra.accountHolderCheck,
     authDeps: extra.authDeps,
@@ -208,9 +208,11 @@ test('a valid secret key creates a payment intent', async () => {
   await withApi({}, async (base, f) => {
     const res = await post(base, f.secret.plaintext, VALID_BODY);
     assert.equal(res.status, 201);
-    const body = (await res.json()) as { id: string; status: string; next_action: { type: string } };
+    const body = (await res.json()) as { id: string; status: string; next_action: unknown; checkout_url: string };
     assert.match(body.id, /^pi_/);
-    assert.equal(body.next_action.type, 'await_prompt');
+    assert.equal(body.status, 'created');
+    assert.equal(body.next_action, null);
+    assert.match(body.checkout_url, /\/checkout\//);
   });
 });
 
@@ -586,7 +588,7 @@ test('the response never names the gateway', async () => {
     const text = JSON.stringify(await res.json());
     // A merchant who learns their payment went via a particular gateway will
     // build on that, and then you cannot change gateways.
-    for (const leak of ['mock', 'nalo', 'flutterwave', 'expresspay']) {
+    for (const leak of ['mock', 'paystack']) {
       assert.equal(text.toLowerCase().includes(leak), false, `response leaked "${leak}"`);
     }
   });

@@ -285,7 +285,7 @@ export function Money({
   className = "",
 }: {
   minor: string | number | bigint;
-  /** 2026 Nigeria expansion: optional so every existing call site (all GHS) keeps working unchanged. */
+  /** Optional; defaults to GHS. */
   currency?: string;
   className?: string;
 }) {

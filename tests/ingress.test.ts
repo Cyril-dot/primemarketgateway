@@ -51,7 +51,7 @@ async function withServer(
   const { server, stats } = createIngressServer({
     port: 0,
     queue,
-    callbackTokens: { nalo: TOKEN },
+    callbackTokens: { paystack: TOKEN },
     log: () => {}, // silence
   });
 
@@ -73,7 +73,7 @@ const BODY = '{"order_id":"ORD-1","status":"COMPLETED","amount":"50.00"}';
 
 test('a valid callback is accepted and enqueued', async () => {
   await withServer('ok', async (base, calls, stats) => {
-    const res = await fetch(`${base}/provider/nalo/callback/${TOKEN}`, {
+    const res = await fetch(`${base}/provider/paystack/callback/${TOKEN}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: BODY,
@@ -91,7 +91,7 @@ test('the raw body is passed through byte-for-byte', async () => {
   // reorders keys and drops whitespace, and the signature never matches again.
   const awkward = '{ "b":2,\n  "a":1 }';
   await withServer('ok', async (base, calls) => {
-    await fetch(`${base}/provider/nalo/callback/${TOKEN}`, { method: 'POST', body: awkward });
+    await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: awkward });
     assert.equal(calls[0].payload.body, awkward);
   });
 });
@@ -99,7 +99,7 @@ test('the raw body is passed through byte-for-byte', async () => {
 test('form-encoded bodies survive too', async () => {
   const form = 'order_id=ORD-1&status=COMPLETED';
   await withServer('ok', async (base, calls) => {
-    await fetch(`${base}/provider/nalo/callback/${TOKEN}`, {
+    await fetch(`${base}/provider/paystack/callback/${TOKEN}`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: form,
@@ -111,9 +111,9 @@ test('form-encoded bodies survive too', async () => {
 
 test('the payload carries what the worker needs to verify later', async () => {
   await withServer('ok', async (base, calls) => {
-    await fetch(`${base}/provider/nalo/callback/${TOKEN}`, { method: 'POST', body: BODY });
+    await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: BODY });
     const p = calls[0].payload;
-    assert.equal(p.providerKey, 'nalo');
+    assert.equal(p.providerKey, 'paystack');
     assert.ok(p.receivedAt);
     assert.ok(p.sourceIp);
     assert.deepEqual(p.pathParams, { token: TOKEN });
@@ -126,7 +126,7 @@ test('the payload carries what the worker needs to verify later', async () => {
 
 test('a wrong token is rejected as 404, not 403', async () => {
   await withServer('ok', async (base, calls, stats) => {
-    const res = await fetch(`${base}/provider/nalo/callback/wrong-token-here`, { method: 'POST', body: BODY });
+    const res = await fetch(`${base}/provider/paystack/callback/wrong-token-here`, { method: 'POST', body: BODY });
     // 403 would confirm the path exists and only the token was wrong.
     assert.equal(res.status, 404);
     assert.equal(calls.length, 0);
@@ -136,14 +136,14 @@ test('a wrong token is rejected as 404, not 403', async () => {
 
 test('a token that is a prefix of the real one is rejected', async () => {
   await withServer('ok', async (base, calls) => {
-    await fetch(`${base}/provider/nalo/callback/${TOKEN.slice(0, -1)}`, { method: 'POST', body: BODY });
+    await fetch(`${base}/provider/paystack/callback/${TOKEN.slice(0, -1)}`, { method: 'POST', body: BODY });
     assert.equal(calls.length, 0);
   });
 });
 
 test('an unconfigured provider is rejected', async () => {
   await withServer('ok', async (base, calls, stats) => {
-    const res = await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: BODY });
+    const res = await fetch(`${base}/provider/unknown-gateway/callback/${TOKEN}`, { method: 'POST', body: BODY });
     assert.equal(res.status, 404);
     assert.equal(calls.length, 0);
     assert.equal(stats.rejectedUnknownProvider, 1);
@@ -152,7 +152,7 @@ test('an unconfigured provider is rejected', async () => {
 
 test('GET on the callback path is rejected', async () => {
   await withServer('ok', async (base, calls) => {
-    const res = await fetch(`${base}/provider/nalo/callback/${TOKEN}`);
+    const res = await fetch(`${base}/provider/paystack/callback/${TOKEN}`);
     assert.equal(res.status, 404);
     assert.equal(calls.length, 0);
   });
@@ -161,7 +161,7 @@ test('GET on the callback path is rejected', async () => {
 test('an oversized body is rejected with 413', async () => {
   await withServer('ok', async (base, calls, stats) => {
     const huge = 'x'.repeat(300 * 1024);
-    const res = await fetch(`${base}/provider/nalo/callback/${TOKEN}`, { method: 'POST', body: huge }).catch(() => null);
+    const res = await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: huge }).catch(() => null);
     // The connection may be destroyed before the response lands; either way the
     // job must not be enqueued.
     if (res) assert.equal(res.status, 413);
@@ -176,7 +176,7 @@ test('an oversized body is rejected with 413', async () => {
 
 test('a queue failure returns 500 so the gateway retries', async () => {
   await withServer('throw', async (base, _calls, stats) => {
-    const res = await fetch(`${base}/provider/nalo/callback/${TOKEN}`, { method: 'POST', body: BODY });
+    const res = await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: BODY });
 
     // Returning 200 here would tell the gateway we recorded a callback we did
     // not record. The payment then surfaces days later in reconciliation, if
@@ -189,7 +189,7 @@ test('a queue failure returns 500 so the gateway retries', async () => {
 
 test('a duplicate delivery is acknowledged but counted separately', async () => {
   await withServer('duplicate', async (base, _calls, stats) => {
-    const res = await fetch(`${base}/provider/nalo/callback/${TOKEN}`, { method: 'POST', body: BODY });
+    const res = await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: BODY });
     // Still 200 — the gateway should stop retrying, we simply did no new work.
     assert.equal(res.status, 200);
     assert.equal(stats.duplicates, 1);
@@ -199,9 +199,9 @@ test('a duplicate delivery is acknowledged but counted separately', async () => 
 
 test('identical bodies produce the same dedupe key, different bodies do not', async () => {
   await withServer('ok', async (base, calls) => {
-    await fetch(`${base}/provider/nalo/callback/${TOKEN}`, { method: 'POST', body: BODY });
-    await fetch(`${base}/provider/nalo/callback/${TOKEN}`, { method: 'POST', body: BODY });
-    await fetch(`${base}/provider/nalo/callback/${TOKEN}`, { method: 'POST', body: '{"order_id":"ORD-2"}' });
+    await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: BODY });
+    await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: BODY });
+    await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: '{"order_id":"ORD-2"}' });
 
     assert.equal(calls[0].dedupeKey, calls[1].dedupeKey);
     assert.notEqual(calls[0].dedupeKey, calls[2].dedupeKey);
@@ -226,7 +226,7 @@ test('health check does not touch the queue', async () => {
 
 test('stats endpoint reports counters', async () => {
   await withServer('ok', async (base) => {
-    await fetch(`${base}/provider/nalo/callback/${TOKEN}`, { method: 'POST', body: BODY });
+    await fetch(`${base}/provider/paystack/callback/${TOKEN}`, { method: 'POST', body: BODY });
     const stats = (await (await fetch(`${base}/stats`)).json()) as { accepted: number; received: number };
     assert.equal(stats.accepted, 1);
     assert.equal(stats.received, 1);
@@ -236,7 +236,7 @@ test('stats endpoint reports counters', async () => {
 test('unknown paths are 404', async () => {
   await withServer('ok', async (base) => {
     assert.equal((await fetch(`${base}/`)).status, 404);
-    assert.equal((await fetch(`${base}/provider/nalo`)).status, 404);
+    assert.equal((await fetch(`${base}/provider/paystack`)).status, 404);
   });
 });
 
@@ -244,15 +244,21 @@ test('unknown paths are 404', async () => {
  * Config
  * ------------------------------------------------------------------ */
 
-test('callback tokens are read only for configured providers', () => {
-  const tokens = callbackTokensFromEnv({ NALOPAY_CALLBACK_TOKEN: 'a', FLUTTERWAVE_CALLBACK_TOKEN: 'b' } as NodeJS.ProcessEnv);
-  assert.deepEqual(tokens, { nalo: 'a', flutterwave: 'b' });
+test('only the Paystack callback token is read from env', () => {
+  assert.deepEqual(
+    callbackTokensFromEnv({ PAYSTACK_CALLBACK_TOKEN: 'ps-secret' } as NodeJS.ProcessEnv),
+    { paystack: 'ps-secret' },
+  );
   assert.deepEqual(callbackTokensFromEnv({} as NodeJS.ProcessEnv), {});
+  // Unset (or empty) means the callback route stays unconfigured.
+  assert.deepEqual(callbackTokensFromEnv({ PAYSTACK_CALLBACK_TOKEN: '' } as NodeJS.ProcessEnv), {});
 });
 
-test('blupay callback token is read from BLUPAY_CALLBACK_TOKEN', () => {
-  const tokens = callbackTokensFromEnv({ BLUPAY_CALLBACK_TOKEN: 'bp-secret' } as NodeJS.ProcessEnv);
-  assert.deepEqual(tokens, { blupay: 'bp-secret' });
-  // Unset (or empty) means the provider's callback route stays unconfigured.
-  assert.deepEqual(callbackTokensFromEnv({ BLUPAY_CALLBACK_TOKEN: '' } as NodeJS.ProcessEnv), {});
+test('legacy callback tokens for removed gateways are ignored', () => {
+  // A stale env block from before the Paystack-only removal must
+  // not resurrect a removed gateway's callback route.
+  assert.deepEqual(
+    callbackTokensFromEnv({ BLUPAY_CALLBACK_TOKEN: 'stale', YEBECK_CALLBACK_TOKEN: 'stale' } as NodeJS.ProcessEnv),
+    {},
+  );
 });

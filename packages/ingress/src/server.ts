@@ -31,8 +31,8 @@
  * WHY NO GATEWAY CREDENTIALS
  *
  * This process is the most exposed thing you run — it is the one with a public
- * URL that anyone can POST to. It holds one secret per gateway (the callback
- * path token) and nothing else. An attacker who fully compromises it cannot
+ * URL that anyone can POST to. It holds the Paystack callback path
+ * token and nothing else. An attacker who fully compromises it cannot
  * move money, because it has no ability to.
  */
 
@@ -46,7 +46,9 @@ const MAX_BODY_BYTES = 256 * 1024;
 export interface IngressConfig {
   readonly port: number;
   readonly queue: RedisQueue;
-  /** providerKey → callback path token. */
+  /** providerKey → callback path token. Production configures Paystack only;
+   *  any other provider key answers plain 404. (The worker e2e harness
+   *  passes an explicit mock token directly.) */
   readonly callbackTokens: Readonly<Record<string, string>>;
   readonly log?: (level: 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
 }
@@ -240,19 +242,13 @@ function readBody(req: IncomingMessage, limit: number): Promise<string> {
   });
 }
 
-/** Only the headers a signature check might need. Everything else is noise or PII. */
+/** Only the headers the Paystack signature check needs. Everything else is noise or PII. */
 function pickHeaders(req: IncomingMessage): Record<string, string> {
-  // Flutterwave v4 signs webhooks with HMAC-SHA256 over the raw body, sent
-  // as `flutterwave-signature` (base64) — NOT the plain-text `verif-hash`
-  // echo that v3 used. Confirmed from a live production callback
-  // (2026-08-24): the header set contained flutterwave-signature and no
-  // verif-hash at all. Keep both names forwarded so the API-side verifier
-  // can support v3 and v4 gateways without the ingress needing to know
-  // which version is active.
-  // MojoPay signs webhooks with HMAC-SHA256 over "t.body", sent as
-  // `mojopay-signature` (t=<unix>,v1=<hex>) — the adapter's
-  // verifyCallback needs the header intact, so it is kept here.
-  const keep = ['content-type', 'verif-hash', 'flutterwave-signature', 'x-paystack-signature', 'paystack-signature', 'mojopay-signature', 'user-agent', 'x-request-id'];
+  // Paystack signs webhooks as `x-paystack-signature` (legacy hex
+  // HMAC-SHA512) or `paystack-signature` (t=,v1= form). Both names
+  // are forwarded intact; verification happens in the worker
+  // against the raw body.
+  const keep = ['content-type', 'x-paystack-signature', 'paystack-signature', 'user-agent', 'x-request-id'];
   const out: Record<string, string> = {};
   for (const k of keep) {
     const v = req.headers[k];
@@ -299,27 +295,16 @@ function defaultLog(level: 'info' | 'warn' | 'error', msg: string, fields?: Reco
  * Entry point
  * ------------------------------------------------------------------ */
 
+/**
+ * Callback tokens from env: Paystack only. Every other gateway
+ * was removed (2026-12-26), so their callback routes have no
+ * token configured and answer plain 404 — even if a stale
+ * *_CALLBACK_TOKEN for one still sits in the environment. The
+ * mock provider is never configured here; the worker e2e
+ * harness passes its token explicitly.
+ */
 export function callbackTokensFromEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const tokens: Record<string, string> = {};
-  if (env.NALOPAY_CALLBACK_TOKEN) tokens.nalo = env.NALOPAY_CALLBACK_TOKEN;
-  if (env.EXPRESSPAY_CALLBACK_TOKEN) tokens.expresspay = env.EXPRESSPAY_CALLBACK_TOKEN;
-  if (env.FLUTTERWAVE_CALLBACK_TOKEN) tokens.flutterwave = env.FLUTTERWAVE_CALLBACK_TOKEN;
-  if (env.BLUPAY_CALLBACK_TOKEN) tokens.blupay = env.BLUPAY_CALLBACK_TOKEN;
-  if (env.MOJOPAY_CALLBACK_TOKEN) tokens.mojopay = env.MOJOPAY_CALLBACK_TOKEN;
-  if (env.RUSHPAY_CALLBACK_TOKEN) tokens.rushpay = env.RUSHPAY_CALLBACK_TOKEN;
-  if (env.MOOLRE_CALLBACK_TOKEN) tokens.moolre = env.MOOLRE_CALLBACK_TOKEN;
-  if (env.YEBECK_CALLBACK_TOKEN) tokens.yebeck = env.YEBECK_CALLBACK_TOKEN;
   if (env.PAYSTACK_CALLBACK_TOKEN) tokens.paystack = env.PAYSTACK_CALLBACK_TOKEN;
-
-  // The mock gateway, for local end-to-end work before real credentials exist.
-  //
-  // Refused when NODE_ENV is production, because a mock callback endpoint
-  // reachable in production would let anyone mark payments as succeeded. The
-  // adapter itself also refuses live mode; this is the second lock on the same
-  // door, and both are cheap.
-  if (env.MOCK_CALLBACK_TOKEN && env.NODE_ENV !== 'production') {
-    tokens.mock = env.MOCK_CALLBACK_TOKEN;
-  }
-
   return tokens;
 }

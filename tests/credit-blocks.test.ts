@@ -1,6 +1,6 @@
 /**
  * Credit blocks (owner order, 2026-11-27 — "put blocks in place to
- * prevent over-crediting or double-crediting, like how Shinobi does
+ * prevent over-crediting or double-crediting
  * it").
  *
  * What is proven here, against the real StatusPoller, CallbackWorker
@@ -328,15 +328,15 @@ test('poller + callback racing the same charge credit it exactly once', async ()
  * ------------------------------------------------------------------ */
 
 test('a re-query reporting gross + the gateway fee credits the pinned amount only', async () => {
-  // Yebeck reports the gross PLUS its own 0.3% fee (live evidence
+  // Paystack reports the gross PLUS its own 0.3% fee (live evidence
   // 2026-11-27: reported - fee == gross, e.g. reported 51153, fee
   // 153, gross 51000). The credit must be the pinned amount — the
   // extra must never be credited.
-  const reported = ok({ status: 'succeeded', amount: { amount: 10_030n, currency: 'GHS' }, providerFeeMinor: 30n, providerRef: 'YEB-1', raw: {} });
-  const h = harness(stubProvider(reported, 'yebeck'), 'yebeck');
-  h.seedCharge({ id: 'chg-amt', publicId: 'chg_amt1', status: 'processing', ref: 'YEB-1', amount: '10000', pin: '300' });
+  const reported = ok({ status: 'succeeded', amount: { amount: 10_030n, currency: 'GHS' }, providerFeeMinor: 30n, providerRef: 'PS-1', raw: {} });
+  const h = harness(stubProvider(reported, 'paystack'), 'paystack');
+  h.seedCharge({ id: 'chg-amt', publicId: 'chg_amt1', status: 'processing', ref: 'PS-1', amount: '10000', pin: '300' });
 
-  const out = await h.poller.pollOne(h.pollableCharge('chg-amt', { providerKey: 'yebeck', providerRef: 'YEB-1' }));
+  const out = await h.poller.pollOne(h.pollableCharge('chg-amt', { providerKey: 'paystack', providerRef: 'PS-1' }));
   assert.equal(out.kind, 'resolved');
   assert.equal(h.entries.length, 1);
 
@@ -363,14 +363,14 @@ test('a terminal charge re-delivered stays terminal — no credit', async () => 
 });
 
 test('a gateway reporting PAID with no amount never settles on trust', async () => {
-  // Yebeck always states the amount on a status read; a missing one
+  // Paystack always states the amount on a status read; a missing one
   // is anomalous. The charge must park in manual_review for a human
   // to confirm the figure — never settle at the full pinned gross.
-  const reported = ok({ status: 'succeeded', providerRef: 'YEB-2', raw: {} });
-  const h = harness(stubProvider(reported, 'yebeck'), 'yebeck');
-  h.seedCharge({ id: 'chg-noamt', publicId: 'chg_noamt1', status: 'processing', ref: 'YEB-2', amount: '10000', pin: '300' });
+  const reported = ok({ status: 'succeeded', providerRef: 'PS-2', raw: {} });
+  const h = harness(stubProvider(reported, 'paystack'), 'paystack');
+  h.seedCharge({ id: 'chg-noamt', publicId: 'chg_noamt1', status: 'processing', ref: 'PS-2', amount: '10000', pin: '300' });
 
-  const out = await h.poller.pollOne(h.pollableCharge('chg-noamt', { providerKey: 'yebeck', providerRef: 'YEB-2' }));
+  const out = await h.poller.pollOne(h.pollableCharge('chg-noamt', { providerKey: 'paystack', providerRef: 'PS-2' }));
   assert.equal(out.kind, 'escalated');
   assert.equal((out as { reason?: string }).reason, 'missing_reported_amount');
   assert.equal(h.entries.length, 0, 'no ledger entry without a stated amount');
@@ -524,7 +524,7 @@ test('a failed payout reversed twice concurrently reverses once', async () => {
     ledger: ledger as never,
     providers: new Map(),
     mode: 'live',
-    defaultProviderKey: 'yebeck',
+    defaultProviderKey: 'paystack',
     log: () => {},
   });
   const payout = {
@@ -537,7 +537,7 @@ test('a failed payout reversed twice concurrently reverses once', async () => {
     currency: 'GHS',
     source: 'merchant_requested',
     destination: { kind: 'mobile_money', accountNumber: '0248774213', accountName: 'Test', bankCode: null, network: 'MTN' },
-    providerKey: 'yebeck',
+    providerKey: 'paystack',
     providerFeeMinor: null,
     dispatchAttempts: 0,
   } as never;

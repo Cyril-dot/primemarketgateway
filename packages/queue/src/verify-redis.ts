@@ -39,7 +39,7 @@ export async function verifyRedis(url: string, token: string): Promise<number> {
   console.log('\n[2] Enqueue and claim\n');
 
   const { enqueued, jobId } = await q.enqueue(Q, 'provider.callback', {
-    providerKey: 'nalo',
+    providerKey: 'paystack',
     body: '{"order_id":"ORD-1","status":"COMPLETED"}',
   });
   check('job enqueued', enqueued && jobId !== '');
@@ -48,7 +48,7 @@ export async function verifyRedis(url: string, token: string): Promise<number> {
   check('one job pending', depth.pending === 1, JSON.stringify(depth));
 
   const claimed = await q.claim<{ providerKey: string }>(Q);
-  check('job claimed', claimed !== null && claimed.payload.providerKey === 'nalo');
+  check('job claimed', claimed !== null && claimed.payload.providerKey === 'paystack');
 
   depth = await q.depth(Q);
   // The job is not gone — it is held in processing until acknowledged. That is

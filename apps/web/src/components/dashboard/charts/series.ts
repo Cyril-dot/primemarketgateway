@@ -123,7 +123,6 @@ const METHOD_META: Record<string, MethodMeta> = {
   mobile_money: { label: "Mobile money", color: "#FFCC00" },
   card: { label: "Card", color: "#0A7C42" },
   bank_transfer: { label: "Bank transfer", color: "#D92D20" },
-  ussd: { label: "USSD", color: "#34B578" },
 };
 
 export function methodMeta(method: string): MethodMeta {

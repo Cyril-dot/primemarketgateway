@@ -324,7 +324,7 @@ test('dispatcher holds Paystack payout when payouts toggle is off — no reroute
     ledger: {} as never,
     providers: new Map(),
     mode: 'all',
-    defaultProviderKey: 'blupay',
+    defaultProviderKey: 'paystack',
     paystackPayoutsEnabled: async () => false,
     log: () => {},
   });
@@ -400,14 +400,13 @@ test('card intent with no card gateway selected refuses plainly, no substitution
       completeIdempotencyKey: async () => {},
     },
     payments: {},
-    resolveActiveGatewayKey: async () => null,
   } as never;
   const out = await executeCreateIntent(cfg,
     { merchantId: 'm1', merchantPublicId: 'mch_1', mode: 'test', apiKeyId: 'k1' } as never,
     JSON.stringify({ amount: 10000, currency: 'GHS', reference: 'r1', method: 'card', customer: { email: 'a@b.com' } }),
     'idem-card-1', () => {});
   assert.equal(out.status, 503);
-  assert.match(JSON.stringify(out.payload), /Card payments are not enabled/);
+  assert.match(JSON.stringify(out.payload), /Paystack is not configured/);
 });
 
 test('card intent with Paystack selected but no keys refuses — mock never substituted', async () => {
@@ -431,14 +430,13 @@ test('card intent with Paystack selected but no keys refuses — mock never subs
         completeIdempotencyKey: async () => {},
       },
       payments: {},
-      resolveActiveGatewayKey: async () => null,
     } as never;
     const out = await executeCreateIntent(cfg,
       { merchantId: 'm1', merchantPublicId: 'mch_1', mode: 'test', apiKeyId: 'k1' } as never,
       JSON.stringify({ amount: 10000, currency: 'GHS', reference: 'r2', method: 'card', customer: { email: 'a@b.com' } }),
       'idem-card-2', () => {});
     assert.equal(out.status, 503);
-    assert.match(JSON.stringify(out.payload), /No other gateway was substituted/);
+    assert.match(JSON.stringify(out.payload), /Paystack is not configured/);
   } finally {
     if (saved !== undefined) process.env.PAYSTACK_SECRET_KEY = saved;
   }

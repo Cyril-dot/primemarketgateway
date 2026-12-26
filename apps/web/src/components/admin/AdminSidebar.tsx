@@ -8,7 +8,7 @@ import { PageTransition } from "@/components/PageTransition";
 import { api, ApiError } from "@/lib/api";
 import {
   IconClock, IconDoc, IconGrid, IconRefund, IconSend, IconSettings,
-  IconShield, IconStore, IconSweep, IconWallet, IconX,
+  IconShield, IconStore, IconWallet, IconX,
   type IconProps,
 } from "@/components/admin/ui";
 
@@ -46,9 +46,8 @@ const GROUPS: Array<{ label: string; items: NavItem[] }> = [
     label: "Money",
     items: [
       { label: "Payouts", href: "/admin/payouts", keywords: "withdrawals payouts send approve failed unknown", icon: (p) => <IconSend {...p} />, badgeKey: "payouts" },
-      { label: "Withdraw", href: "/admin/withdraw", keywords: "withdraw float balance momo pull money", icon: (p) => <IconWallet {...p} /> },
+      { label: "Withdraw", href: "/admin/withdraw", keywords: "withdraw paystack ready balance payout momo bank", icon: (p) => <IconWallet {...p} /> },
       { label: "Refunds", href: "/admin/refunds", keywords: "refunds customer return money back", icon: (p) => <IconRefund {...p} /> },
-      { label: "Sweep log", href: "/admin/sweep-log", keywords: "sweep float auto threshold wallet log", icon: (p) => <IconSweep {...p} /> },
     ],
   },
   {
@@ -61,7 +60,7 @@ const GROUPS: Array<{ label: string; items: NavItem[] }> = [
   {
     label: "Admin",
     items: [
-      { label: "Settings", href: "/admin/settings", keywords: "settings gateway yebeck credentials fees routing toggles webhook", icon: (p) => <IconSettings {...p} /> },
+      { label: "Settings", href: "/admin/settings", keywords: "settings paystack gateway credentials fees routing toggles webhook", icon: (p) => <IconSettings {...p} /> },
     ],
   },
 ];

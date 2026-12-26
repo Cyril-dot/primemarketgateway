@@ -15,10 +15,11 @@
  *   7. write the ledger entry          ← idempotent on the business event
  *   8. ack the job
  *
- * Step 5 is the one people skip. None of the three real gateways signs its
- * callback body in a way that proves it was not tampered with, and expressPay's
- * carries no status at all. Crediting a merchant on the strength of an inbound
- * POST is how a forged callback becomes a withdrawal.
+ * Step 5 is the one people skip. Paystack's webhook IS signature-
+ * verified (step 2), but the verified body is still only a doorbell:
+ * the re-query is what confirms amount and status before any credit.
+ * Crediting a merchant on the strength of an inbound POST alone is
+ * how a forged callback becomes a withdrawal.
  *
  * Step 8 last: a crash before the ack leaves the job in the processing list,
  * where recoverStale finds it and re-runs it. That re-run is safe because every
@@ -72,12 +73,6 @@ export interface WorkerDeps {
    * startEmbeddedWorker; absent in tests.
    */
   readonly onChargeResolved?: (charge: ChargeRow, status: 'succeeded' | 'failed' | 'expired') => Promise<void>;
-  /**
-   * Auto-sweep (owner order, 2026-11-27): fired after a collection
-   * actually settles, so the worker can check the Yebeck float.
-   * Only when THIS callback moved the charge.
-   */
-  readonly onCollectionSettled?: (charge: ChargeRow) => Promise<void>;
   // 'debug' included because ProviderContext's logger accepts it, and the
   // worker passes this straight through to the adapters.
   readonly log?: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
@@ -223,14 +218,10 @@ export class CallbackWorker {
       }
       finalStatus = status.value.status as PaymentStatus;
 
-      // Amount check — owner's rule (2026-11-27): WHEN CONFIRMING,
-      // ADD THE 3%. Yebeck reports the gross plus its own 0.3% fee,
-      // not the gross alone (the pin is now 3%). Strict equality
-      // against the gross mismatched EVERY paid charge and parked it
-      // in manual_review instead of settling it (2026-11-27: 61
-      // consecutive sweeps, 0 resolved). reportedAmountReconciles
-      // accepts any reading of Yebeck's figures that adds up to the
-      // gross; anything else is a genuine mismatch and must never be
+      // Amount check: the gateway-reported figure must reconcile
+      // with the charge gross under one of the accepted readings
+      // (reportedAmountReconciles — gross, gross+pin, reported−fee).
+      // Anything else is a genuine mismatch and must never be
       // credited on trust.
       const reportedAmount = status.value.amount?.amount;
       const reportedBasis = reportedAmount == null
@@ -251,12 +242,11 @@ export class CallbackWorker {
         await this.deps.payments.markCallbackProcessed(rawCallbackId, charge.id, 'amount mismatch');
         return { kind: 'processed', chargeId: charge.id, status: 'manual_review', ledgerWritten: false };
       }
-      if (status.value.status === 'succeeded' && reportedAmount == null && p.providerKey === 'yebeck') {
-        // The gateway said PAID but would not state the amount — never
-        // settle that on trust at the full pinned gross (see
-        // status-poller.ts: Yebeck always states the amount, so a
-        // missing one is anomalous). Park it for a human to confirm
-        // the figure before any credit.
+      if (status.value.status === 'succeeded' && reportedAmount == null && p.providerKey === 'paystack') {
+        // Paystack said PAID but would not state the amount — never
+        // settle that on trust at the full pinned gross (Paystack
+        // always states the amount, so a missing one is anomalous).
+        // Park it for a human to confirm the figure before credit.
         await this.moveToManualReview(charge);
         await this.deps.payments.openReviewItem({
           chargeId: charge.id,
@@ -271,20 +261,6 @@ export class CallbackWorker {
         await this.deps.payments.markCallbackProcessed(rawCallbackId, charge.id, 'missing reported amount');
         return { kind: 'processed', chargeId: charge.id, status: 'manual_review', ledgerWritten: false };
       }
-    }
-
-    // Captcha completion: Flutterwave sends a 'processing' callback with a
-    // flw_ref after the customer solves the captcha. This is not a terminal
-    // status — it means OTP is now required. Update next_action and stop.
-    const flwRef = typeof event.metadata?.flw_ref === 'string' ? event.metadata.flw_ref : null;
-    if (finalStatus === 'processing' && flwRef) {
-      const nextAction = { type: 'otp_required', flw_ref: flwRef, expires_at: new Date(Date.now() + 10 * 60_000).toISOString() };
-      await this.deps.payments.updateIntentNextAction(charge.intentId, nextAction).catch((err) => {
-        this.log('warn', 'failed to update next_action to otp_required', { chargeId: charge.id, error: String(err) });
-      });
-      await this.deps.payments.markCallbackProcessed(rawCallbackId, charge.id, 'otp_required');
-      this.log('info', 'captcha completed — otp now required', { chargeId: charge.id, flwRef });
-      return { kind: 'processed', chargeId: charge.id, status: 'requires_action', ledgerWritten: false };
     }
 
     // An unresolved ambiguous charge stays ambiguous. The poller owns it.
@@ -431,13 +407,6 @@ export class CallbackWorker {
         );
       }
 
-      // Auto-sweep (owner order, 2026-11-27): after the ledger
-      // write, check the Yebeck float — when it reaches the
-      // threshold the worker sweeps it to an admin wallet.
-      // Only when THIS callback actually settled the charge.
-      if (changed) {
-        await this.deps.onCollectionSettled?.(charge).catch(() => {});
-      }
     }
 
     // Tell the merchant. Emitted AFTER the ledger write, so an event never
@@ -524,12 +493,7 @@ export class CallbackWorker {
     return {
       correlationId: chargeId,
       log: this.log,
-      // Lets Moolre's status query use idtype:1 (our own externalref)
-      // instead of idtype:2 (their returned reference) — see the comment
-      // on queryStatus() in the Moolre adapter for why that matters: their
-      // returned reference has been observed inconsistent/wrong on this
-      // account, but our own externalref is always exactly what we sent
-      // them at creation, so querying by it can never be stale or mismatched.
+      // Our own charge reference, for adapters that can query by it.
       ...(externalRef ? { meta: { externalref: externalRef } } : {}),
       recordAttempt: (rec) => {
         // Fire and forget: a failure to record an attempt must not fail the

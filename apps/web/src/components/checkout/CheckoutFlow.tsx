@@ -41,12 +41,11 @@ export function pmLog(event: string, fields: Record<string, string | number | bo
  * the server re-checks the gateway at most once per 3s per
  * charge, so a 2s poll is the fastest useful cadence).
  *
- * MoMo flow, all in place — direct prompt, no hosted redirect:
- *   1. details: phone + network. The Yebeck flow looks the number
- *      up and returns the registered account name; the direct
- *      Paystack flow skips that lookup.
- *   2. consent: the payer checks the amount and number (plus the
- *      account name when the lookup supplied one), then confirms.
+ * MoMo flow, all in place — Paystack direct push, no hosted
+ * redirect and no account-name lookup:
+ *   1. details: phone + network.
+ *   2. consent: the payer checks the amount, number and network,
+ *      then confirms.
  *   3. Confirm -> POST ${API_BASE}/v1/checkout/[id]/momo, which
  *      sends the prompt straight to the payer's phone -> waiting
  *      screen. The prompt is only sent after the payer confirms —
@@ -55,26 +54,12 @@ export function pmLog(event: string, fields: Record<string, string | number | bo
  *      the checkout has expired (410 checkout_expired), the payer
  *      needs a fresh payment link from the merchant.
  *
- * Direct MoMo push BY DEFAULT (owner order, 2026-11-27): on the
- * hosted checkout page the intent already knows the payer's phone
- * + network (stored at creation), so the page auto-verifies the
- * stored contact on load and lands straight on the consent screen
- * — no re-typing, no chooser. The prompt still goes out ONLY after
- * the payer taps Confirm on the consent screen: "direct by
- * default" removes the re-typing, never the payer's confirmation
- * of amount + account name. An intent with no stored phone falls
- * back to the manual form, exactly as before. The pay page's own
- * auto-verify (autoVerifyPhone, the number typed there) is
- * untouched, and so is its secondary hosted-checkout option.
- *
- * The poller pauses while the payer is on the consent screen (or a
- * verify/submit is in flight): a poll landing mid-consent would
- * flip the intent to requires_action and unmount the consent
- * screen before the payer can confirm. A requires_action intent
- * carrying a stored yebeck_ready next_action (reloaded page, or
- * back from consent) reopens the consent screen from the stored
- * phone, network and account name — a payment that was never
- * submitted is never left stranded.
+ * Direct MoMo push: the prompt goes out ONLY after the payer
+ * taps Confirm on the consent screen. A requires_action intent
+ * carrying a stored ready next_action (reloaded page, or back
+ * from consent) reopens the consent screen from the stored
+ * phone and network — a payment that was never submitted is
+ * never left stranded.
  *
  * Return: after a RECORDED failed outcome, the flow returns to
  * return_url after 3 seconds and offers a "Return now" link. A
@@ -90,7 +75,7 @@ export function pmLog(event: string, fields: Record<string, string | number | bo
  * labelled demo intent, and Pay explains the service isn't live
  * rather than crashing.
  *
- * Design (v7): Stripe/Paystack hosted-checkout craft in
+ * Design (v7): Paystack hosted-checkout craft in
  * PrimeMarket red #D92D20 + deep green #052E22 on mint. Merchant
  * header + amount summary (branded coin inline, receipt rows) in
  * the deep-green panel; MoMo/Card/Bank tabs in the white form
@@ -125,21 +110,18 @@ interface Checkout {
       keep their honest not-enabled state. */
   methods?: { mobile_money: boolean; card: boolean; bank: boolean };
   method_reasons?: { mobile_money: string | null; card: string | null; bank: string | null };
-  /** "yebeck" verifies the registered name first; "direct" sends
-      the MoMo prompt straight to the phone after consent. */
-  momo_flow?: "yebeck" | "direct";
+  /** Always "direct": the MoMo prompt goes straight to the phone
+      after consent. Older payloads may omit it. */
+  momo_flow?: "direct" | string;
   next_action: {
     type?: string;
     url?: string;
     phone?: string;
     network?: string;
     account_name?: string | null;
-    ussd_fallback?: string;
-    ussdFallback?: string;
     /** The prompt's expiry, as the adapter stores it (camelCase). */
     expiresAt?: string;
     expires_at?: string;
-    flw_ref?: string;
     hint?: string;
     message?: string;
   } | null;
@@ -215,7 +197,7 @@ function demoCheckout(id: string): Checkout {
     merchant_amount: 9800,
     fee_charged_to_customer: 200,
     methods: { mobile_money: true, card: false, bank: false },
-    momo_flow: "yebeck",
+    momo_flow: "direct",
     next_action: null,
     return_url: null,
     expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
@@ -251,7 +233,7 @@ interface DirectInfo {
 
 /* Amount rendering honours the session's own currency (the API
    returns it per intent) — GH₵ / ₦ symbols, code as fallback. */
-const CURRENCY_SYMBOLS: Record<string, string> = { GHS: "GH₵", NGN: "₦" };
+const CURRENCY_SYMBOLS: Record<string, string> = { GHS: "GH₵" };
 
 function amountParts(amount_minor: number, currency: string) {
   return {
@@ -278,7 +260,7 @@ function shortTime(iso: string | null | undefined): string | null {
 }
 
 /** The live prompt's expiry from the intent's await_prompt
-    next_action. The Yebeck adapter stores it as `expiresAt`
+    next_action. The adapter stores it as `expiresAt`
     (camelCase — the Checkout type used to declare only the
     snake_case `expires_at`, which is why the waiting card never
     showed it); `expires_at` is read as a fallback for older
@@ -354,7 +336,6 @@ export function CheckoutFlow({
   isReturn = false,
   autoVerifyPhone = null,
   autoVerifyNetwork = null,
-  autoVerifyStored = false,
   onStartNew = undefined,
   layout = "stack",
 }: {
@@ -365,17 +346,10 @@ export function CheckoutFlow({
       screen rather than spinning on Loading. */
   isReturn?: boolean;
   /** Payment-link inline flow: the number (and network) the payer
-      already typed on the pay page — verify it straight away
+      already typed on the pay page — take it straight to consent
       instead of asking for it again. */
   autoVerifyPhone?: string | null;
   autoVerifyNetwork?: MomoNetwork | null;
-  /** Hosted checkout, direct by default (owner order 2026-11-27):
-      the intent already carries the payer's phone + network, so
-      verify the STORED contact on load and land straight on the
-      consent screen — no re-typing, no chooser. The prompt still
-      goes out only after the payer taps Confirm there. An intent
-      with no stored phone falls back to the manual form. */
-  autoVerifyStored?: boolean;
   /** Start a NEW payment session after this one is confirmed.
       Called with the confirmed checkout when the payer taps "Start
       new payment", and automatically when the flow first loads an
@@ -565,7 +539,6 @@ export function CheckoutFlow({
             onHoldPollChange={setHoldPoll}
             autoVerifyPhone={autoVerifyPhone}
             autoVerifyNetwork={autoVerifyNetwork}
-            autoVerifyStored={autoVerifyStored}
             onStartNew={onStartNew}
           />
         </motion.div>
@@ -665,7 +638,7 @@ function AmountHero({ data }: { data: Checkout }) {
  * Body — switches on payment status
  * ------------------------------------------------------------------ */
 
-function Body({ data, cs, onRefresh, isReturn, demo, direct, onDirectChange, onHoldPollChange, autoVerifyPhone, autoVerifyNetwork, autoVerifyStored, onStartNew }: {
+function Body({ data, cs, onRefresh, isReturn, demo, direct, onDirectChange, onHoldPollChange, autoVerifyPhone, autoVerifyNetwork, onStartNew }: {
   data: Checkout;
   cs: string | undefined;
   onRefresh: () => void;
@@ -676,7 +649,6 @@ function Body({ data, cs, onRefresh, isReturn, demo, direct, onDirectChange, onH
   onHoldPollChange: (v: boolean) => void;
   autoVerifyPhone: string | null;
   autoVerifyNetwork: MomoNetwork | null;
-  autoVerifyStored: boolean;
   onStartNew?: (data: Checkout) => void;
   /** Desktop split (summary | payment) on the hosted page; the
       pay page inline flow stacks until its own wide layout. */
@@ -693,7 +665,6 @@ function Body({ data, cs, onRefresh, isReturn, demo, direct, onDirectChange, onH
     onHoldPollChange,
     autoVerifyPhone,
     autoVerifyNetwork,
-    autoVerifyStored,
   };
 
   // A provider OTP step or an already-initialized hosted checkout
@@ -768,14 +739,12 @@ function Body({ data, cs, onRefresh, isReturn, demo, direct, onDirectChange, onH
       );
 
     case "requires_action":
-      // Nothing submitted yet — the page was reloaded after the
-      // verify step, or the payer went back from the consent
-      // screen. A stored yebeck_ready next_action reopens the
-      // consent screen from the verified phone, network and
-      // account name; never a waiting screen for a payment that
-      // was never sent, and never a second payment created for
-      // the same intent.
-      if (data.next_action?.type === "yebeck_ready") {
+      // Nothing submitted yet — the page was reloaded, or the
+      // payer went back from the consent screen. A stored ready
+      // next_action reopens consent from the stored phone and
+      // network; never a waiting screen for a payment that was
+      // never sent, and never a second payment for the same intent.
+      if (data.next_action?.type?.endsWith("_ready") && data.next_action.phone) {
         return (
           <PaymentForm
             {...formProps}
@@ -1251,9 +1220,10 @@ function DirectWaitingCard({ totalMinor, currency, merchantName, phone, network,
 }
 
 /* ------------------------------------------------------------------ *
- * Payment form — Mobile Money only, all three networks by direct
- * prompt: details -> verify (account name) -> consent -> submit
- * -> waiting. No hosted redirect anywhere.
+ * Payment form — Paystack only: MoMo direct prompt (details ->
+ * consent -> submit -> waiting), card/bank by hosted checkout
+ * when enabled. A method that is off or unconfigured shows a
+ * plain disabled state; nothing is substituted.
  * ------------------------------------------------------------------ */
 
 const MOMO_NETWORKS: { code: MomoNetwork; label: string; full: string; logo: string }[] = [
@@ -1273,24 +1243,19 @@ function normalizePhone(raw: string): string | null {
 
 type FormStep = "details" | "consent" | "otp" | "waiting" | "paused" | "expired";
 
-function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyPhone, autoVerifyNetwork, autoVerifyStored, onDirectChange, onRefresh, onHoldPollChange }: {
+function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyPhone, autoVerifyNetwork, onDirectChange, onRefresh, onHoldPollChange }: {
   data: Checkout;
   cs: string | undefined;
   demo: boolean;
   /** The expired screen, when the intent itself already expired. */
   initialStep?: FormStep;
-  /** A verified number carried back from a stored yebeck_ready
-      next_action (page reloaded after verify) — reopen consent
-      straight from it. */
+  /** A number carried back from a stored ready next_action
+      (page reloaded before confirming) — reopen consent. */
   initialVerified?: VerifiedInfo | null;
   /** The number (and network) the payer already typed on the pay
-      page — verify it straight away instead of asking again. */
+      page — take it straight to consent instead of asking again. */
   autoVerifyPhone?: string | null;
   autoVerifyNetwork?: MomoNetwork | null;
-  /** Hosted checkout, direct by default: verify the contact the
-      intent was created with, instead of asking the payer to
-      re-type it. See runVerifyStored below. */
-  autoVerifyStored?: boolean;
   onDirectChange: (d: DirectInfo | null) => void;
   onRefresh: () => void;
   onHoldPollChange: (v: boolean) => void;
@@ -1312,8 +1277,15 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
   const [err, setErr] = useState<string | null>(null);
   const [submitErr, setSubmitErr] = useState<string | null>(null);
   const [busyCooldown, setBusyCooldown] = useState(false);
-  const methods = data.methods ?? { mobile_money: true, card: false, bank: false };
-  const directFlow = data.momo_flow === "direct";
+  // Defensive: a partial methods object from an older backend
+  // reads missing methods as off. No methods object at all keeps
+  // MoMo available (the pre-methods payload shape) and card/bank
+  // in their honest not-enabled state.
+  const methods = {
+    mobile_money: data.methods ? data.methods.mobile_money === true : true,
+    card: data.methods?.card === true,
+    bank: data.methods?.bank === true,
+  };
   const [method, setMethod] = useState<"momo" | "card" | "bank">(
     methods.mobile_money ? "momo" : methods.card ? "card" : methods.bank ? "bank" : "momo",
   );
@@ -1344,96 +1316,18 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
     if (code) setNetworkSel(code);
   }, [phone]);
 
-  /** Verify the number (step 1): look the MoMo account up and
-      show the registered name on the consent screen. Nothing is
-      charged here — the prompt only goes out after the payer
-      confirms the name and amount. */
+  /** Step 1: straight to consent. Paystack direct push has no
+      account-name lookup — consent shows the exact amount,
+      number and network before the prompt is sent. */
   const runVerify = async (): Promise<void> => {
-    setLoading(true);
     setErr(null);
     if (demo) {
-      // Demo preview: there is no backend behind the proxy, so say
-      // so straight away instead of waiting on a dead connection.
       setErr("Checkout isn't live yet — the payment service isn't connected. No money has been taken.");
-      setLoading(false);
       return;
     }
-    if (directFlow) {
-      // Direct MoMo push: no account-name lookup exists on this
-      // rail. Consent still shows the exact amount, number and
-      // network before the prompt is sent.
-      setVerified({ accountName: null, phone: normalizedPhone!, network: networkSel });
-      setStep("consent");
-      setLoading(false);
-      return;
-    }
-    try {
-      // Straight at the API host — this public route is
-      // authenticated by client_secret, so no session cookie rides
-      // along and the API's public `*` CORS answer applies.
-      // cs rides in the query string (as well as the body) because
-      // the backend authenticates this public route by client_secret.
-      const res = await fetch(`${API_BASE}/v1/checkout/${data.id}/yebeck?cs=${encodeURIComponent(cs ?? "")}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          phone: normalizedPhone,
-          network: networkSel,
-          cs: cs ?? "",
-        }),
-      });
-      let body: {
-        account_name?: string | null;
-        error?: { code?: string; message?: string };
-      } | null = null;
-      try {
-        body = await res.json();
-      } catch {
-        body = null;
-      }
-      if (!res.ok || !body) {
-        const code = typeof body?.error?.code === "string" ? body.error.code : "";
-        const message = typeof body?.error?.message === "string" ? body.error.message : "";
-        if (code === "backend_unavailable" || !body) {
-          // No backend behind the proxy (or it answered unreadably):
-          // say plainly the service isn't live. No money has moved.
-          setErr("Checkout isn't live yet — the payment service isn't connected. No money has been taken.");
-          return;
-        }
-        if (code === "account_not_found") {
-          // FAIL OPEN (owner order 2026-11-27, PERMANENT): the
-          // account-name lookup is advisory-only and must never
-          // block a payment. The backend no longer returns this
-          // code — it answers 201 with account_name null — but if
-          // it ever did, proceed to consent with no verified name,
-          // exactly like the 201-with-null-name path. The MoMo
-          // prompt itself is the final check.
-          setVerified({ accountName: null, phone: normalizedPhone!, network: networkSel });
-          setStep("consent");
-          return;
-        }
-        if (isRateLimitError(code, message)) {
-          // A throttle rejection sent nothing — but the customer must
-          // not re-submit straight into it: busy message + 60s button
-          // cooldown, same as the payment-link page.
-          setErr(BUSY_MESSAGE);
-          setBusyCooldown(true);
-          setTimeout(() => setBusyCooldown(false), 60_000);
-          return;
-        }
-        setErr(message || "Payment couldn't be started. Please try again.");
-        return;
-      }
-      // 200 (already verified for this intent) or 201: the number
-      // is verified — show the registered name and the amount and
-      // let the payer confirm before anything is sent.
-      setVerified({ accountName: body.account_name ?? null, phone: normalizedPhone!, network: networkSel });
-      setStep("consent");
-    } catch {
-      setErr("Checkout isn't live yet — the payment service isn't connected. No money has been taken.");
-    } finally {
-      setLoading(false);
-    }
+    if (!normalizedPhone) return;
+    setVerified({ accountName: null, phone: normalizedPhone, network: networkSel });
+    setStep("consent");
   };
   // The pay page hands the number over already typed: verify it
   // once, straight away, so the payer lands on consent without
@@ -1448,116 +1342,6 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
     void runVerifyRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoVerifyPhone, normalizedPhone]);
-
-  /** Verify the STORED contact (hosted checkout, direct by
-      default): the intent was created with the payer's phone +
-      network, so POST /yebeck with an empty body and let the API
-      fall back to the stored contact. The response carries the
-      verified phone + network + account name — the form fills from
-      the RESPONSE, because the masked customer_hint can never be
-      verified from. The prompt still goes out only after the payer
-      taps Confirm on the consent screen: this removes the
-      re-typing, never the confirmation. Any failure leaves the
-      manual form in place, so the payer can type a number. */
-  const runVerifyStored = async (): Promise<void> => {
-    setLoading(true);
-    setErr(null);
-    if (demo) {
-      setLoading(false);
-      return;
-    }
-    try {
-      const res = await fetch(`${API_BASE}/v1/checkout/${data.id}/yebeck?cs=${encodeURIComponent(cs ?? "")}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      let body: {
-        phone?: string;
-        network?: string;
-        account_name?: string | null;
-        error?: { code?: string; message?: string };
-      } | null = null;
-      try {
-        body = await res.json();
-      } catch {
-        body = null;
-      }
-      if (!res.ok || !body || !body.phone || !body.network) {
-        const code = typeof body?.error?.code === "string" ? body.error.code : "";
-        const message = typeof body?.error?.message === "string" ? body.error.message : "";
-        if (code === "backend_unavailable" || !body) {
-          setErr("Checkout isn't live yet — the payment service isn't connected. No money has been taken.");
-          return;
-        }
-        if (code === "account_not_found") {
-          // FAIL OPEN (owner order 2026-11-27, PERMANENT): same as
-          // runVerify — the lookup must never block a payment. The
-          // backend answers 201 with account_name null instead of
-          // this code, so this is a dead branch in practice. If it
-          // ever fired with a phone + network in the body, go to
-          // consent with no verified name; without them there is
-          // no full number to consent with, so leave the manual
-          // form in place with NO blocking error — the payer types
-          // the number and pays. Either way the lookup never blocks.
-          const fallbackPhone = body?.phone ? normalizePhone(body.phone) : null;
-          const fallbackNetwork = (["MTN", "TELECEL", "AIRTELTIGO"] as const).includes(body?.network as "MTN" | "TELECEL" | "AIRTELTIGO")
-            ? (body?.network as MomoNetwork)
-            : null;
-          if (fallbackPhone && fallbackNetwork) {
-            setPhone(fallbackPhone);
-            setNetworkSel(fallbackNetwork);
-            setVerified({ accountName: null, phone: fallbackPhone, network: fallbackNetwork });
-            setStep("consent");
-          }
-          return;
-        }
-        if (isRateLimitError(code, message)) {
-          setErr(BUSY_MESSAGE);
-          setBusyCooldown(true);
-          setTimeout(() => setBusyCooldown(false), 60_000);
-          return;
-        }
-        setErr(message || "Payment couldn't be started. Please try again.");
-        return;
-      }
-      const storedPhone = normalizePhone(body.phone);
-      const storedNetwork = (["MTN", "TELECEL", "AIRTELTIGO"] as const).includes(body.network as "MTN" | "TELECEL" | "AIRTELTIGO")
-        ? (body.network as MomoNetwork)
-        : null;
-      if (!storedPhone || !storedNetwork) {
-        setErr("Payment couldn't be started. Please try again.");
-        return;
-      }
-      setPhone(storedPhone);
-      setNetworkSel(storedNetwork);
-      setVerified({ accountName: body.account_name ?? null, phone: storedPhone, network: storedNetwork });
-      setStep("consent");
-    } catch {
-      setErr("Checkout isn't live yet — the payment service isn't connected. No money has been taken.");
-    } finally {
-      setLoading(false);
-    }
-  };
-  // Hosted checkout, direct by default: the intent already knows
-  // the payer (a network and a masked customer hint came back with
-  // it) — verify the stored contact once, straight away, so the
-  // payer lands on the consent screen without re-typing. Guarded
-  // to run exactly once, and only while the form is still on the
-  // details step with nothing verified yet — never over a consent
-  // screen that is already open, and never on a demo intent (no
-  // hint there) or an intent with no stored phone.
-  const runVerifyStoredRef = useRef(runVerifyStored);
-  runVerifyStoredRef.current = runVerifyStored;
-  const storedAutoVerifiedRef = useRef(false);
-  useEffect(() => {
-    if (directFlow || !autoVerifyStored || storedAutoVerifiedRef.current) return;
-    if (!data.network || !data.customer_hint) return;
-    if (step !== "details" || verified) return;
-    storedAutoVerifiedRef.current = true;
-    void runVerifyStoredRef.current();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [directFlow, autoVerifyStored, data.network, data.customer_hint, step, verified]);
 
   const handlePay = async () => {
     pmLog("momo_details_submit", { network: networkSel, phone: normalizedPhone ?? phone });
@@ -1659,7 +1443,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
   const payLabel = busyCooldown
     ? "Network busy — try again shortly"
     : loading
-      ? directFlow ? "Preparing confirmation…" : "Checking the number…"
+      ? "Preparing confirmation…"
       : "Continue";
   const payButtonCls =
     "w-full py-4 min-h-[54px] rounded-[14px] bg-[#052E22] hover:bg-[#0A7C42] text-white type-label text-[1rem] transition-all active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-[0_14px_28px_-14px_rgba(5,46,34,0.6)] inline-flex items-center justify-center gap-2";
@@ -1667,7 +1451,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
 
   let content: React.ReactNode;
 
-  /* --- Consent: the verified name and the exact amount, before anything is sent --- */
+  /* --- Consent: the exact amount and number, before anything is sent --- */
   if (step === "consent" && verified) {
     const rows: [string, string, boolean][] = [
       ...(receipt
@@ -1691,7 +1475,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
           <p className="text-[0.95rem] text-[#55645C] leading-relaxed mt-1.5">
             A prompt for <span className="font-bold text-[#0C1210]">{amountString(data.amount_minor, data.currency)}</span> will
             be sent to <span className="font-bold text-[#0C1210]">{normalizedPhone}</span> ({networkFull}).
-            Approve it on your phone with your MoMo PIN{directFlow ? " within 3 minutes" : ""}.
+            Approve it on your phone with your MoMo PIN within 3 minutes.
           </p>
           {verified.accountName && (
             <div className="mt-4 flex items-center gap-3 rounded-2xl border border-[#BFE3D2] bg-[#EAF6F0] px-4 py-3">
@@ -1858,9 +1642,8 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
           <div className="mt-6">
             <StepTrail current={1} />
           </div>
-          {/* Phone + network — the number goes to our backend,
-              which verifies the account name, then sends the prompt
-              to the phone after the payer confirms. */}
+          {/* Phone + network — the prompt is sent straight to
+              this number after the payer confirms. */}
           <Rise delay={0.05}>
           <label htmlFor="checkout-phone" className="block text-[0.9rem] font-bold text-[#0C1210] mt-5 mb-1.5">
             Mobile money number
@@ -1882,7 +1665,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
               <CheckCircle size={19} weight="fill" className="mr-3 shrink-0 text-[#0A7C42]" aria-hidden="true" />
             )}
           </div>
-          <p className="mt-1.5 text-[0.8rem] text-[#55645C]">{directFlow ? "The prompt will be sent straight to this number after you confirm." : "The number the prompt will be sent to. We check the registered name next."}</p>
+          <p className="mt-1.5 text-[0.8rem] text-[#55645C]">The prompt will be sent straight to this number after you confirm.</p>
           </Rise>
           <Rise delay={0.12}>
           <p className="text-[0.9rem] font-bold text-[#0C1210] mt-5 mb-1.5" id="checkout-network-label">
@@ -1941,7 +1724,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
           </button>
           <p className="flex items-center justify-center gap-1.5 text-[0.88rem] text-[#55645C] text-center leading-relaxed mt-3">
             <DeviceMobile size={15} weight="bold" className="shrink-0 text-[#0A7C42]" aria-hidden="true" />
-            {directFlow ? "You confirm the amount and number first — then the prompt goes straight to your phone." : "We’ll check the name first — the prompt is only sent after you confirm."}
+            You confirm the amount and number first — then the prompt goes straight to your phone.
           </p>
           </Rise>
           </>)}

@@ -103,14 +103,14 @@ export default function AdminOverview() {
     severity: "red" | "amber"; icon: React.ReactNode;
   }> = [
     { label: "Applications awaiting review", detail: "KYB decisions owed to new merchants", value: s.merchantsPending, href: "/admin/applications", severity: "amber", icon: <IconDoc size={19} /> },
-    { label: "Payouts awaiting approval", detail: "Legacy pending rows draining via the sweep", value: s.payoutsWaiting, href: "/admin/payouts", severity: "amber", icon: <IconSend size={19} /> },
-    // Failed payouts: the provider refused the send, so the payout is
+    { label: "Payouts awaiting approval", detail: "Legacy pending rows draining via the worker", value: s.payoutsWaiting, href: "/admin/payouts", severity: "amber", icon: <IconSend size={19} /> },
+    // Failed payouts: Paystack refused the send, so the payout is
     // `failed` — never silently approved — and the admin re-drives it
-    // by hand. Unknown payouts are timeouts the gateway never
+    // by hand. Unknown payouts are timeouts Paystack never
     // confirmed: money may have moved, so they need a human check,
     // never a blind re-send. Both link into the filtered list.
     { label: "Failed payouts", detail: "Provider refused — re-drive by hand", value: s.payoutsFailed, href: "/admin/payouts?status=failed", severity: "red", icon: <IconAlert size={19} /> },
-    { label: "Payouts needing checks", detail: "Gateway never confirmed — check before re-sending", value: s.payoutsUnknown, href: "/admin/payouts?status=unknown", severity: "red", icon: <IconScale size={19} /> },
+    { label: "Payouts needing checks", detail: "Paystack never confirmed — check before re-sending", value: s.payoutsUnknown, href: "/admin/payouts?status=unknown", severity: "red", icon: <IconScale size={19} /> },
     { label: "Stuck payments", detail: "15+ minutes with no resolution, plus manual review", value: s.chargesStuck, href: "/admin/stuck", severity: "red", icon: <IconClock size={19} /> },
     { label: "Unresolved charges", detail: "Charges not yet in a final state", value: s.chargesUnresolved, href: "/admin/merchants", severity: "amber", icon: <IconRefund size={19} /> },
     { label: "Ledger items in review", detail: "Journal entries held for a human look", value: s.reviewOpen, href: "/admin/merchants", severity: "amber", icon: <IconDoc size={19} /> },

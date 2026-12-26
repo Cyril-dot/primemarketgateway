@@ -1,40 +1,39 @@
 /**
- * Customer refunds (owner order, 2026-10-19).
+ * Customer refunds (owner order, 2026-10-19; Paystack only since
+ * 2026-12-26).
  *
  * Public half (mounted in server.ts before API-key auth):
  *   POST /v1/refunds/request        { provider_ref, phone, reason? }
  *   GET  /v1/refunds/status/:id     minimal status for the refund site
  *
- * A request is created ONLY when the BluPay reference and the phone
- * both match a SUCCEEDED charge (the phone is compared on its last 9
- * digits against the number that paid). The refund amount is the
- * requested basis — amount_minor minus the pinned customer fee —
- * the same figure the owner's manual wallet refunds use.
+ * A request is created ONLY when the provider reference and the
+ * phone both match a SUCCEEDED charge (the phone is compared on
+ * its last 9 digits against the number that paid). The refund
+ * amount is the requested basis — amount_minor minus the pinned
+ * customer fee — the same figure the owner's manual wallet
+ * refunds use.
  *
  * Admin half (routes live in admin.ts, guarded by payouts.read /
  * payouts.approve): list, approve, reject. Approval CLAIMS the row
  * (pending → approved) before any money moves, so a double-click can
- * never send twice; the send itself rides the ACTIVE gateway
- * (makeGatewayRefundSender: BluPayChainCashout out of the BluPay
- * wallet, or MojoPayCashout out of the MojoPay payout wallet —
- * whichever rail the toggle has live at send time). A send the gateway accepted but did not
- * settle in the poll window leaves the row 'approved' with the
- * reason on it — a human re-checks before any re-send, never an
- * automatic retry.
+ * never send twice; the send is Paystack's native refund against
+ * the original transaction. A historical charge taken by a removed
+ * gateway is NEVER refunded through Paystack: it parks at
+ * 'approved' with the reason on it for manual handling. A send the
+ * gateway accepted but did not settle in the poll window likewise
+ * leaves the row 'approved' — a human re-checks before any
+ * re-send, never an automatic retry.
  */
 
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-import {
-  BluPayChainCashout,
-  BluPayChainValidation,
-  type CashoutResult,
-  type MomoNetwork,
-} from '@primemarketpay/provider-blupay';
-import { MojoPayCashout, type MojoPayCashoutConfig } from '@primemarketpay/provider-mojopay';
-import { resolveGatewayKey } from '@primemarketpay/db';
 import { PaystackClient } from '@primemarketpay/provider-paystack';
+
+/** Outcome of one refund send attempt. */
+export type RefundSendResult =
+  | { ok: true; providerRef: string }
+  | { ok: false; pending: boolean; detail: string };
 
 export interface RefundSender {
   sendRefund(input: {
@@ -51,54 +50,11 @@ export interface RefundSender {
      * customer twice. When absent, senders mint as before.
      */
     reference?: string;
-    /** Original charge's provider reference (native-refund rails need it). */
+    /** Original charge's provider reference (native refund needs it). */
     providerRef?: string;
     /** Gateway that took the original charge, when known. */
     providerKey?: string | null;
-  }): Promise<CashoutResult>;
-}
-
-/**
- * The production refund sender: resolves the account-holder name via
- * the chain validation leg (BluPay cashouts name-match), then sends
- * via the chain cashout leg. Name lookup failure degrades to
- * 'Customer' — BluPay's own checks still apply at the send.
- */
-export function makeBluPayRefundSender(cfg: { chainUrl: string; chainSeal: string }): RefundSender {
-  const cashout = new BluPayChainCashout(cfg);
-  const validation = new BluPayChainValidation(cfg);
-  return {
-    async sendRefund(input) {
-      let name = input.recipientName;
-      if (!name || name === 'Customer') {
-        const local = input.msisdn.startsWith('233') ? `0${input.msisdn.slice(3)}` : input.msisdn;
-        const prefix = local.slice(0, 3);
-        const network: MomoNetwork = ['020', '050'].includes(prefix)
-          ? 'TELECEL'
-          : ['026', '027', '056', '057'].includes(prefix)
-            ? 'AIRTELTIGO'
-            : 'MTN';
-        const looked = await validation.validateAccountHolder(network, local).catch(() => null);
-        if (looked && looked.ok && looked.name) name = looked.name;
-      }
-      return cashout.sendRefund({ ...input, recipientName: name });
-    },
-  };
-}
-
-/**
- * The MojoPay refund sender: a thin RefundSender over MojoPayCashout,
- * which carries the identical outcome contract (ok / failed /
- * pending-never-resent). MojoPay payouts do not name-match, so no
- * name resolution leg is needed.
- */
-export function makeMojoPayRefundSender(cfg: MojoPayCashoutConfig): RefundSender {
-  const cashout = new MojoPayCashout(cfg);
-  return {
-    async sendRefund(input) {
-      return cashout.sendRefund(input);
-    },
-  };
+  }): Promise<RefundSendResult>;
 }
 
 /**
@@ -116,6 +72,16 @@ export function makePaystackRefundSender(
 ): RefundSender {
   return {
     async sendRefund(input) {
+      if (input.providerKey && input.providerKey !== 'paystack') {
+        // Historical charge from a removed gateway: never substitute
+        // Paystack for it. Pending parks the row at 'approved' with
+        // this reason for manual handling.
+        return {
+          ok: false,
+          pending: true,
+          detail: `Original payment was taken by ${input.providerKey}, which is no longer available. Refund it manually — it cannot be sent through Paystack.`,
+        };
+      }
       if (!input.providerRef) {
         return { ok: false, pending: false, detail: 'Paystack refund needs the original transaction reference.' };
       }
@@ -147,47 +113,6 @@ export function makePaystackRefundSender(
         // human re-checks; never blindly resent.
         return { ok: false, pending: true, detail: `Paystack refund outcome unknown: ${String(err)}` };
       }
-    },
-  };
-}
-
-/**
- * The gateway-routing refund sender (owner order, 2026-10-19):
- * refund sends ride the ACTIVE gateway, resolved at SEND time by the
- * same rule as charges and disbursements — a configured per-sender
- * map keyed by provider, the routing rule (pin none here: active
- * gateway when its sender exists, else the default's sender, else
- * any configured sender), so a refund approved after a toggle flip
- * leaves on the rail that is live NOW.
- *
- * When NO sender is configured at all, main.ts passes null instead
- * and decideRefund parks the request at 'approved'
- * (sender_unavailable) exactly as before.
- */
-export function makeGatewayRefundSender(deps: {
-  senders: Partial<Record<string, RefundSender>>;
-  resolveActiveGatewayKey: () => Promise<string | null>;
-  defaultProviderKey: string;
-}): RefundSender {
-  return {
-    async sendRefund(input) {
-      // A native refund must go back through the rail that took
-      // the money (Paystack POST /refund names the original
-      // transaction) — origin wins over the active-gateway rule.
-      if (input.providerKey && deps.senders[input.providerKey]) {
-        return deps.senders[input.providerKey]!.sendRefund(input);
-      }
-      const active = await deps.resolveActiveGatewayKey().catch(() => null);
-      const key = resolveGatewayKey({
-        activeGateway: active,
-        isRegistered: (k) => Boolean(deps.senders[k]),
-        defaultKey: deps.defaultProviderKey,
-      });
-      const sender = deps.senders[key] ?? Object.values(deps.senders)[0];
-      if (!sender) {
-        return { ok: false, pending: false, detail: 'No refund sender is configured for any gateway' };
-      }
-      return sender.sendRefund(input);
     },
   };
 }
@@ -400,8 +325,7 @@ export type DecideOutcome =
 /**
  * The gateway reference for a refund, derived deterministically from
  * its public_id (`rfd_` + 16 hex chars): `PRIMEMARKETPAY` + the first 12
- * hex chars, uppercased — the same shape both cashouts mint
- * (BluPay `PRIMEMARKETPAY` + 12 alphanumerics, MojoPay the same). A
+ * hex chars, uppercased. A
  * retry — or a second approver — replays the SAME reference, so the
  * gateway sees one refund, not two. The reference is a pure
  * function of the public_id: no database read, no randomness.
@@ -459,12 +383,12 @@ export async function decideRefund(
   // Approve: claim the row first (pending → approved) so a second
   // click can never reach the money call. An 'approved' row with no
   // refund_ref is the pending-settlement case: a human may re-try
-  // the send from here after verifying at BluPay.
+  // the send from here after verifying with the gateway.
   //
   // SEND LEASE (migration 039) — the double-send block. The old
   // claim matched (pending) OR (approved AND refund_ref IS NULL),
   // so two admins approving at once BOTH matched and BOTH sent —
-  // and both cashouts minted a fresh random reference per call, so
+  // and the sender minted a fresh random reference per call, so
   // the gateway saw two unrelated sends. The claim now also stamps
   // send_started_at and refuses a row whose send started less than
   // 5 minutes ago: the second approver gets 'send_in_progress'
@@ -537,7 +461,7 @@ export async function decideRefund(
       ORDER BY attempt_number DESC LIMIT 1
     `) as Array<{ provider_key: string }>;
     originProviderKey = attempt?.provider_key ?? null;
-  } catch { /* origin unknown — active-gateway rule stands */ }
+  } catch { /* origin unknown — the Paystack send reports plainly */ }
   const result = await sender.sendRefund({
     providerRef: row.provider_ref,
     providerKey: originProviderKey,

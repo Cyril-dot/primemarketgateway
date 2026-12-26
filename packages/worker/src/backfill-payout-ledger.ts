@@ -66,7 +66,9 @@ async function main(): Promise<void> {
   if (!databaseUrl) { console.error('DATABASE_URL is not set.'); process.exit(1); }
 
   const dryRun = process.env.BACKFILL_DRY_RUN !== 'false';
-  const defaultProviderKey = process.env.AUTO_WITHDRAWAL_PROVIDER_KEY ?? 'moolre';
+  // Historical rows keep their recorded provider label; only rows
+  // with no label at all fall back to Paystack, the sole gateway.
+  const defaultProviderKey = 'paystack';
 
   console.log(dryRun
     ? 'DRY RUN — no ledger entries will be written.\nSet BACKFILL_DRY_RUN=false to apply.\n'

@@ -4,8 +4,8 @@
  * Authenticated by client_secret — no merchant key needed.
  *
  * Direct MoMo submit (step 2 of the direct flow): the checkout
- * page calls this AFTER the payer confirmed the amount and the
- * registered account name on the consent screen, with the
+ * page calls this AFTER the payer confirmed the amount and
+ * number on the consent screen, with the
  * normalized 10-digit phone and the network. The backend sends
  * the prompt directly and answers:
  *   201 { status: 'processing', next_action: { type: 'await_prompt' } }
@@ -14,13 +14,13 @@
  *       already on the phone: poll instead, never a second charge;
  *   410 { error: { code: 'checkout_expired' } } — the checkout
  *       expired, the payer needs a fresh payment link.
- * The payer never sees the gateway's name anywhere in this flow —
+ * The payer never sees Paystack's name on the MoMo screen —
  * this route just forwards to the backend.
  *
  * NOTE (verified live, 2026-11-23): the next.config.mjs rewrite
  * `/api/v1/:path*` forwards these requests to the backend BEFORE
- * this handler runs — the same is true of the yebeck and
- * validate routes next to it. So live traffic reaches the backend
+ * this handler runs — the same is true of the
+ * validate route next to it. So live traffic reaches the backend
  * through the rewrite (which preserves the ?cs= query string), and
  * this handler is the documented proxy if that rewrite ever goes
  * away. Keep the two in agreement: same path, same body, cs in the

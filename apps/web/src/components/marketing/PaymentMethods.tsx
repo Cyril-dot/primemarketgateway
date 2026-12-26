@@ -143,10 +143,10 @@ function Badge({ method, compact }: { method: Method; compact: boolean }) {
 
 /**
  * cardLive: whether this checkout can actually take cards today.
- * False everywhere now — cards were removed from checkout with
- * the Yebeck rebuild (2026-11-27) and there is no hosted checkout
- * to take them through. It defaults to true only so the marketing
- * (home) view keeps its existing display.
+ * Cards run through Paystack hosted checkout when the admin has
+ * enabled them; otherwise the tab shows the honest not-enabled
+ * state. It defaults to true only so the marketing (home) view
+ * keeps its existing display.
  */
 export function PaymentMethods({
   cardLive = true,

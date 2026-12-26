@@ -11,10 +11,9 @@
  * 2. RETRIES ARE ONLY EVER APPLIED TO READS.
  *    `retryable` defaults to false. A collection or payout call must opt out of
  *    retries entirely — that's failure mode #3, blind retry of debits.
- *    NALOPAY_API.md §10 permits 2 retries on collections because reference and
- *    trans_hash are fixed and the credit is idempotent on order_id; we still
- *    don't, because expressPay and Flutterwave offer no such guarantee and one
- *    rule across three gateways beats three rules.
+ *    Some gateways permit retries on collections because the
+ *    reference is fixed and the credit idempotent; we still
+ *    don't — one rule beats per-gateway exceptions.
  */
 
 import { ProviderError, type ErrorCode } from '@primemarketpay/providers-contract';
@@ -61,7 +60,7 @@ export class HttpClient {
   constructor(opts: HttpClientOptions) {
     this.providerKey = opts.providerKey;
     this.adapterVersion = opts.adapterVersion;
-    // 20s matches NALOPAY_API.md §10 — they hit the telco switch synchronously
+    // 20s: gateways hit the telco switch synchronously
     // before answering, so a short timeout produces ambiguity we don't need.
     this.defaultTimeoutMs = opts.defaultTimeoutMs ?? 20_000;
     this.userAgent = opts.userAgent ?? `PrimeMarket Pay/1.0 (+https://primemarketpay.com)`;
@@ -231,7 +230,7 @@ function tryParseJson(text: string): unknown {
   }
 }
 
-/** expressPay's checkout URL carries the token in the query string. Don't log it. */
+/** A checkout URL may carry a token in the query string. Don't log it. */
 function stripQuerySecrets(url: string): string {
   try {
     const u = new URL(url);

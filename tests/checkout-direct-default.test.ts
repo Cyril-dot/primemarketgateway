@@ -1,45 +1,35 @@
 /**
- * Direct MoMo push by default + empty-body tolerance (2026-11-27).
+ * Direct MoMo push by default + empty-body tolerance (Paystack-only).
  *
- * The owner tested the PrimeMarket Pay tab at 09:58 GMT: Step 1 create
- * returned 201 (GH₵1.00, MTN 0248774213), then Step 3 failed:
- * POST /v1/checkout/{id}/momo with NO body → 400 invalid_json
- * "Request body is not valid JSON." The test page sends a null body
- * (fetch with no `body`, no Content-Type); the API JSON.parsed the
- * empty string, which throws. The same null-body pattern existed at
- * Step 2 (/yebeck).
+ * Intent creation defers initiation: the charge is born 'created'
+ * with no prompt. POST /v1/checkout/:id/momo-verify runs the
+ * advisory Paystack account-name lookup and binds phone + network
+ * + name server-side (momo_ready); after the customer confirms on
+ * the consent screen, POST /v1/checkout/:id/momo sends the
+ * Paystack prompt, reading the binding when its body is empty.
  *
- * Cases (real server over HTTP against real local Postgres,
- * migrations 001–035; Yebeck stubbed at the provider boundary
- * only — same harness as tests/create-intent-500-repro.test.ts):
- *   (a) The owner's exact Step 3 shape — /momo, no body, no Step 2
- *       first — must reach validation (400 phone_required), never
- *       400 invalid_json.
- *   (b) The test page's Step 3 shape — /momo {phone, network} in
- *       233-form — sends exactly one prompt (201 processing).
- *   (c) /momo with no body but a stored yebeck_ready binding
- *       (Step 2 ran) sends the prompt from the stored binding.
- *   (d) /yebeck with no body falls back to the intent's stored
- *       customer_msisdn + network (the direct-by-default server
- *       path the hosted checkout page auto-verifies through).
- *   (e) /yebeck with a {} body falls back the same way.
- *   (f) /yebeck with no body and NO stored contact still refuses
- *       with 400 phone_required — the tolerance never invents a
- *       number to prompt.
- *   (g) GET /v1/checkout/:id returns the REAL merchant name for an
- *       API-created intent — trading name when one is set, legal
- *       name otherwise — plus the stored network and a masked
- *       customer hint (the data the checkout page auto-verifies
- *       from and renders "Pay to …" from).
+ * Cases (real server over HTTP against real local Postgres;
+ * Paystack stubbed at the provider boundary only):
+ *   (a) /momo-verify with NO body falls back to the intent's
+ *       stored phone/network and binds it (201, never
+ *       400 invalid_json, no prompt yet); /momo with NO body then
+ *       prompts the bound number exactly once.
+ *   (b) /momo {phone, network} in 233-form sends exactly one prompt.
+ *   (c) /momo-verify with a {} body falls back to the stored
+ *       contact the same way.
+ *   (f) /momo-verify (and /momo) with NO body and NO stored
+ *       contact/binding still refuse with 400 phone_required —
+ *       the tolerance never invents a number to prompt.
+ *   (g) GET /v1/checkout/:id returns the REAL merchant name —
+ *       trading name when set, legal name otherwise — plus the
+ *       stored network and a masked customer hint.
  *   (h) Approving a merchant application copies the application's
- *       trading_name onto the merchant row (it used to be dropped,
- *       so every approved merchant's checkout showed the legal name
- *       and the dashboard showed no trading name at all).
+ *       trading_name onto the merchant row.
  *
- * No real payment or prompt is ever sent from here — the Yebeck
- * adapter is stubbed; the owner runs the live GH₵1 retest himself.
+ * No real payment or prompt is ever sent from here — the Paystack
+ * adapter is stubbed.
  *
- * Prerequisite (local only): Postgres 16 with a `primemarketpay_test`
+ * Prerequisite (local only): Postgres with a `primemarketpay_test`
  * database, migrations applied. Without it the file SKIPS.
  */
 
@@ -192,59 +182,35 @@ async function newLiveMerchant(opts?: { tradingName?: string }) {
   return { merchantId, secret: key.plaintext };
 }
 
-interface YebeckCalls {
+interface PaystackCalls {
   initiate: number;
-  lookup: number;
-  lookupInputs: Array<{ network?: string; accountNumber: string }>;
   initiatedMsisdn: string[];
 }
 
-function startServer(calls: YebeckCalls) {
-  const yebeck = {
-    key: 'yebeck',
+function startServer(calls: PaystackCalls) {
+  const paystack = {
+    key: 'paystack',
     version: 'v1',
-    lookupAccountName: async (input: { type: string; network?: string; accountNumber: string }) => {
-      calls.lookup += 1;
-      calls.lookupInputs.push({ network: input.network, accountNumber: input.accountNumber });
-      return 'Direct Holder';
-    },
     initiateCollection: async (req: { customer?: { msisdn?: string } }) => {
       calls.initiate += 1;
       if (req.customer?.msisdn) calls.initiatedMsisdn.push(req.customer.msisdn);
       return {
         ok: true as const,
         value: {
-          providerRef: 'YEB-TEST-001',
+          providerRef: 'PS-TEST-001',
           status: 'processing' as const,
           nextAction: { type: 'await_prompt' as const },
         },
       };
     },
   };
-  const accountHolderCheckForGateway = (gatewayKey: string) => {
-    if (gatewayKey !== 'yebeck') return undefined;
-    return async (input: { network: string; phone: string }) => {
-      const name = await (yebeck as unknown as {
-        lookupAccountName: (i: { type: string; network?: string; accountNumber: string }) => Promise<string | null>;
-      }).lookupAccountName({
-        type: 'momo',
-        network: input.network === 'MTN' ? 'mtn' : input.network === 'TELECEL' ? 'telecel' : 'at',
-        accountNumber: input.phone,
-      });
-      return name && name.trim()
-        ? { ok: true, name: name.trim() }
-        : { ok: false, reason: 'no_account' as const };
-    };
-  };
   const server = createApiServer({
     port: 0,
     identity: identity as never,
     payments,
-    providers: new Map([['yebeck', yebeck as never]]),
-    defaultProviderKey: 'yebeck',
-    callbackBaseUrl: 'https://hooks.test',
-    resolveActiveGatewayKey: async () => 'yebeck',
-    accountHolderCheckForGateway: accountHolderCheckForGateway as never,
+    providers: new Map([['paystack', paystack as never]]),
+    defaultProviderKey: 'paystack',
+    callbackBaseUrl: 'https://primemarketgateway.onrender.com',
     sql,
     log: (() => {}) as never,
   });
@@ -288,11 +254,11 @@ async function createIntent(base: string, secret: string, phone: string) {
 }
 
 /** POST with NO body at all — fetch with no `body`, no Content-Type. */
-function postNoBody(base: string, id: string, cs: string, step: 'yebeck' | 'momo') {
+function postNoBody(base: string, id: string, cs: string, step: 'momo' | 'momo-verify') {
   return fetch(`${base}/v1/checkout/${id}/${step}?cs=${encodeURIComponent(cs)}`, { method: 'POST' });
 }
 
-function postJson(base: string, id: string, cs: string, step: 'yebeck' | 'momo', body: unknown) {
+function postJson(base: string, id: string, cs: string, step: 'momo' | 'momo-verify', body: unknown) {
   return fetch(`${base}/v1/checkout/${id}/${step}?cs=${encodeURIComponent(cs)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -308,22 +274,30 @@ async function getCheckout(base: string, id: string, cs: string) {
 }
 
 if (DB_AVAILABLE) {
-  test("(a) owner's exact Step 3 shape: /momo with NO body and no Step 2 first → 400 phone_required, never invalid_json", async () => {
-    const calls: YebeckCalls = { initiate: 0, lookup: 0, lookupInputs: [], initiatedMsisdn: [] };
+  test('(a) /momo-verify NO body binds the stored contact; /momo NO body prompts it once', async () => {
+    const calls: PaystackCalls = { initiate: 0, initiatedMsisdn: [] };
     const { secret } = await newLiveMerchant();
     const server = startServer(calls);
     await withServer(server, async (base) => {
-      const { id, cs } = await createIntent(base, secret, nextPhone());
+      const phone = nextPhone();
+      const { id, cs } = await createIntent(base, secret, phone);
+      const verify = await postNoBody(base, id, cs, 'momo-verify');
+      assert.equal(verify.status, 201, JSON.stringify(await verify.clone().json().catch(() => null)));
+      const verifyBody = (await verify.json()) as Record<string, unknown>;
+      assert.equal((verifyBody.next_action as Record<string, unknown>).type, 'momo_ready');
+      assert.equal(calls.initiate, 0, 'verify sends no prompt');
       const res = await postNoBody(base, id, cs, 'momo');
-      assert.equal(res.status, 400, 'no stored binding and no body: refused, not a JSON error');
-      const body = (await res.json()) as { error: { code: string } };
-      assert.equal(body.error.code, 'phone_required');
-      assert.equal(calls.initiate, 0, 'no prompt was sent');
+      assert.equal(res.status, 201, JSON.stringify(await res.clone().json().catch(() => null)));
+      const body = (await res.json()) as Record<string, unknown>;
+      assert.equal(body.status, 'processing');
+      assert.equal((body.next_action as Record<string, unknown>).type, 'await_prompt');
+      assert.equal(calls.initiate, 1, 'exactly one prompt sent');
+      assert.deepEqual(calls.initiatedMsisdn, [phone], 'prompted the bound number');
     });
   });
 
-  test('(b) test-page Step 3 shape: /momo {phone, network} in 233-form → 201, exactly one prompt', async () => {
-    const calls: YebeckCalls = { initiate: 0, lookup: 0, lookupInputs: [], initiatedMsisdn: [] };
+  test('(b) /momo {phone, network} in 233-form → 201, exactly one prompt', async () => {
+    const calls: PaystackCalls = { initiate: 0, initiatedMsisdn: [] };
     const { secret } = await newLiveMerchant();
     const server = startServer(calls);
     await withServer(server, async (base) => {
@@ -339,66 +313,24 @@ if (DB_AVAILABLE) {
     });
   });
 
-  test('(c) /momo with NO body but a stored yebeck_ready binding → 201 from the stored binding', async () => {
-    const calls: YebeckCalls = { initiate: 0, lookup: 0, lookupInputs: [], initiatedMsisdn: [] };
+  test('(c) /momo-verify with a {} body falls back to the stored contact the same way', async () => {
+    const calls: PaystackCalls = { initiate: 0, initiatedMsisdn: [] };
     const { secret } = await newLiveMerchant();
     const server = startServer(calls);
     await withServer(server, async (base) => {
       const phone = nextPhone();
       const { id, cs } = await createIntent(base, secret, phone);
-      assert.equal((await postJson(base, id, cs, 'yebeck', { phone, network: 'MTN' })).status, 201);
-      const res = await postNoBody(base, id, cs, 'momo');
+      const verify = await postJson(base, id, cs, 'momo-verify', {});
+      assert.equal(verify.status, 201, JSON.stringify(await verify.clone().json().catch(() => null)));
+      const res = await postJson(base, id, cs, 'momo', {});
       assert.equal(res.status, 201, JSON.stringify(await res.clone().json().catch(() => null)));
-      const body = (await res.json()) as Record<string, unknown>;
-      assert.equal(body.status, 'processing');
-      assert.equal(calls.initiate, 1, 'exactly one prompt sent');
-      assert.deepEqual(calls.initiatedMsisdn, [phone], 'prompted the stored number');
+      assert.equal(calls.initiate, 1);
+      assert.deepEqual(calls.initiatedMsisdn, [phone]);
     });
   });
 
-  test("(d) /yebeck with NO body falls back to the intent's stored phone/network → 201, lookup ran on the stored number", async () => {
-    const calls: YebeckCalls = { initiate: 0, lookup: 0, lookupInputs: [], initiatedMsisdn: [] };
-    const { secret } = await newLiveMerchant();
-    const server = startServer(calls);
-    await withServer(server, async (base) => {
-      const phone = nextPhone();
-      const { id, cs } = await createIntent(base, secret, phone);
-      const lookupsBefore = calls.lookup;
-      const res = await postNoBody(base, id, cs, 'yebeck');
-      assert.equal(res.status, 201, JSON.stringify(await res.clone().json().catch(() => null)));
-      const body = (await res.json()) as Record<string, unknown>;
-      assert.equal(body.phone, phone, 'verified the stored number');
-      assert.equal(body.network, 'MTN');
-      assert.equal(body.account_name, 'Direct Holder');
-      assert.equal((body.next_action as Record<string, unknown>).type, 'yebeck_ready');
-      assert.equal(calls.lookup, lookupsBefore + 1, 'exactly one lookup for the verify');
-      assert.deepEqual(calls.lookupInputs.slice(-1), [{ network: 'mtn', accountNumber: phone }]);
-      assert.equal(calls.initiate, 0, 'verify sends no prompt');
-      // The charge never moved: nothing is charged at verify.
-      const read = await getCheckout(base, id, cs);
-      assert.equal(read.status, 'created');
-    });
-  });
-
-  test('(e) /yebeck with a {} body falls back the same way', async () => {
-    const calls: YebeckCalls = { initiate: 0, lookup: 0, lookupInputs: [], initiatedMsisdn: [] };
-    const { secret } = await newLiveMerchant();
-    const server = startServer(calls);
-    await withServer(server, async (base) => {
-      const phone = nextPhone();
-      const { id, cs } = await createIntent(base, secret, phone);
-      const lookupsBefore = calls.lookup;
-      const res = await postJson(base, id, cs, 'yebeck', {});
-      assert.equal(res.status, 201);
-      const body = (await res.json()) as Record<string, unknown>;
-      assert.equal(body.phone, phone);
-      assert.equal(body.network, 'MTN');
-      assert.equal(calls.lookup, lookupsBefore + 1);
-    });
-  });
-
-  test('(f) /yebeck with NO body and NO stored contact → 400 phone_required, no lookup', async () => {
-    const calls: YebeckCalls = { initiate: 0, lookup: 0, lookupInputs: [], initiatedMsisdn: [] };
+  test('(f) NO body and NO stored contact/binding → 400 phone_required, no prompt', async () => {
+    const calls: PaystackCalls = { initiate: 0, initiatedMsisdn: [] };
     const { secret } = await newLiveMerchant();
     const server = startServer(calls);
     await withServer(server, async (base) => {
@@ -409,17 +341,19 @@ if (DB_AVAILABLE) {
       // payment_intents CHECK momo_needs_network forbids nulling
       // it on a mobile_money intent.)
       await sql`UPDATE payment_intents SET customer_msisdn = NULL WHERE public_id = ${id}`;
-      const lookupsBefore = calls.lookup;
-      const res = await postNoBody(base, id, cs, 'yebeck');
+      const verify = await postNoBody(base, id, cs, 'momo-verify');
+      assert.equal(verify.status, 400);
+      assert.equal(((await verify.json()) as { error: { code: string } }).error.code, 'phone_required');
+      const res = await postNoBody(base, id, cs, 'momo');
       assert.equal(res.status, 400);
       const body = (await res.json()) as { error: { code: string } };
       assert.equal(body.error.code, 'phone_required');
-      assert.equal(calls.lookup, lookupsBefore, 'no lookup without a number');
+      assert.equal(calls.initiate, 0, 'no prompt without a number');
     });
   });
 
   test('(g) GET /v1/checkout/:id returns the real merchant name: trading name when set, legal name otherwise', async () => {
-    const calls: YebeckCalls = { initiate: 0, lookup: 0, lookupInputs: [], initiatedMsisdn: [] };
+    const calls: PaystackCalls = { initiate: 0, initiatedMsisdn: [] };
     const trading = await newLiveMerchant({ tradingName: 'Direct Trading Co' });
     const legalOnly = await newLiveMerchant();
     const server = startServer(calls);

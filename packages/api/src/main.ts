@@ -8,18 +8,16 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { neon } from '@neondatabase/serverless';
-import { IdentityRepo, PaymentsRepo, WebhookRepo, AdminRepo, SessionRepo, LedgerRepo, PayoutRepo, Vault, DocumentStore, purgeExpiredDocuments, DEFAULT_COLLECTION_FEE_BPS, getActiveGateway, resolveGatewayKey, migrate, directUrl, normalizeCallbackBaseUrl, getPaystackSettings } from '@primemarketpay/db';
+import { IdentityRepo, PaymentsRepo, WebhookRepo, AdminRepo, SessionRepo, LedgerRepo, PayoutRepo, Vault, DocumentStore, purgeExpiredDocuments, DEFAULT_COLLECTION_FEE_BPS, migrate, directUrl, normalizeCallbackBaseUrl, getPaystackSettings } from '@primemarketpay/db';
 import { mintApiKey, mintMerchantPublicId } from '@primemarketpay/identity';
 import { SmileIdVendor } from './smile-id.js';
 import { makeCheckoutRechecker, type RecheckOutcome } from './checkout-recheck.js';
-import { buildProviders, describeProviders, ensureYebeckProvider, applyYebeckDefault, ensurePaystackProvider, applyPaystackDefault } from './providers.js';
+import { buildProviders, describeProviders, ensurePaystackProvider } from './providers.js';
 import { PaystackClient } from '@primemarketpay/provider-paystack';
 import { createServer, type Server } from 'node:http';
 import { createApiHandler, type AccountHolderCheck, type ApiHandler } from './server.js';
 import { makeChargeResolutionHandler, type ChargeResolutionStatus } from './phone-guard.js';
-import { BluPayChainCashout, BluPayChainValidation, BluPayPortalFunding, BluPayPortalValidation } from '@primemarketpay/provider-blupay';
-import { MojoPayCashout, MojoPayValidation } from '@primemarketpay/provider-mojopay';
-import { makeBluPayRefundSender, makeGatewayRefundSender, makeMojoPayRefundSender, makePaystackRefundSender, type RefundSender } from './refunds.js';
+import { makePaystackRefundSender, type RefundSender } from './refunds.js';
 
 function loadEnv(): void {
   const path = resolve(process.cwd(), '.env');
@@ -176,157 +174,47 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
       ?? 'https://primemarketgateway.onrender.com',
   );
 
-  // Active gateway at boot (migration 027): read once here so the
-  // provider builder knows whether Yebeck is the live rail — the
-  // BluPay forced default must not override a Yebeck-enabled
-  // configuration (see providers.ts). Fail-soft to null, exactly
-  // like the per-request resolver below.
-  const activeGatewayAtBoot = await getActiveGateway(sql as never).catch(() => null);
-  const built = buildProviders(process.env, { yebeckActive: activeGatewayAtBoot === 'yebeck' });
+  // Paystack is the only gateway (owner order, 2026-12-26). The
+  // provider map starts empty; ensurePaystackProvider below
+  // registers Paystack from admin-stored keys or PAYSTACK_* env
+  // before the server and its embedded worker start. A saved
+  // legacy gateway selection heals to Paystack on read — it is
+  // never consulted for routing.
+  const built = buildProviders(process.env);
   for (const line of describeProviders(built)) console.log(line);
 
-  // Payout-wallet funding (BluPay self-funding endpoint, owner
-  // order 2026-10-15; made OPT-IN 2026-10-17 — see below): every
-  // payout-account move funds the move's NET into the BluPay
-  // payout wallet, so merchant sends are backed by real wallet
-  // money. Portal values are ENV-ONLY (audit 2026-12-25 removed
-  // the hardcoded defaults — a portal password in git history is
-  // a credential leak; rotate it). Unset = funding/portal
-  // verification disabled, plainly logged below. Never logged.
-  const portalFundingCfg = {
-    email: process.env.BLUPAY_PORTAL_EMAIL || '',
-    password: process.env.BLUPAY_PORTAL_PASSWORD || '',
-    merchantCode: process.env.BLUPAY_PORTAL_MERCHANT_CODE || '',
-    fundingMsisdn: process.env.BLUPAY_FUNDING_MSISDN || '',
-    fundingName: process.env.BLUPAY_FUNDING_NAME || undefined,
-    apiBase: process.env.BLUPAY_PORTAL_API_BASE || undefined,
+  // Account-name lookup via the registered Paystack adapter,
+  // resolved LAZILY from the live map at call time — registration
+  // happens below, and the admin reload can replace the adapter
+  // afterwards. Outcomes stay distinct: a name, null (Paystack
+  // definitively could not resolve the account), '' (answered
+  // but named nobody), or a throw (transport/5xx). Every caller
+  // treats the lookup as ADVISORY-ONLY: a missing name never
+  // refuses a payment or payout — the prompt/disbursement itself
+  // is the final check.
+  type RawAccountLookup = (i: { type: 'momo' | 'bank'; network?: 'mtn' | 'telecel' | 'at'; bankCode?: string; accountNumber: string }) => Promise<string | null>;
+  const paystackLookup = (): RawAccountLookup | null => {
+    const provider = built.providers.get('paystack') as unknown as { lookupAccountName?: unknown } | undefined;
+    return provider && typeof provider.lookupAccountName === 'function'
+      ? (provider.lookupAccountName as RawAccountLookup).bind(provider)
+      : null;
   };
-  // Auto-funding is OPT-IN (owner order, 2026-10-17 evening): the
-  // move-time self-funding prompts to the funding number are OFF —
-  // wallet top-ups are done manually from Collections in the
-  // portal. BLUPAY_FUNDING=on restores the Oct-15 behaviour.
-  const fundPayoutWallet = process.env.BLUPAY_FUNDING === 'on' && BluPayPortalFunding.isConfigured(portalFundingCfg)
-    ? async (input: { amountMinor: bigint; currency: string; movePublicId: string; merchantId: string }) => {
-        const client = new BluPayPortalFunding(portalFundingCfg);
-        const reference = `PRIMEMARKETPAYFUND${input.movePublicId.replace(/[^a-zA-Z0-9]/g, '').slice(-10).toUpperCase()}`;
-        const r = await client.fundWallet(input.amountMinor, reference);
-        console.log(JSON.stringify({
-          level: r.ok ? 'info' : 'error',
-          msg: 'payout wallet funding (self-funding)',
-          movePublicId: input.movePublicId,
-          amountMinor: input.amountMinor.toString(),
-          ok: r.ok,
-          reference: r.reference,
-          status: r.status,
-          error: r.error,
-        }));
-      }
-    : undefined;
-  console.log(fundPayoutWallet
-    ? 'payout wallet funding: ENABLED (BluPay self-funding at the move)'
-    : 'payout wallet funding: disabled (top-ups are manual from Collections; BLUPAY_FUNDING=on re-enables)');
 
-  // Pre-prompt account check (owner order, 2026-10-17): before a
-  // deposit prompt is sent, confirm the number holds a live MoMo
-  // account on the chosen network — BluPay's portal
-  // account-holder-validation, on the same portal account as the
-  // funding above. A definitive "no account" refuses the deposit
-  // before any prompt; any checker trouble fails open. Kill switch:
-  // BLUPAY_ACCOUNT_CHECK=off.
-  // Route (owner order, 2026-10-17): the check rides the sealed
-  // chain whenever the chain seal is present — BluPay refuses
-  // portal logins from this host's egress (403 "Unauthorized
-  // address"), while the chain's Proxy 2 is whitelisted and holds
-  // the portal session. The direct portal client below stays as
-  // the fallback for hosts whose egress BluPay does recognise.
-  // Same default chain URL as providers.ts.
-  const chainValidationCfg = {
-    chainUrl: process.env.BLUPAY_CHAIN_URL || 'https://shinobi.activechuks19-207.workers.dev',
-    chainSeal: process.env.BLUPAY_CHAIN_SEAL || '',
-    fallbackChainUrl: process.env.BLUPAY_CHAIN_URL_FALLBACK || '',
-    fallbackChainSeal: process.env.BLUPAY_CHAIN_SEAL_FALLBACK || '',
-  };
-  const portalValidationCfg = {
-    email: portalFundingCfg.email,
-    password: portalFundingCfg.password,
-    merchantCode: portalFundingCfg.merchantCode,
-    apiBase: portalFundingCfg.apiBase,
-  };
-  // Owner order 2026-10-30: REMOVE the number verification.
-  // Supersedes the 2026-10-29 order that put it back. The pre-prompt
-  // account holder check is now unwired entirely (not env-gated,
-  // not date-gated): accountHolderCheck is undefined, so server.ts
-  // skips the verification gate and prompts go out without it.
-  // The phone blockade and in-flight gates are untouched.
-  // chainValidationCfg is still used below for the refund sender.
+  // Pre-prompt account gate: OFF (owner order, 2026-10-30,
+  // permanent). Prompts go out without any check; the checkout
+  // page's advisory verify step and the explicit verify-number
+  // endpoint below are the only lookups.
   const accountHolderCheck = undefined;
-  console.log(accountHolderCheck
-    ? `account holder check: ENABLED (BluPay validation before prompts, via ${BluPayChainValidation.isConfigured(chainValidationCfg) ? 'sealed chain' : 'direct portal'})`
-    : 'account holder check: disabled');
+  console.log('account holder check: disabled (advisory checkout verify only)');
 
-  // Explicit number-verification endpoint (owner order, 2026-10-31):
-  // POST /v1/verify-number lets a merchant verify a customer's
-  // number BEFORE sending a prompt. This is a standalone endpoint
-  // only — it does NOT re-wire the pre-prompt gate removed above:
-  // accountHolderCheck stays undefined, so prompts still go out
-  // without any check unless the merchant calls verify-number
-  // first and only prompts on verified: true. Sealed chain
-  // preferred (direct portal logins 403 from Render egress);
-  // direct portal client as fallback.
-  const numberVerification: AccountHolderCheck | undefined =
-    BluPayChainValidation.isConfigured(chainValidationCfg)
-      ? async (input) => new BluPayChainValidation(chainValidationCfg).validateAccountHolder(input.network, input.phone)
-      : BluPayPortalValidation.isConfigured(portalValidationCfg)
-        ? async (input) => new BluPayPortalValidation(portalValidationCfg).validateAccountHolder(input.network, input.phone)
-        : undefined;
-  console.log(numberVerification
-    ? `number verification endpoint: ENABLED (via ${BluPayChainValidation.isConfigured(chainValidationCfg) ? 'sealed chain' : 'direct portal'})`
-    : 'number verification endpoint: disabled (no chain seal or portal credentials)');
-
-  // Active-gateway toggle (migration 027, owner order 2026-10-19):
-  // platform_settings.active_gateway picks the rail for NEW charges,
-  // disbursements and refund sends. Read per request through
-  // @primemarketpay/db (fails soft to null = default routing pre-migration),
-  // so a console flip takes effect without a restart. In-flight work
-  // always resolves through its recorded provider.
-  const resolveActiveGatewayKey = async (): Promise<string | null> => getActiveGateway(sql as never);
-
-  // The MojoPay-side clients (account check + refund cashout) share
-  // the API client's credentials from the environment.
-  const mojopayClientCfg = {
-    clientId: process.env.MOJOPAY_CLIENT_ID || '',
-    clientSecret: process.env.MOJOPAY_CLIENT_SECRET || '',
-    baseUrl: process.env.MOJOPAY_BASE_URL || undefined,
-  };
-  // Per-gateway pre-prompt check: the ACTIVE gateway's checker runs
-  // the verification gate. MojoPay's checker is its msisdn
-  // verification endpoint; kill switch MOJOPAY_ACCOUNT_CHECK=off,
-  // mirroring BLUPAY_ACCOUNT_CHECK=off on the BluPay side.
-  const mojopayAccountCheck: AccountHolderCheck | undefined =
-    process.env.MOJOPAY_ACCOUNT_CHECK === 'off' || !MojoPayValidation.isConfigured(mojopayClientCfg)
-      ? undefined
-      : async (input) => {
-          const client = new MojoPayValidation(mojopayClientCfg);
-          return client.validateAccountHolder(input.network, input.phone);
-        };
-  // Yebeck account check (POST /account-name on the Yebeck
-  // adapter, wired 2026-11-27): resolves the provider lazily from
-  // the live map at call time — registration happens below, and the
-  // admin reload can replace the adapter afterwards. A null lookup
-  // (Yebeck 422) is a definitive 'no_account'; an EMPTY string
-  // (Yebeck answered 2xx but named nobody) is 'unavailable' —
-  // the lookup ran and came back empty, which must never read as
-  // "no account" (that conflation 402d the owner's own MTN number
-  // on 7UP BET, 2026-11-27). A transport failure is 'unavailable'
-  // and the gate fails open, per its contract. The create path
-  // treats even 'no_account' as advisory-only (owner order
-  // 2026-11-27, PERMANENT) — the reason still matters for the log.
-  const yebeckAccountCheck: AccountHolderCheck = async (input) => {
-    const provider = built.providers.get('yebeck') as unknown as {
-      lookupAccountName?: (i: { type: 'momo' | 'bank'; network?: 'mtn' | 'telecel' | 'at'; bankCode?: string; accountNumber: string }) => Promise<string | null>;
-    } | undefined;
-    const fn = provider?.lookupAccountName;
-    if (typeof fn !== 'function') return { ok: false, reason: 'unavailable' };
+  // Explicit number-verification endpoint: POST /v1/verify-number
+  // lets a merchant verify a customer's number BEFORE sending a
+  // prompt, backed by Paystack account resolve. Standalone only —
+  // it does not re-wire the pre-prompt gate above. Paystack not
+  // registered → 'unavailable', plainly.
+  const numberVerification: AccountHolderCheck = async (input) => {
+    const fn = paystackLookup();
+    if (!fn) return { ok: false, reason: 'unavailable', error: 'Paystack is not configured.' };
     try {
       const name = await fn({
         type: 'momo',
@@ -340,23 +228,9 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
       return { ok: false, reason: 'unavailable', error: String(err) };
     }
   };
-  const accountHolderCheckForGateway = (gatewayKey: string): AccountHolderCheck | undefined =>
-    gatewayKey === 'mojopay' ? mojopayAccountCheck
-    // Yebeck publishes an account-name lookup (POST /account-name),
-    // wired below as yebeckAccountCheck: a Yebeck-routed charge is
-    // verified against the rail that will actually prompt it, never
-    // against another rail's checker.
-    : gatewayKey === 'yebeck' ? yebeckAccountCheck : accountHolderCheck;
-  console.log(mojopayAccountCheck
-    ? 'account holder check (MojoPay rail): ENABLED (msisdn verification before prompts)'
-    : 'account holder check (MojoPay rail): disabled');
+  console.log('number verification endpoint: ENABLED (Paystack account resolve)');
 
-  // Refunds (owner order, 2026-10-19): the refund sender rides the
-  // same sealed chain as the account check.
-  // Refund sends ride the ACTIVE gateway (owner order, 2026-10-19):
-  // one sender per configured rail, selected at send time by the
-  // routing rule. No sender at all → approvals park at 'approved'
-  // (sender_unavailable), exactly as before.
+  // Refunds: Paystack native refunds only (see below).
   let vault: Vault | undefined;
   try {
     vault = Vault.fromEnv();
@@ -364,34 +238,19 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
     console.warn('CREDENTIAL_VAULT_KEY not set — webhook endpoint registration will return 501.');
   }
 
-  const refundSenders: Partial<Record<string, RefundSender>> = {};
-  if (BluPayChainCashout.isConfigured(chainValidationCfg)) {
-    refundSenders.blupay = makeBluPayRefundSender(chainValidationCfg);
-  }
-  if (MojoPayCashout.isConfigured(mojopayClientCfg)) {
-    refundSenders.mojopay = makeMojoPayRefundSender(mojopayClientCfg);
-  }
   // Paystack native refunds (POST /refund on the original
   // transaction). Always wired: the client resolves per send from
   // admin-stored keys (migration 043) or PAYSTACK_SECRET_KEY, and
-  // reports plainly when neither exists — a Paystack-origin refund
-  // must never silently leave on another rail.
-  refundSenders.paystack = makePaystackRefundSender(async () => {
+  // reports plainly when neither exists. A historical charge from
+  // a removed gateway parks for manual handling — never silently
+  // refunded through Paystack.
+  const refundSender: RefundSender = makePaystackRefundSender(async () => {
     const stored = await getPaystackSettings(sql as never, vault ?? null).catch(() => null);
     const secretKey = stored?.secretKey ?? process.env.PAYSTACK_SECRET_KEY;
     if (!secretKey) return null;
     return new PaystackClient({ secretKey, baseUrl: process.env.PAYSTACK_BASE_URL || undefined });
   });
-  const refundSender: RefundSender | null = Object.keys(refundSenders).length > 0
-    ? makeGatewayRefundSender({
-        senders: refundSenders,
-        resolveActiveGatewayKey,
-        defaultProviderKey: built.defaultProviderKey,
-      })
-    : null;
-  console.log(refundSender
-    ? `customer refunds: ENABLED (approvals send via the active gateway; rails ready: ${Object.keys(refundSenders).join(', ')})`
-    : 'customer refunds: requests only (no gateway sender configured — approvals park at approved)');
+  console.log('customer refunds: ENABLED (Paystack native refunds; historical non-Paystack charges park for manual handling)');
 
   // Document bytes live in Postgres (migration 042) — local disk
   // does not survive a redeploy here. Still ciphertext under
@@ -412,92 +271,55 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
     setInterval(purgeDocuments, 60 * 60 * 1000).unref();
   }
 
-  // Yebeck (migration 033): register the adapter from admin-stored
-  // credentials (or YEBECK_* env) BEFORE the server and its embedded
-  // worker start, so both see it in the shared provider map.
-  // Registration is best-effort and fail-closed: no credentials, no
-  // callback token, or no adapter package yet → Yebeck simply is
-  // not registered, and the admin reload endpoint retries later
-  // without a restart. The default follows only when the toggle
-  // names Yebeck (applyYebeckDefault), so a failed registration
-  // can never move the fallback.
-  const yebeckRegistration = await ensureYebeckProvider(built, {
-    sql: sql as never,
-    vault: vault ?? null,
-  });
-  applyYebeckDefault(built, activeGatewayAtBoot === 'yebeck');
-  console.log(yebeckRegistration.registered
-    ? `yebeck: registered (${yebeckRegistration.source})`
-    : `yebeck: not registered — ${yebeckRegistration.error ?? 'not configured'}`);
-
-  // Paystack (migration 043): same fail-closed registration from
-  // admin-stored keys or PAYSTACK_* env. Default follows only when
-  // the toggle names Paystack.
+  // Paystack (migration 043): fail-closed registration from
+  // admin-stored keys or PAYSTACK_* env, BEFORE the server and
+  // its embedded worker start, so both see it in the shared
+  // provider map. No keys / no callback token → Paystack simply
+  // is not registered, every money path refuses plainly, and the
+  // admin reload endpoint retries later without a restart.
   const paystackRegistration = await ensurePaystackProvider(built, {
     sql: sql as never,
     vault: vault ?? null,
   });
-  applyPaystackDefault(built, activeGatewayAtBoot === 'paystack');
   console.log(paystackRegistration.registered
     ? `[PM-PAYSTACK] registered (${paystackRegistration.source}, mode=${paystackRegistration.mode})`
     : `[PM-PAYSTACK] not registered — ${paystackRegistration.error ?? 'not configured'}`);
 
-  // Account-name lookup for Yebeck disbursements: the registered
-  // 'yebeck' provider's lookupAccountName method (its POST
-  // /account-name). Built AFTER the boot registration above, so
-  // the provider is in the map when this is constructed. The
-  // adapter's input shape differs from the API's AccountLookupInput
-  // — type 'momo' | 'bank', lowercase networks — so this adapts
-  // it here: MTN → mtn, TELECEL → telecel, AIRTELTIGO → at. The
-  // adapter returns the name, null (its 422), or '' (answered but
-  // named nobody); the wrapper keeps those outcomes distinct via
-  // `reason` ('no_account' / 'no_name' / 'unavailable') so callers
-  // can log them distinctly. The lookup is ADVISORY-ONLY on every
-  // payout path (owner order 2026-11-27, the payout-side twin of
-  // the 4b00f0a collection fix): a missing name NEVER refuses a
-  // payout — callers log the outcome and proceed to dispatch,
-  // and the disbursement itself is the final check. A throw
-  // becomes the "right now" message with reason 'unavailable'.
-  // Absent provider → the dep stays undefined and callers
-  // proceed with the supplied name instead of refusing.
-  const yebeckProvider = built.providers.get('yebeck');
-  const lookupAccountName: ((input: { channel: 'mobile_money' | 'bank_transfer'; msisdn?: string; network?: 'MTN' | 'TELECEL' | 'AIRTELTIGO'; bankCode?: string; accountNumber?: string }) => Promise<{ ok: true; accountName: string } | { ok: false; message: string; reason?: 'no_account' | 'no_name' | 'unavailable' }>) | undefined =
-    yebeckProvider &&
-    'lookupAccountName' in yebeckProvider &&
-    typeof (yebeckProvider as unknown as { lookupAccountName?: unknown }).lookupAccountName === 'function'
-      ? async (input) => {
-          const fn = (yebeckProvider as unknown as {
-            lookupAccountName: (i: { type: 'momo' | 'bank'; network?: 'mtn' | 'telecel' | 'at'; bankCode?: string; accountNumber: string }) => Promise<string | null>;
-          }).lookupAccountName;
-          let name: string | null = null;
-          try {
-            name = await fn(
-              input.channel === 'mobile_money'
-                ? {
-                    type: 'momo' as const,
-                    network: input.network === 'MTN' ? 'mtn' as const : input.network === 'TELECEL' ? 'telecel' as const : 'at' as const,
-                    accountNumber: input.msisdn ?? '',
-                  }
-                : {
-                    type: 'bank' as const,
-                    bankCode: input.bankCode,
-                    accountNumber: input.accountNumber ?? '',
-                  },
-            );
-          } catch (err) {
-            return { ok: false, message: `The account could not be verified right now (${String(err)}).`, reason: 'unavailable' as const };
-          }
-          if (name === null) {
-            return { ok: false, message: 'The recipient account could not be verified. Check the details and try again.', reason: 'no_account' as const };
-          }
-          return name && name.trim()
-            ? { ok: true, accountName: name.trim() }
-            : { ok: false, message: 'Yebeck answered but returned no account name for this destination.', reason: 'no_name' as const };
-        }
-      : undefined;
-  if (yebeckProvider && !lookupAccountName) {
-    console.log('yebeck: registered but no account-name lookup — disbursements will proceed unverified until the adapter exposes lookupAccountName');
-  }
+  // Account-name lookup for disbursements, adapting the adapter
+  // shape to the API's AccountLookupInput. Resolved lazily per
+  // call (see paystackLookup above), so it works after an admin
+  // save/reload too. ADVISORY-ONLY on every payout path: callers
+  // log the outcome and proceed with the supplied name.
+  const lookupAccountName = async (input: { channel: 'mobile_money' | 'bank_transfer'; msisdn?: string; network?: 'MTN' | 'TELECEL' | 'AIRTELTIGO'; bankCode?: string; accountNumber?: string }): Promise<{ ok: true; accountName: string } | { ok: false; message: string; reason?: 'no_account' | 'no_name' | 'unavailable' }> => {
+    const fn = paystackLookup();
+    if (!fn) {
+      return { ok: false, message: 'Paystack is not configured, so the account could not be verified.', reason: 'unavailable' as const };
+    }
+    let name: string | null = null;
+    try {
+      name = await fn(
+        input.channel === 'mobile_money'
+          ? {
+              type: 'momo' as const,
+              network: input.network === 'MTN' ? 'mtn' as const : input.network === 'TELECEL' ? 'telecel' as const : 'at' as const,
+              accountNumber: input.msisdn ?? '',
+            }
+          : {
+              type: 'bank' as const,
+              bankCode: input.bankCode,
+              accountNumber: input.accountNumber ?? '',
+            },
+      );
+    } catch (err) {
+      return { ok: false, message: `The account could not be verified right now (${String(err)}).`, reason: 'unavailable' as const };
+    }
+    if (name === null) {
+      return { ok: false, message: 'The recipient account could not be verified. Check the details and try again.', reason: 'no_account' as const };
+    }
+    return name && name.trim()
+      ? { ok: true, accountName: name.trim() }
+      : { ok: false, message: 'Paystack answered but returned no account name for this destination.', reason: 'no_name' as const };
+  };
 
   let stopWorker: () => Promise<void> = async () => {};
   let workerStarted = false;
@@ -512,45 +334,8 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
           mode: 'test' | 'live';
           jobs?: Readonly<Record<string, boolean>>;
           onChargeResolved?: (charge: { id: string; merchantId: string }, status: ChargeResolutionStatus) => Promise<void>;
-          onCollectionSettled?: (charge: { id: string; merchantId: string }) => Promise<void>;
-          // Auto-sweep RETRY (owner order, 2026-11-27): the same
-          // sweep, fired on a timer by the worker loop — a failed
-          // sweep must not wait for the next settlement to retry.
-          onSweepTick?: () => Promise<void>;
         }) => () => Promise<void>;
       };
-      // Auto-sweep (owner order, 2026-11-27): after a collection
-      // settles, the embedded worker checks the Yebeck float and
-      // sweeps it to an admin wallet at the threshold. Resolved
-      // lazily — the adapter may not be registered yet. The specifier
-      // goes through a variable (like the embedded-worker import
-      // above): a literal import makes TypeScript resolve the worker
-      // package at compile time and the Railway build fails with
-      // TS2307, because the api package is compiled before the
-      // worker's type declarations exist.
-      const sweepEntry = '@primemarketpay/worker/sweep';
-      const { makeCollectionSettledHandler } = (await import(sweepEntry)) as {
-        makeCollectionSettledHandler: (
-          sql: unknown,
-          getAdapter: () => unknown,
-          log: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void,
-        ) => (charge: { id: string; merchantId: string }) => Promise<void>;
-      };
-      const getYebeckSweepAdapter = (): unknown => {
-        const provider = built.providers.get('yebeck') as unknown as {
-          getAvailableBalance?: unknown; initiatePayout?: unknown;
-        } | undefined;
-        if (!provider || typeof provider.getAvailableBalance !== 'function' || typeof provider.initiatePayout !== 'function') return null;
-        return provider;
-      };
-      // The settled handler ignores its charge argument (the sweep
-      // re-reads the balance itself), so the same function serves
-      // both the settlement trigger and the 5-minute retry tick —
-      // a failed sweep must not wait for the next settlement to
-      // retry (owner order, 2026-11-27).
-      const onCollectionSettledHandler = makeCollectionSettledHandler(sql, getYebeckSweepAdapter, (level, msg, fields) =>
-        console.log(JSON.stringify({ level, msg, ...fields })),
-      );
       stopWorker = startEmbeddedWorker({
         sql: sql as never,
         providers: built.providers,
@@ -561,8 +346,6 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
         onChargeResolved: makeChargeResolutionHandler(sql, (level, msg, fields) =>
           console.log(JSON.stringify({ level, msg, ...fields })),
         ),
-        onCollectionSettled: onCollectionSettledHandler,
-        onSweepTick: () => onCollectionSettledHandler({ id: 'periodic', merchantId: 'periodic' }),
       });
       workerStarted = true;
     } catch (err) {
@@ -603,21 +386,12 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
         feeConfig: { primemarketpayBps: number; gatewayBps: number; reserveBps: number };
         payouts: unknown; autoWithdraw: unknown;
         onChargeResolved?: (charge: { id: string; merchantId: string }, status: 'succeeded' | 'failed' | 'expired') => Promise<void>;
-        onCollectionSettled?: (charge: { id: string; merchantId: string }) => Promise<void>;
         log?: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
       }) => { pollOne(charge: unknown): Promise<unknown> };
     };
     const autoWithdrawEntry = '@primemarketpay/worker/auto-withdrawal';
     const { autoWithdrawConfigFromEnv } = (await import(autoWithdrawEntry)) as {
       autoWithdrawConfigFromEnv: (env?: NodeJS.ProcessEnv) => { cutoffHourUtc: number; commission: { capMinor?: bigint | null } };
-    };
-    const recheckSweepEntry = '@primemarketpay/worker/sweep';
-    const { makeCollectionSettledHandler: makeRecheckSettledHandler } = (await import(recheckSweepEntry)) as {
-      makeCollectionSettledHandler: (
-        sql: unknown,
-        getAdapter: () => unknown,
-        log: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void,
-      ) => (charge: { id: string; merchantId: string }) => Promise<void>;
     };
     const recheckPayments = new PaymentsRepo(sql as never);
     const recheckPoller = new StatusPoller({
@@ -632,11 +406,6 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
       onChargeResolved: makeChargeResolutionHandler(sql, (level, msg, fields) =>
         console.log(JSON.stringify({ level, msg, ...fields })),
       ),
-      onCollectionSettled: makeRecheckSettledHandler(sql, () => {
-        const provider = built.providers.get('yebeck') as unknown as { getAvailableBalance?: unknown; initiatePayout?: unknown } | undefined;
-        if (!provider || typeof provider.getAvailableBalance !== 'function' || typeof provider.initiatePayout !== 'function') return null;
-        return provider;
-      }, (level, msg, fields) => console.log(JSON.stringify({ level, msg, ...fields }))),
       log: (level, msg, fields) => console.log(JSON.stringify({ level, msg, ...fields })),
     });
     recheckCharge = makeCheckoutRechecker({
@@ -673,8 +442,6 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
     payments: new PaymentsRepo(sql),
     webhooks: new WebhookRepo(sql),
     accountHolderCheck,
-    resolveActiveGatewayKey,
-    accountHolderCheckForGateway,
     numberVerification,
     vault,
     authDeps: {
@@ -689,28 +456,16 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
       defaultProviderKey: built.defaultProviderKey,
       vault,
       callbackBaseUrl,
-      reloadYebeckProvider: async () => {
-        const active = await getActiveGateway(sql as never).catch(() => null);
-        const result = await ensureYebeckProvider(built, {
-          sql: sql as never,
-          vault: vault ?? null,
-          force: true,
-        });
-        applyYebeckDefault(built, active === 'yebeck');
-        return result;
-      },
-      reloadPaystackProvider: async () => {
-        const active = await getActiveGateway(sql as never).catch(() => null);
-        const result = await ensurePaystackProvider(built, {
-          sql: sql as never,
-          vault: vault ?? null,
-          force: true,
-        });
-        applyPaystackDefault(built, active === 'paystack');
-        return result;
-      },
-      // Same Yebeck account-name lookup the disbursement endpoint
-      // uses — the sweep-wallet save verifies against it.
+      reloadPaystackProvider: async () => ensurePaystackProvider(built, {
+        sql: sql as never,
+        vault: vault ?? null,
+        force: true,
+      }),
+      // Paystack native refund sender — wired here so admin
+      // refund approvals actually send (they previously parked).
+      refundSender,
+      // Same Paystack account-name lookup the disbursement
+      // endpoint uses (advisory-only).
       lookupAccountName,
       // Instant dispatch for admin direct withdrawals (owner order,
       // 2026-11-28): the same one-shot dispatcher the merchant
@@ -757,34 +512,15 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
       identity: new IdentityRepo(sql),
       sql: sql as never,
       vault,
-      // New disbursements stamp the ACTIVE gateway (migration 027),
-      // returned as-is — including 'yebeck'. Yebeck supports
-      // payouts, so a Yebeck-stamped disbursement is created
-      // `requested` and, once an admin approves it in the
-      // Withdrawals queue, the dispatcher sends it through Yebeck
-      // automatically (see me.ts). The dispatcher enforces the same
-      // capability rule (payout-dispatcher.ts) for payouts that
-      // arrive without a stamped provider.
-      resolveDisbursementProviderKey: async () => {
-        const active = await resolveActiveGatewayKey();
-        return resolveGatewayKey({
-          activeGateway: active,
-          isRegistered: (key) => built.providers.has(key),
-          defaultKey: built.defaultProviderKey,
-        });
-      },
-      // Per-request payout-capability lookup over the LIVE provider
-      // map (not a boot-time snapshot): the map is mutated in place
-      // by the admin Yebeck reload, so a gateway that registers
-      // or unregisters after boot is reflected on the next request.
-      // Absent → the SEND handler keeps the historical auto flow.
+      // Per-request payout-capability lookup over the LIVE
+      // provider map: Paystack registered after boot (admin save)
+      // is reflected on the next request. Absent/not registered →
+      // disbursements refuse plainly.
       providerCanSendPayouts: (key: string) =>
-        built.providers.get(key)?.capabilities.payouts === true,
-      // Lookup-first account-name check for Yebeck disbursements
-      // (owner order, 2026-11-27): the disburse endpoint verifies
-      // the destination against Yebeck BEFORE creating any row — a
-      // 422 (no account) creates nothing. Undefined while Yebeck
-      // is unregistered, and the endpoint refuses 501 then.
+        key === 'paystack' && built.providers.get(key)?.capabilities.payouts === true,
+      // Advisory Paystack account-name lookup for disbursements:
+      // a verified name replaces the typed one; a missing name
+      // never refuses the payout.
       lookupAccountName,
       // Instant dispatch: a payout-account disbursement fires the
       // one-shot dispatcher in its creating request (2026-10-15
@@ -803,7 +539,6 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
           payout,
         );
       },
-      fundPayoutWallet,
       log: (level: string, msg: string, fields?: Record<string, unknown>) =>
         console.log(JSON.stringify({ level, msg, ...fields })),
     },

@@ -246,19 +246,19 @@ export default function Applications() {
             />
           )}
 
-          <div className="grid gap-3">
+          <div className="grid border-t border-[#DCE5DF]">
             {visible.map((a) => {
               const due = dueLabel(a);
               const isOpen = open === a.public_id;
               return (
                 <div
                   key={a.id}
-                  className={`pm-card overflow-hidden ${due.overdue ? "!border-[#D92D20]/50" : ""}`}
+                  className={`border-b ${due.overdue ? "border-[#D92D20]/50" : "border-[#DCE5DF]"}`}
                 >
                   <button
                     onClick={() => void openDetail(a.public_id)}
                     aria-expanded={isOpen}
-                    className="w-full text-left p-4 sm:p-5 cursor-pointer hover:bg-[#F8FAF8] transition-colors"
+                    className="w-full text-left py-4 sm:py-5 cursor-pointer transition-colors"
                   >
                     <div className="flex gap-3 items-start">
                       <Avatar name={a.legal_name ?? a.full_name ?? "Applicant"} size={42} />
@@ -303,7 +303,7 @@ export default function Applications() {
                   </button>
 
                   {isOpen && (
-                    <div className="border-t border-[#E3EBE5] p-4 sm:p-5 bg-[#F8FAF8]">
+                    <div className="border-t border-[#E3EBE5] py-5">
                       {!detail && (
                         <div className="grid gap-3 animate-pulse" aria-label="Loading details">
                           <div className="h-4 w-40 rounded bg-[#E3EBE5]" />
@@ -346,7 +346,7 @@ export default function Applications() {
 
                           <Section title="Documents">
                             {demo ? (
-                              <p className="text-[0.87rem] text-[#5B6B61] bg-white border border-[#E3EBE5] rounded-2xl px-4 py-3 leading-relaxed">
+                              <p className="text-[0.87rem] text-[#5B6B61] leading-relaxed">
                                 Demo preview — identity documents load through the authenticated,
                                 access-logged viewer once the backend answers. No sample ID images
                                 are shown here.
@@ -473,7 +473,7 @@ function Signal({ label, tone = "neutral" }: { label: string; tone?: "neutral" |
 
 function SignalCard({ label, value, danger }: { label: string; value: string; danger?: boolean }) {
   return (
-    <div className={`rounded-2xl border px-3.5 py-3 ${danger ? "border-[#D92D20]/40 bg-[#FDECEC]/60" : "border-[#E3EBE5] bg-white"}`}>
+    <div className={`border-l-2 pl-3.5 py-1 ${danger ? "border-[#D92D20]" : "border-[#0A7C42]"}`}>
       <p className={`pm-num text-[1.25rem] font-extrabold leading-none ${danger ? "text-[#B42318]" : "text-[#0C1210]"}`}>{value}</p>
       <p className="pm-label mt-1.5">{label}</p>
     </div>
@@ -491,7 +491,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 function Facts({ pairs }: { pairs: Array<[string, unknown]> }) {
   return (
-    <dl className="bg-white border border-[#E3EBE5] rounded-2xl px-4 py-3.5 grid sm:grid-cols-2 gap-x-6 gap-y-2.5">
+    <dl className="grid sm:grid-cols-2 gap-x-8 gap-y-2.5">
       {pairs.map(([k, v]) => (
         <div key={k} className="flex flex-col sm:flex-row gap-0.5 sm:gap-2 text-[0.86rem] min-w-0">
           <dt className="text-[#7A8A80] sm:min-w-[140px] shrink-0">{k}</dt>

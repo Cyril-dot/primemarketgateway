@@ -3,18 +3,16 @@
  * table — that table is long-lived and widely read, so an unredacted secret in
  * it is a durable breach, not a transient one.
  *
- * NALOPAY_API.md §11 is explicit about why `trans_hash` is on the list: it is a
- * *valid signature*. Replaying it authorises a charge. Same reasoning applies to
- * expressPay's `api-key` and Flutterwave's bearer token.
+ * A signature field (e.g. `trans_hash`) is on the list because
+ * it is a *valid signature* — replaying it authorises a charge.
+ * Same reasoning applies to api keys and bearer tokens. The key
+ * list stays broad so historical payloads redact too.
  */
 
 const SECRET_KEYS = new Set(
   [
-    // NALOPAY
     'trans_hash', 'token', 'merchant_id', 'callback', 'callback_url', 'secret_key', 'basic_auth',
-    // expressPay
     'api-key', 'api_key', 'apikey', 'merchant-id',
-    // Flutterwave
     'client_secret', 'client_id', 'access_token', 'secret_hash', 'encryption_key',
     // generic
     'authorization', 'password', 'pin', 'otp', 'card-number', 'card_number', 'cvv', 'card-cvv',
@@ -23,9 +21,7 @@ const SECRET_KEYS = new Set(
 
 const PHONE_KEYS = new Set(
   ['phone', 'phone_number', 'phonenumber', 'msisdn', 'account_number', 'accountnumber', 'customer_number',
-   // Yebeck names the contact/customer fields differently on its
-   // responses — mask those too (2026-11-27: the initiation-failure
-   // log line redacts the Yebeck body through here).
+   // Alternate contact/customer field names — mask those too.
    'customer_msisdn', 'customer_contact', 'recipient_msisdn', 'recipient_contact'].map((k) =>
     k.toLowerCase(),
   ),
@@ -48,8 +44,9 @@ export function maskEmail(v: string): string {
 }
 
 /**
- * Deep-redact. Walks nested objects because NALOPAY nests credentials inside a
- * `merchant` object one level down, and a top-level-only pass would miss them.
+ * Deep-redact. Walks nested objects because gateways nest
+ * credentials one level down, and a top-level-only pass would
+ * miss them.
  */
 export function redact(value: unknown, depth = 0): unknown {
   if (depth > 8) return '***DEPTH***';

@@ -66,7 +66,7 @@ const ENTRY = collectionSucceeded({
   primemarketpayFeeMinor: 1_950n,
   gatewayFeeMinor: 1_500n,
   reserveMinor: 5_000n,
-  providerKey: 'nalo',
+  providerKey: 'paystack',
 });
 
 /* ------------------------------------------------------------------ *
@@ -184,7 +184,7 @@ test('gateway float carries its provider as scope', async () => {
   const float = accountStmts.find((s) => s.values.includes(ACCOUNT_CODES.GATEWAY_FLOAT))!;
   // Without scope, all three gateways share one float account and a
   // reconciliation discrepancy is visible but not attributable.
-  assert.ok(float.values.includes('nalo'));
+  assert.ok(float.values.includes('paystack'));
 });
 
 test('an invalid entry is rejected before any statement is sent', async () => {
@@ -199,7 +199,7 @@ test('an invalid entry is rejected before any statement is sent', async () => {
         occurredAt: new Date(),
         mode: 'live',
         postings: [
-          { account: { code: ACCOUNT_CODES.GATEWAY_FLOAT, scope: 'nalo', currency: 'GHS', mode: 'live' }, direction: 'debit', amount: 100n },
+          { account: { code: ACCOUNT_CODES.GATEWAY_FLOAT, scope: 'paystack', currency: 'GHS', mode: 'live' }, direction: 'debit', amount: 100n },
           { account: { code: ACCOUNT_CODES.MERCHANT_PAYABLE, merchantId: CTX.merchantId, currency: 'GHS', mode: 'live' }, direction: 'credit', amount: 99n },
         ],
       }),

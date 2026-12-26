@@ -90,23 +90,23 @@ test('a move whose commission eats the whole amount is refused', () => {
 });
 
 test('a disbursement debits the payout account and shares payoutInitiated\u2019s idempotency key', () => {
-  const disbursed = payoutAccountDisbursed({ ...CTX, payoutId: 'po_1', amountMinor: 9_300n, providerKey: 'blupay' });
-  const initiated = payoutInitiated({ ...CTX, payoutId: 'po_1', amountMinor: 9_300n, commissionMinor: 0n, providerKey: 'blupay' });
+  const disbursed = payoutAccountDisbursed({ ...CTX, payoutId: 'po_1', amountMinor: 9_300n, providerKey: 'paystack' });
+  const initiated = payoutInitiated({ ...CTX, payoutId: 'po_1', amountMinor: 9_300n, commissionMinor: 0n, providerKey: 'paystack' });
   validateEntry(disbursed);
   assert.equal(disbursed.idempotencyKey, initiated.idempotencyKey);
   const fx = balanceEffects(disbursed);
   assert.equal(fx.get(key(ACCOUNT_CODES.MERCHANT_PAYOUT, 'mrc_1')), -9_300n);
   // A credit to the (debit-normal) float: the money has left it —
   // the same sign payoutInitiated produces.
-  assert.equal(fx.get(key(ACCOUNT_CODES.GATEWAY_FLOAT, undefined, 'blupay')), -9_300n);
+  assert.equal(fx.get(key(ACCOUNT_CODES.GATEWAY_FLOAT, undefined, 'paystack')), -9_300n);
 });
 
 test('a disbursement with commission splits gross, net and fee across the three accounts', () => {
-  const entry = payoutAccountDisbursed({ ...CTX, payoutId: 'po_2', amountMinor: 10_000n, commissionMinor: 700n, providerKey: 'blupay' });
+  const entry = payoutAccountDisbursed({ ...CTX, payoutId: 'po_2', amountMinor: 10_000n, commissionMinor: 700n, providerKey: 'paystack' });
   validateEntry(entry);
   const fx = balanceEffects(entry);
   assert.equal(fx.get(key(ACCOUNT_CODES.MERCHANT_PAYOUT, 'mrc_1')), -10_000n);
-  assert.equal(fx.get(key(ACCOUNT_CODES.GATEWAY_FLOAT, undefined, 'blupay')), -9_300n);
+  assert.equal(fx.get(key(ACCOUNT_CODES.GATEWAY_FLOAT, undefined, 'paystack')), -9_300n);
   assert.equal(fx.get(key(ACCOUNT_CODES.FEE_REVENUE)), 700n);
   assert.equal(entry.metadata?.grossMinor, '10000');
   assert.equal(entry.metadata?.commissionMinor, '700');
@@ -114,16 +114,16 @@ test('a disbursement with commission splits gross, net and fee across the three 
 });
 
 test('a failed disbursement with commission refunds the fee as well as the net', () => {
-  const entry = payoutAccountDisbursementFailed({ ...CTX, payoutId: 'po_2', amountMinor: 10_000n, commissionMinor: 700n, providerKey: 'blupay', attempt: 1 });
+  const entry = payoutAccountDisbursementFailed({ ...CTX, payoutId: 'po_2', amountMinor: 10_000n, commissionMinor: 700n, providerKey: 'paystack', attempt: 1 });
   validateEntry(entry);
   const fx = balanceEffects(entry);
   assert.equal(fx.get(key(ACCOUNT_CODES.MERCHANT_PAYOUT, 'mrc_1')), 10_000n);
-  assert.equal(fx.get(key(ACCOUNT_CODES.GATEWAY_FLOAT, undefined, 'blupay')), 9_300n);
+  assert.equal(fx.get(key(ACCOUNT_CODES.GATEWAY_FLOAT, undefined, 'paystack')), 9_300n);
   assert.equal(fx.get(key(ACCOUNT_CODES.FEE_REVENUE)), -700n);
 });
 
 test('a failed disbursement returns the money to the payout account, not the main balance', () => {
-  const entry = payoutAccountDisbursementFailed({ ...CTX, payoutId: 'po_1', amountMinor: 9_300n, providerKey: 'blupay', attempt: 2 });
+  const entry = payoutAccountDisbursementFailed({ ...CTX, payoutId: 'po_1', amountMinor: 9_300n, providerKey: 'paystack', attempt: 2 });
   validateEntry(entry);
   const fx = balanceEffects(entry);
   assert.equal(fx.get(key(ACCOUNT_CODES.MERCHANT_PAYOUT, 'mrc_1')), 9_300n);
@@ -148,8 +148,8 @@ function dispatcherHarness(payoutStatus: 'succeeded' | 'failed' | 'processing') 
     currency: 'GHS',
     source: 'payout_account' as const,
     destination: { kind: 'mobile_money' as const, accountNumber: '0244000000', accountName: 'Ama', bankCode: null, network: 'MTN' },
-    providerKey: 'blupay',
-    providerRef: 'BP_TEST_REF',
+    providerKey: 'paystack',
+    providerRef: 'PS_TEST_REF',
     dispatchAttempts: 1,
   };
   const payouts = {
@@ -164,17 +164,17 @@ function dispatcherHarness(payoutStatus: 'succeeded' | 'failed' | 'processing') 
   };
   const ledger = { async writeEntry(e: { idempotencyKey: string }) { entries.push(e); return { written: true }; } };
   const provider = {
-    key: 'blupay',
+    key: 'paystack',
     capabilities: { collections: true, payouts: true },
-    async initiatePayout() { return { ok: true, value: { providerRef: 'BP_TEST_REF', status: 'processing' } }; },
-    async queryPayoutStatus() { return { ok: true, value: { status: payoutStatus, providerRef: 'BP_TEST_REF' } }; },
+    async initiatePayout() { return { ok: true, value: { providerRef: 'PS_TEST_REF', status: 'processing' } }; },
+    async queryPayoutStatus() { return { ok: true, value: { status: payoutStatus, providerRef: 'PS_TEST_REF' } }; },
   };
   const dispatcher = new PayoutDispatcher({
     payouts: payouts as never,
     ledger: ledger as never,
-    providers: new Map([['blupay', provider as never]]),
+    providers: new Map([['paystack', provider as never]]),
     mode: 'live',
-    defaultProviderKey: 'blupay',
+    defaultProviderKey: 'paystack',
     log: () => {},
   });
   return { dispatcher, entries, calls, processingRow };
@@ -267,7 +267,7 @@ function meHarness(balances: { payable: string; payout: string }, harnessOpts: {
 async function withMe(
   balances: { payable: string; payout: string },
   fn: (base: string, h: ReturnType<typeof meHarness>) => Promise<void>,
-  opts: { statusAfterDispatch?: string; failureReasonAfterDispatch?: string; withHook?: boolean; reserved?: string; reservedFn?: () => string; providerKey?: string; providerCanSendPayouts?: (key: string) => boolean; lookupAccountName?: (input: unknown) => Promise<{ ok: boolean; accountName?: string; message?: string }> } = {},
+  opts: { statusAfterDispatch?: string; failureReasonAfterDispatch?: string; withHook?: boolean; reserved?: string; reservedFn?: () => string; providerKey?: string; providerCanSendPayouts?: (key: string) => boolean; lookup?: 'verified' | 'unavailable' | 'absent' } = {},
 ): Promise<void> {
   const h = meHarness(balances, { reserved: opts.reserved, reservedFn: opts.reservedFn });
   if (opts.statusAfterDispatch) h.state.statusAfterDispatch = opts.statusAfterDispatch;
@@ -280,12 +280,15 @@ async function withMe(
     ...(opts.providerKey
       ? { resolveDisbursementProviderKey: async () => opts.providerKey }
       : {}),
-    ...(opts.providerCanSendPayouts
-      ? { providerCanSendPayouts: opts.providerCanSendPayouts }
-      : {}),
-    ...(opts.lookupAccountName
-      ? { lookupAccountName: opts.lookupAccountName }
-      : {}),
+    // Paystack is the only gateway and disburse fails closed
+    // without a payouts capability — the harness defaults to
+    // configured; a test can pass () => false for the refusal.
+    providerCanSendPayouts: opts.providerCanSendPayouts ?? (() => true),
+    ...(opts.lookup === 'absent' ? {} : {
+      lookupAccountName: async () => (opts.lookup === 'unavailable'
+        ? { ok: false, reason: 'not_found', message: 'no account' }
+        : { ok: true, accountName: 'AMA SERWAA' }),
+    }),
   } as unknown as Parameters<typeof handleMeRoutes>[3];
   const server = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://x').pathname;
@@ -329,12 +332,12 @@ test('a disbursement is created approved with NO deduction — the fee lives at 
     assert.equal(body.status, 'approved');
     assert.equal(body.amount_minor, 5000);
     // The withdrawal commission (5%) and the flat 2% platform fee
-    // were taken at the MOVE into the payout account, so no
-    // commission comes off here — but the hard-coded 1% BluPay
-    // send fee does: a ₵50.00 disbursement sends ₵49.50.
+    // were taken at the MOVE into the payout account, so nothing
+    // comes off here — Paystack carries no pre-set send fee, so a
+    // ₵50.00 disbursement sends ₵50.00.
     assert.equal(body.commission_minor, 0);
-    assert.equal(body.provider_fee_minor, 50);
-    assert.equal(body.net_minor, 4950);
+    assert.equal(body.provider_fee_minor, 0);
+    assert.equal(body.net_minor, 5000);
     assert.equal(body.commission_percent, 0);
     assert.equal(body.platform_fee_minor, 0);
     assert.equal(body.platform_fee_percent, 0);
@@ -342,7 +345,7 @@ test('a disbursement is created approved with NO deduction — the fee lives at 
     assert.ok(insert, 'a payouts row was written');
     assert.ok(insert!.q.includes("'approved'::payout_status"), 'created approved — the dispatcher picks it up automatically');
     assert.ok(insert!.q.includes("'payout_account'"), 'sourced from the payout account');
-    assert.ok(insert!.values.includes('blupay'), 'provider stamped blupay — the resolved gateway when no toggle is wired (migration 027)');
+    assert.ok(insert!.values.includes('paystack'), 'provider stamped paystack — the only gateway');
     assert.ok(insert!.values.includes('5000'), 'gross amount recorded');
     assert.ok(insert!.values.includes('0'), 'zero commission recorded — only the send fee comes off');
     assert.equal(h.dispatched.length, 0, 'no hook wired in this harness — the sweep would dispatch it');
@@ -361,7 +364,7 @@ test('a disbursement dispatches in the request when the hook is wired, and repor
     const sent = h.dispatched[0] as { amountMinor: bigint; netMinor: bigint; providerKey: string | null; source: string };
     assert.equal(sent.amountMinor, 5000n);
     assert.equal(sent.netMinor, 5000n, 'the full amount goes out — the fee was taken at the move');
-    assert.equal(sent.providerKey, 'blupay');
+    assert.equal(sent.providerKey, 'paystack');
     assert.equal(sent.source, 'payout_account');
   }, { statusAfterDispatch: 'paid' });
 });
@@ -411,30 +414,25 @@ test('a disbursement larger than the payout balance is refused with the real fig
   });
 });
 
-test('on MojoPay a balance holding (just over) the amount can send it — the fee comes out of the send', async () => {
-  // The owner's live case, 2026-10-20: balance ₵1,620.33, send
-  // ₵1,620.00. The short-lived ON TOP model demanded ₵1,636.20 and
-  // blocked him; the deducted model debits exactly the amount, so
-  // affordability is balance ≥ amount — and the response quotes the
-  // fee and what the recipient actually receives.
+test('a balance holding exactly the amount can send it — no send fee on top or deducted', async () => {
   await withMe({ payable: '0', payout: '162033' }, async (base) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       amount_minor: 162000, account: '0244000000', account_name: 'Ama Serwaa', network: 'MTN',
     });
     assert.equal(res.status, 201);
     const body = (await res.json()) as { provider: string; provider_fee_minor: number; net_minor: number; amount_minor: number };
-    assert.equal(body.provider, 'mojopay');
+    assert.equal(body.provider, 'paystack');
     assert.equal(body.amount_minor, 162000);
-    assert.equal(body.provider_fee_minor, 1620, 'the 1% send fee, deducted at dispatch');
-    assert.equal(body.net_minor, 160380, 'the recipient receives amount − fee');
-  }, { providerKey: 'mojopay' });
+    assert.equal(body.provider_fee_minor, 0, 'no pre-set send fee on Paystack');
+    assert.equal(body.net_minor, 162000, 'the recipient receives the full amount');
+  }, { providerKey: 'paystack' });
   // A balance of exactly the amount also sends.
   await withMe({ payable: '0', payout: '10000' }, async (base) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       amount_minor: 10000, account: '0244000000', account_name: 'Ama Serwaa', network: 'MTN',
     });
     assert.equal(res.status, 201);
-  }, { providerKey: 'mojopay' });
+  }, { providerKey: 'paystack' });
   // …but one pesewa short of the amount is still refused.
   await withMe({ payable: '0', payout: '9999' }, async (base) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
@@ -443,7 +441,7 @@ test('on MojoPay a balance holding (just over) the amount can send it — the fe
     assert.equal(res.status, 400);
     const body = (await res.json()) as { error: { code: string } };
     assert.equal(body.error.code, 'insufficient_payout_balance');
-  }, { providerKey: 'mojopay' });
+  }, { providerKey: 'paystack' });
 });
 
 test('a disbursement in NGN is refused — disbursement is GHS MoMo only', async () => {
@@ -477,23 +475,16 @@ test('a move of zero is refused as an invalid amount', async () => {
 });
 
 /* ------------------------------------------------------------------ *
- * Yebeck disbursements (owner order, 2026-11-27 — the ≥ GH₵1,000
- * approval lock is REMOVED)
+ * Paystack disbursements — instant at any amount, name optional
  *
- * A Yebeck disbursement is created `approved` and sent INSTANTLY at
- * ANY amount — no admin involved, no pending state. Payouts parked
- * as `requested` / `pending_approval` by the old lock are re-driven
- * by the worker sweep (see findDueForDispatch), never left pending.
- * The destination lookup against Yebeck (account-name) is
- * ADVISORY-ONLY (owner order, 2026-11-27, the payout-side twin of
- * the 4b00f0a collection fix): a lookup that finds no account,
- * answers without a name, or cannot run never refuses the payout —
- * the disbursement itself is the final check. The verified name,
- * when one comes back, still replaces the caller-supplied one on
- * the row.
+ * A disbursement is created `approved` and sent INSTANTLY at ANY
+ * amount — no admin involved, no pending state, no approval lock.
+ * Payouts parked as `requested` / `pending_approval` by the old
+ * lock are re-driven by the worker sweep (see findDueForDispatch),
+ * never left pending. The destination name is optional: the
+ * advisory Paystack account-name lookup supplies the verified
+ * name when it can, and never refuses the send when it cannot.
  * ------------------------------------------------------------------ */
-
-const YEBECK_LOOKUP = async () => ({ ok: true as const, accountName: 'Ama Serwaa' });
 
 /** Sum of the payout rows this harness has inserted so far — the
  * live reservation a second send must see. Amount is values[4]
@@ -508,7 +499,7 @@ const DISBURSE_BODY = {
   amount_minor: 5000, account: '0244000000', account_name: 'Ama Serwaa', network: 'MTN',
 };
 
-test('yebeck below GH₵1,000 sends instantly — 201 approved, provider yebeck, dispatch fired', async () => {
+test('paystack below GH₵1,000 sends instantly — 201 approved, provider paystack, dispatch fired', async () => {
   await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', DISBURSE_BODY);
     assert.equal(res.status, 201);
@@ -517,20 +508,20 @@ test('yebeck below GH₵1,000 sends instantly — 201 approved, provider yebeck,
       amount_minor: number; message: string;
     };
     assert.equal(body.status, 'paid', 'the response reflects the row after the instant dispatch resolved it');
-    assert.equal(body.provider, 'yebeck');
+    assert.equal(body.provider, 'paystack');
     assert.equal(body.amount_minor, 5000);
-    assert.equal(body.provider_fee_minor, 0, 'Yebeck reports its fee at settlement — nothing pre-deducted');
+    assert.equal(body.provider_fee_minor, 0, 'no pre-set send fee on Paystack');
     assert.equal(body.net_minor, 5000, 'the full amount goes out');
     assert.match(body.message, /^Sent\./, 'the merchant is told the money was sent');
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
     assert.ok(insert, 'a payouts row was written');
     assert.ok(insert!.q.includes("'approved'::payout_status"), 'created approved — no approval needed below GH₵1,000');
-    assert.ok(insert!.values.includes('yebeck'), 'provider stamped yebeck');
+    assert.ok(insert!.values.includes('paystack'), 'provider stamped paystack');
     assert.equal(h.dispatched.length, 1, 'the send fired in-request, no admin involved');
-  }, { providerKey: 'yebeck', withHook: true, statusAfterDispatch: 'paid', lookupAccountName: YEBECK_LOOKUP });
+  }, { providerKey: 'paystack', withHook: true, statusAfterDispatch: 'paid' });
 });
 
-test('yebeck at exactly GH₵1,000 sends instantly — 201, provider yebeck, dispatch fired', async () => {
+test('paystack at exactly GH₵1,000 sends instantly — 201, provider paystack, dispatch fired', async () => {
   await withMe({ payable: '0', payout: '150000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       ...DISBURSE_BODY, amount_minor: 100000,
@@ -541,7 +532,7 @@ test('yebeck at exactly GH₵1,000 sends instantly — 201, provider yebeck, dis
       amount_minor: number; message: string;
     };
     assert.equal(body.status, 'paid', 'exactly GH₵1,000 sends straight through now — the approval lock is removed');
-    assert.equal(body.provider, 'yebeck');
+    assert.equal(body.provider, 'paystack');
     assert.equal(body.amount_minor, 100000);
     assert.equal(body.provider_fee_minor, 0);
     assert.equal(body.net_minor, 100000);
@@ -550,16 +541,16 @@ test('yebeck at exactly GH₵1,000 sends instantly — 201, provider yebeck, dis
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
     assert.ok(insert, 'a payouts row was written');
     assert.ok(insert!.q.includes("'approved'::payout_status"), 'created approved at any amount — no approval needed');
-    assert.ok(insert!.values.includes('yebeck'), 'provider stamped yebeck');
+    assert.ok(insert!.values.includes('paystack'), 'provider stamped paystack');
     assert.equal(h.dispatched.length, 1, 'the send fired in-request, no admin involved');
     assert.ok(
       h.reservationQueries.some((q) => q.includes("'requested'::payout_status") && q.includes("'pending_approval'::payout_status")),
       'the reservation query still counts legacy requested and pending_approval rows',
     );
-  }, { providerKey: 'yebeck', withHook: true, statusAfterDispatch: 'paid', lookupAccountName: YEBECK_LOOKUP });
+  }, { providerKey: 'paystack', withHook: true, statusAfterDispatch: 'paid' });
 });
 
-test('yebeck above GH₵1,000 sends instantly — 201, dispatch fired (GH₵1,500)', async () => {
+test('paystack above GH₵1,000 sends instantly — 201, dispatch fired (GH₵1,500)', async () => {
   await withMe({ payable: '0', payout: '200000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       ...DISBURSE_BODY, amount_minor: 150000,
@@ -567,12 +558,12 @@ test('yebeck above GH₵1,000 sends instantly — 201, dispatch fired (GH₵1,50
     assert.equal(res.status, 201);
     const body = (await res.json()) as { status: string; provider: string; message: string };
     assert.equal(body.status, 'paid', 'GH₵1,500 sends straight through — no pending state at any amount');
-    assert.equal(body.provider, 'yebeck');
+    assert.equal(body.provider, 'paystack');
     assert.match(body.message, /^Sent\./);
     assert.equal(h.dispatched.length, 1, 'the send fired in-request');
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
     assert.ok(insert!.q.includes("'approved'::payout_status"), 'created approved');
-  }, { providerKey: 'yebeck', withHook: true, statusAfterDispatch: 'paid', lookupAccountName: YEBECK_LOOKUP });
+  }, { providerKey: 'paystack', withHook: true, statusAfterDispatch: 'paid' });
 });
 
 test('a second send of the same balance while the first is in flight is refused — reservation', async () => {
@@ -596,74 +587,10 @@ test('a second send of the same balance while the first is in flight is refused 
     const body = (await second.json()) as { error: { code: string } };
     assert.equal(body.error.code, 'insufficient_payout_balance');
   }, {
-    providerKey: 'yebeck',
+    providerKey: 'paystack',
     withHook: true,
     statusAfterDispatch: 'paid',
-    lookupAccountName: YEBECK_LOOKUP,
     reservedFn: () => (hRef.h ? reservedFromInserts(hRef.h)() : '0'),
-  });
-});
-
-test('with no lookup wired, a yebeck disburse proceeds with the supplied name — the lookup is advisory-only', async () => {
-  await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
-    const res = await post(base, '/v1/me/payout-account/disburse', DISBURSE_BODY);
-    assert.equal(res.status, 201);
-    const body = (await res.json()) as { status: string };
-    assert.equal(body.status, 'paid', 'no lookup wired is not a refusal — the disbursement is the final check');
-    assert.equal(h.inserts.filter((i) => i.q.includes('INSERT INTO payouts')).length, 1, 'a row was created');
-    assert.equal(h.dispatched.length, 1, 'the send fired');
-  }, { providerKey: 'yebeck', withHook: true, statusAfterDispatch: 'paid' });
-});
-
-test('lookup finds no account → the payout still proceeds with the supplied name, never a 422', async () => {
-  await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
-    const res = await post(base, '/v1/me/payout-account/disburse', DISBURSE_BODY);
-    assert.equal(res.status, 201);
-    const body = (await res.json()) as { status: string };
-    assert.equal(body.status, 'paid', 'a 422 from the lookup never refuses the payout');
-    const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
-    assert.ok(insert, 'a row was created');
-    assert.ok(insert!.values.includes('Ama Serwaa'), 'the supplied name stays on the row when the lookup names nobody');
-    assert.equal(h.dispatched.length, 1, 'the send fired — the disbursement is the final check');
-  }, {
-    providerKey: 'yebeck',
-    withHook: true,
-    statusAfterDispatch: 'paid',
-    lookupAccountName: async () => ({ ok: false as const, message: 'The recipient account could not be verified.', reason: 'no_account' as const }),
-  });
-});
-
-test('lookup answers without a name → the payout still proceeds with the supplied name', async () => {
-  await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
-    const res = await post(base, '/v1/me/payout-account/disburse', DISBURSE_BODY);
-    assert.equal(res.status, 201);
-    const body = (await res.json()) as { status: string };
-    assert.equal(body.status, 'paid');
-    const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
-    assert.ok(insert, 'a row was created');
-    assert.ok(insert!.values.includes('Ama Serwaa'), 'the supplied name stays on the row');
-    assert.equal(h.dispatched.length, 1);
-  }, {
-    providerKey: 'yebeck',
-    withHook: true,
-    statusAfterDispatch: 'paid',
-    lookupAccountName: async () => ({ ok: false as const, message: 'Yebeck answered but returned no account name for this destination.', reason: 'no_name' as const }),
-  });
-});
-
-test('lookup throws → the payout still proceeds with the supplied name', async () => {
-  await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
-    const res = await post(base, '/v1/me/payout-account/disburse', DISBURSE_BODY);
-    assert.equal(res.status, 201);
-    const body = (await res.json()) as { status: string };
-    assert.equal(body.status, 'paid', 'a lookup that cannot run is not a refusal');
-    assert.equal(h.inserts.filter((i) => i.q.includes('INSERT INTO payouts')).length, 1, 'a row was created');
-    assert.equal(h.dispatched.length, 1);
-  }, {
-    providerKey: 'yebeck',
-    withHook: true,
-    statusAfterDispatch: 'paid',
-    lookupAccountName: async () => { throw new Error('Yebeck account-name lookup failed (HTTP 500)'); },
   });
 });
 
@@ -673,14 +600,14 @@ test('with a payouts-capable provider, the send still auto-dispatches as approve
     assert.equal(res.status, 201);
     const body = (await res.json()) as { status: string; provider: string };
     assert.equal(body.status, 'paid');
-    assert.equal(body.provider, 'blupay');
+    assert.equal(body.provider, 'paystack');
     assert.equal(h.dispatched.length, 1);
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
     assert.ok(insert!.q.includes("'approved'::payout_status"));
-  }, { providerKey: 'blupay', providerCanSendPayouts: () => true, withHook: true, statusAfterDispatch: 'paid' });
+  }, { providerKey: 'paystack', providerCanSendPayouts: () => true, withHook: true, statusAfterDispatch: 'paid' });
 });
 
-test('withdrawal-fee quotes a 0 send fee while Yebeck is active', async () => {
+test('withdrawal-fee quotes a 0 send fee on Paystack', async () => {
   await withMe({ payable: '0', payout: '0' }, async (base) => {
     const res = await fetch(`${base}/v1/me/withdrawal-fee`, { headers: COOKIE });
     assert.equal(res.status, 200);
@@ -688,47 +615,50 @@ test('withdrawal-fee quotes a 0 send fee while Yebeck is active', async () => {
       withdrawal_fee_bps: number; send_provider: string; send_fee_bps: number; send_fee_percent: number;
     };
     assert.equal(body.withdrawal_fee_bps, 500, 'the 5% default withdrawal commission, no override or request on file');
-    assert.equal(body.send_provider, 'yebeck');
-    assert.equal(body.send_fee_bps, 0, 'Yebeck reports its fee at settlement — no pre-set send fee');
+    assert.equal(body.send_provider, 'paystack');
+    assert.equal(body.send_fee_bps, 0, 'no pre-set send fee on Paystack');
     assert.equal(body.send_fee_percent, 0);
-  }, { providerKey: 'yebeck' });
+  }, { providerKey: 'paystack' });
 });
 
 /* ------------------------------------------------------------------ *
- * Optional account name on Yebeck (2026-11-27)
+ * Destination name is optional — advisory Paystack lookup
  *
- * The dashboard form demanded an account name the system verifies
- * anyway — the owner typed a guess ("chks") and the send failed at
- * verification. On Yebeck the lookup supplies the verified name, so
- * the name may be left blank; the row carries Yebeck's answer.
- * Rails that do not verify still require it.
+ * Without a typed account_name the lookup's verified name rides
+ * on the row; when the lookup cannot verify, the send still
+ * proceeds. And with Paystack payouts unavailable the disburse
+ * fails closed (503) — plainly, never rerouted.
  * ------------------------------------------------------------------ */
 
-test('yebeck disburse without a typed account name verifies and sends — the lookup supplies the name', async () => {
+test('without a typed account name, the verified lookup name is used', async () => {
   await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       amount_minor: 5000, account: '0244000000', network: 'MTN',
     });
     assert.equal(res.status, 201);
-    const body = (await res.json()) as { status: string; provider: string };
-    assert.equal(body.status, 'paid');
-    assert.equal(body.provider, 'yebeck');
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
-    assert.ok(insert, 'a payouts row was written');
-    assert.ok(insert!.values.includes('Ama Serwaa'), 'the row carries the VERIFIED name, not a typed guess');
-    assert.equal(h.dispatched.length, 1, 'the send fired in-request');
-  }, { providerKey: 'yebeck', withHook: true, statusAfterDispatch: 'paid', lookupAccountName: YEBECK_LOOKUP });
+    assert.ok(insert!.values.includes('AMA SERWAA'), 'verified name on the row');
+  }, { providerKey: 'paystack', withHook: true, statusAfterDispatch: 'paid' });
 });
 
-test('without a typed account name on a rail that does not verify, the disburse is refused', async () => {
+test('lookup unavailable never refuses the disburse', async () => {
   await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       amount_minor: 5000, account: '0244000000', network: 'MTN',
     });
-    assert.equal(res.status, 400);
+    assert.equal(res.status, 201);
+    const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
+    assert.ok(insert!.values.includes('Customer'), 'placeholder name, send proceeds');
+  }, { providerKey: 'paystack', withHook: true, statusAfterDispatch: 'paid', lookup: 'unavailable' });
+});
+
+test('Paystack payouts unavailable fails closed — 503, no row, no reroute', async () => {
+  await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
+    const res = await post(base, '/v1/me/payout-account/disburse', DISBURSE_BODY);
+    assert.equal(res.status, 503);
     const body = (await res.json()) as { error: { code: string } };
-    assert.equal(body.error.code, 'destination_required');
+    assert.equal(body.error.code, 'gateway_unavailable');
     assert.equal(h.inserts.filter((i) => i.q.includes('INSERT INTO payouts')).length, 0, 'no row created');
     assert.equal(h.dispatched.length, 0);
-  }, { providerKey: 'blupay', providerCanSendPayouts: () => true, withHook: true });
+  }, { providerKey: 'paystack', providerCanSendPayouts: () => false, withHook: true });
 });

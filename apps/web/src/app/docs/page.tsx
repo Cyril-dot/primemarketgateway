@@ -102,7 +102,7 @@ export default function DocsIntro() {
           <dl className="mt-9 grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-white/12 ring-1 ring-white/12 sm:grid-cols-4">
             {[
               ["Base path", "/v1"],
-              ["Live rail", "Ghana MoMo"],
+              ["Gateway", "Paystack"],
               ["Networks", "MTN · Telecel · AT"],
               ["Amounts", "Pesewas, integers"],
             ].map(([k, v]) => (
@@ -118,19 +118,16 @@ export default function DocsIntro() {
       <div className="mt-9">
         <Lead>
           The live API base URL is <Code>https://primemarketgateway.onrender.com/v1</Code>; hosted checkout lives on 
-        <Code>https://primemarketgateway-murex.vercel.app</Code>. Ghana mobile money runs by direct prompt on MTN, Telecel and AT. The
-          platform admin chooses the active MoMo gateway; Paystack is one selectable
-          option alongside the existing gateways, never a silent substitute. Card and
-          Ghana bank transfer can also route through Paystack hosted checkout when the
-          admin selects Paystack for those methods and saves usable keys. There is no
-          Nigeria gateway live on the production API: the Flutterwave adapter and the
-          NGN methods exist in code, but no Nigeria gateway is registered on the live
-          deployment, so an NGN payment cannot complete there. A customer pays through
-          a PrimeMarket Pay checkout page; the money settles into your PrimeMarket Pay
+        <Code>https://primemarketgateway-murex.vercel.app</Code>. Paystack is the only
+          gateway: Ghana mobile money runs by direct prompt on MTN, Telecel and AT, and
+          card and Ghana bank transfer run through Paystack hosted checkout when the
+          admin enables those methods. A method that is not configured stays disabled —
+          no other gateway is ever substituted. A customer pays through a PrimeMarket
+          Pay checkout page; the money settles into your PrimeMarket Pay
           balance, and you withdraw it to your own account.
         </Lead>
         <P>
-          Card and bank are <strong>admin-enabled methods</strong>: until Paystack is
+          Every method is <strong>admin-enabled</strong>: until Paystack is
           selected for the method, its keys are saved, and its toggle is on, checkout
           shows the honest not-enabled state and the API refuses plainly. No other
           gateway is substituted. Raw card or bank details are never collected on
@@ -194,7 +191,7 @@ export default function DocsIntro() {
         <DocCard
           icon="flask"
           title="Testing"
-          body="A mock rail driven by your reference string — local test-mode server only, never on the live API: force a decline, a timeout, a pending payment before real money is involved."
+          body="Mock test mode driven by your reference string — local test-mode server only, never on the live API: force a decline, a timeout, a pending payment before real money is involved."
           href="/docs/testing"
           cta="Testing scenarios"
           badge="Start here"
@@ -277,9 +274,7 @@ export default function DocsIntro() {
         <Code>merchant_amount</Code> is the amount you requested, credited to your balance
         less the collection fee (default 1%) when the payment settles. Send the customer
         to <Code>checkout_url</Code> — the <Code>?cs=</Code> client secret in it is part of
-        the URL. On the checkout page the number the intent was created with is verified
-        automatically as soon as it loads, and the page lands straight on the consent
-        screen — the registered account name, the amount and the total. One Confirm tap
+        the URL. On the checkout page the customer checks the number, network, amount and total on the consent screen. One Confirm tap
         sends the prompt to their handset, and the customer approves it with their
         MoMo PIN — the intent is <Code>processing</Code> while the prompt is out. Nothing
         is prompted before the customer confirms. After a recorded failure the checkout
@@ -295,17 +290,17 @@ export default function DocsIntro() {
       <Table
         head={["Stage", "What it means", "What you do"]}
         rows={[
-          [<Pill key="1">created</Pill>, "We have the intent, nothing has been asked of the customer, and the gateway has not been called yet.", "Nothing — send the customer to checkout_url."],
-          [<Pill key="2" tone="amber">requires_action</Pill>, "The customer needs to approve a prompt or complete a redirect. On the direct-prompt Ghana rails (Yebeck, or Paystack MoMo when selected) create returns created with no next_action; this is set once the prompt is sent. Other rails can return it at creation.", <span key="a">Send them to <Code>checkout_url</Code> — the checkout page reads <Code>next_action</Code> and branches.</span>],
-          [<Pill key="3" tone="amber">processing</Pill>, "In flight at the gateway.", "Wait."],
+          [<Pill key="1">created</Pill>, "We have the intent, nothing has been asked of the customer, and Paystack has not been called yet.", "Nothing — send the customer to checkout_url."],
+          [<Pill key="2" tone="amber">requires_action</Pill>, "The customer needs to approve a prompt or complete a hosted checkout. For MoMo, create returns created with no next_action; this is set once the prompt is sent.", <span key="a">Send them to <Code>checkout_url</Code> — the checkout page reads <Code>next_action</Code> and branches.</span>],
+          [<Pill key="3" tone="amber">processing</Pill>, "In flight at Paystack.", "Wait."],
           [<Pill key="4" tone="green">succeeded</Pill>, "Money moved. Confirmed by us, not just claimed by a callback.", "Ship the goods."],
           [<Pill key="5" tone="red">failed</Pill>, "Terminal. The customer declined, had no funds, or the number was wrong.", "Show the reason and let them retry."],
-          [<Pill key="6" tone="dark">unknown</Pill>, "A gateway went quiet. The customer may or may not have been debited.", <span key="b">Treat as pending. <strong>Never re-charge.</strong></span>],
+          [<Pill key="6" tone="dark">unknown</Pill>, "Paystack went quiet. The customer may or may not have been debited.", <span key="b">Treat as pending. <strong>Never re-charge.</strong></span>],
         ]}
       />
 
       <Note tone="danger" title="The one that catches people">
-        <Code>unknown</Code> is not a failure. It means we asked a gateway to move money and never
+        <Code>unknown</Code> is not a failure. It means we asked Paystack to move money and never
         got a clear answer. We poll until we know, which is usually seconds and occasionally hours.
         If you treat it as failed and ask the customer to pay again, you will double-debit real
         people.
@@ -318,7 +313,7 @@ export default function DocsIntro() {
         is running — <Code>{"{ \"status\": \"ok\", \"commit\": \"...\", \"mode\": \"live\", \"checkoutRecheck\": \"enabled\", \"degraded\": false }"}</Code>.
         Use it to confirm a deploy landed before you test against it.{" "}
         <Code>checkoutRecheck: enabled</Code> means the checkout page re-queries the
-        gateway itself when a payment is open (instant credit);{" "}
+        Paystack itself when a payment is open (instant credit);{" "}
         <Code>degraded: true</Code> means that check failed to load — treat it as a
         failed deploy check. Note: this is at the API root, not under{" "}
         <Code>/v1</Code>.

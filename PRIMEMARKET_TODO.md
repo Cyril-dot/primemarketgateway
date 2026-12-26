@@ -1,8 +1,10 @@
 # PrimeMarket Pay — status & TODO
 
 Built locally 24 Dec 2026 from a clone of Cyril-dot/cedilink (main d512514).
-Repo: Cyril-dot/primemarketgateway (main). Web is deployed by Chuks on Vercel;
-backend API/worker/ingress deployment and provider go-live remain his taps.
+Repo: Cyril-dot/primemarketgateway (main). Live: web
+https://primemarketgateway-murex.vercel.app · backend
+https://primemarketgateway.onrender.com. **Paystack is the only
+gateway** (v15). Paystack go-live proof remains Chuks's taps.
 
 ## Brand
 - Palette (Chuks, 24 Dec): RED + GREEN — deep green #052E22 primary
@@ -34,7 +36,7 @@ backend API/worker/ingress deployment and provider go-live remain his taps.
   settings (provider routing/fees live there + packages/registry).
 - Secrets hygiene: 2 real-looking values found in .env.example and
   reset-finance.ts were replaced with placeholders (values not recorded).
-  API host defaults now point at localhost, never the old live CediLink API.
+  API host defaults were local-only at the time, never the old live CediLink API. (Superseded by v13 live URLs.)
 - Verified: backend `tsc -b` passes, web `tsc --noEmit` passes,
   `next build` passes. Screenshots 360px + 320px, overflow 0:
   ~/workspace/primemarket-v5-*.png
@@ -44,20 +46,18 @@ backend API/worker/ingress deployment and provider go-live remain his taps.
   payment links, payouts, admin console, webhooks/API keys.
 - Demo: homepage preview card (labelled DEMO), dashboard sample data
   when backend unreachable (labelled), /checkout/demo preview.
-- Not wired yet: card + bank charging. Backend providers exist
-  (Flutterwave v3/v4 etc.) but no card/bank checkout endpoint is
-  exposed to the web checkout yet — that is the next backend job.
+- Not wired yet at that stage: card + bank charging (closed in
+  v9/v10 via Paystack hosted checkout).
 
-## Needed from Chuks
+## Needed from Chuks (historical — superseded by v13–v15 below)
 1. Create private empty repo Cyril-dot/primemarketpay, then push this
    folder to main (GitHub only; deploy is yours on Vercel/Railway).
 2. Confirm pricing rates (1% / 5% inherited) and the real domain
    (code uses primemarketpay.example.com placeholders).
-3. Env (set once, key lines only): DATABASE_URL, DIRECT_DATABASE_URL,
-   UPSTASH_REDIS_REST_URL/TOKEN, CREDENTIAL_VAULT_KEY, provider keys
-   (Yebeck/Flutterwave/etc. — see .env.example, 66 keys), callback
-   tokens, PRIMEMARKETPAY_API_URL + NEXT_PUBLIC_PRIMEMARKETPAY_API_URL
-   pointing at the deployed API.
+3. Env (set once, key lines only — see DEPLOY.md): DATABASE_URL,
+   UPSTASH_REDIS_REST_URL/TOKEN, CREDENTIAL_VAULT_KEY,
+   PAYSTACK_CALLBACK_TOKEN, ADMIN_SEED_*, CHECKOUT_BASE_URL,
+   CORS_ORIGINS. Paystack keys go in Admin Settings, not env.
 4. Deploy API + worker + ingress (Railway) and web (Vercel), run
    migrations (auto on startup where wired; `npm run migrate` otherwise),
    seed admin, register provider webhooks/callbacks.
@@ -89,7 +89,7 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   audit timeline; volume chart demo-only — live endpoint has no daily series),
   merchants + detail drawer, applications/KYC, payouts, withdraw, refunds,
   stuck, sweep log, settings (gateway routing per method: MoMo wired single
-  active Yebeck/BluPay, card/bank honestly not enabled; fees 1%/5% labelled
+  active gateway at the time, card/bank honestly not enabled; fees 1%/5% labelled
   unconfirmed, fee-save honestly disabled — no endpoint). 401/403 designed
   states with NO demo; backend-unreachable = labelled DEMO, actions disabled;
   withdraw balance/login/ID docs/secrets never demo.
@@ -118,7 +118,7 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
 ### Demo vs wired (v7)
 | Surface | Wired (backend+env) | Demo / honest-disabled |
 |---|---|---|
-| Admin | login/logout, overview, merchants+actions, KYC decisions+docs, payouts+switches, refunds, stuck read, sweep, withdraw, settings routing/Yebeck/toggles/sweep | backend-down labelled demo; fee-rate save, card/bank routing, stuck resolve, overview trend |
+| Admin | login/logout, overview, merchants+actions, KYC decisions+docs, payouts+switches, refunds, stuck read, sweep, withdraw, settings routing/toggles | backend-down labelled demo; fee-rate save, card/bank routing, stuck resolve, overview trend |
 | Merchant | payments+export, links CRUD, settlements move/disburse, keys, webhooks, profile PATCH | demo data labelled; link methods/expiry + per-link stats, team sample, notifications device-only, password/2FA, closure |
 | Checkout/pay | MoMo verify-consent-prompt-poll, pay-link intent | card/bank not enabled (no endpoint), demo checkout labelled |
 | Auth/apply | login, register, uploads, liveness, pending poll | AuthShell fragment labelled demo |
@@ -133,7 +133,7 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   pricing + domain; card/bank charging endpoint; env/deploy; real MoMo test.
 
 ## v9 — Paystack gateway option (25 Dec 2026, Chuks's order)
-- Paystack is selectable per method without removing BluPay, MojoPay or Yebeck:
+- Paystack became selectable per method (other gateways since removed, v15):
   MoMo + payouts use the active gateway; Card and Bank have their own routing
   selects. Selected is active — missing keys or a switched-off toggle disables
   that method plainly, never silently substitutes another gateway, and provider
@@ -189,8 +189,8 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
 - Intent creation now persists customer email/name and return_url.
 - [PM-CHECKOUT] console logging per step, phone masked, no OTP/secrets.
 - Tests: tests/payment-link-methods.test.ts (6). Suite 739: 730 pass,
-  5 skipped, 4 pre-existing fails (3 admin-withdraw UI strings, 1 MojoPay
-  reference prefix).
+  5 skipped, 4 pre-existing fails (3 admin-withdraw UI strings, 1
+  reference-prefix string).
 - Still on Chuks: redeploy Vercel + backend, Paystack test keys/webhook/
   routing, small real test per method, pricing + domain confirmation.
 
@@ -240,7 +240,7 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   config, Render sync:false env prompts + frankfurt + paid-plan note.
 - Worker: setup-crash restart with backoff (bad env no longer kills
   API+ingress), SIGTERM drains HTTP + worker loop, interval/FEE cap
-  env validation. Stored Paystack/Yebeck callback tokens adopted into
+  env validation. Stored Paystack callback token adopted into
   ingress at boot + 60s refresh (admin-displayed webhook URL works
   without env copy). Atomic admin seed.
 - Ingress/gateway: log mask covers malformed callback paths (token
@@ -251,8 +251,8 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   reset), request-id unified gateway/API.
 - Money: selected-but-unregistered gateway refuses plainly for EVERY
   gateway (was Paystack-only; others silently fell back to default).
-  ExpressPay callbackToken wired + fail-closed registration.
-  Hardcoded BluPay portal credentials removed (env-only) — ROTATE the
+  Callback-token wiring fail-closed. Hardcoded portal credentials
+  for a since-removed gateway were removed (env-only) — ROTATE that
   portal password, it is in git history.
 - Tests: 4 pre-existing stale-string fails fixed; suite 750 tests,
   745 pass, 0 fail, 5 skipped (no local test DB). Clean-copy Docker simulation boots
@@ -264,13 +264,13 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   open — one instance only. Deploy still his tap.
 
 ## v13 — live URLs, docs truth, admin-set commission (26 Dec 2026)
-- Localhost/placeholder sweep: user-facing defaults now live backend
+- Local/placeholder sweep: user-facing defaults now live backend
   https://primemarketgateway.onrender.com + web
   https://primemarketgateway-murex.vercel.app (env overrides). Invented
   support@ mailbox removed (no mailer/reset endpoint exists — real
   contact route still needed from Chuks). Kept local only: CORS dev
   origins, labelled local mock walkthrough in /docs/testing, camera
-  localhost logic, webhook test-mode localhost acceptance, tests,
+  local-origin camera logic, webhook test-mode local acceptance, tests,
   .env.example.
 - Docs: live base/checkout URLs everywhere incl Postman; webhook
   headers x-primemarketpay-signature/-event-type/-delivery-id match
@@ -311,3 +311,26 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   fail), screenshots primemarket-merchant-v12-* all admin pages +
   detail desktop/360/320 overflow 0.
 - Not live until Chuks redeploys Render backend + Vercel web.
+
+## v15 — Paystack-only removal (26 Dec 2026)
+- Every other gateway removed: adapters, wiring, admin panels,
+  routing selects, env keys and callback tokens. Paystack only —
+  MoMo direct prompt, card/bank hosted checkout, signed webhook +
+  verify credit-once, admin payout ready-for-disbursement gate,
+  native refunds. No fallback gateway; not-configured methods
+  refuse plainly (503 gateway_unavailable).
+- Saved gateway selections naming a removed gateway heal to
+  Paystack automatically (no manual SQL). In-flight rows recorded
+  under a removed provider are never silently rerouted.
+- Commission stays admin-set with defaults 1/5/3/2 (collection /
+  withdrawal / customer fee / payout platform fee), new txns only.
+- Docs/env/tests swept to Paystack-only: DEPLOY.md, README.md,
+  SETUP.md, docs/merchant-api.md, .env.example (Paystack callback
+  token only), render.yaml. Provider-specific tests deleted;
+  routing-heal, not-configured checkout refusal, merchant methods
+  and commission coverage kept/added.
+- Still on Chuks: redeploy Render backend + Vercel web, Paystack
+  test keys + webhook registration in Admin Settings, one small
+  real test per method + one small ready-money payout, then live
+  keys. Rotate the removed gateway's portal password (git history)
+  and any keys pasted in chat.

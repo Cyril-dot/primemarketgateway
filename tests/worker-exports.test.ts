@@ -28,7 +28,6 @@ const workerDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'packages'
 const REQUIRED: Array<{ subpath: string; exportName: string }> = [
   { subpath: './status-poller', exportName: 'StatusPoller' },
   { subpath: './auto-withdrawal', exportName: 'autoWithdrawConfigFromEnv' },
-  { subpath: './sweep', exportName: 'makeCollectionSettledHandler' },
   { subpath: './embedded-worker', exportName: 'startEmbeddedWorker' },
 ];
 

@@ -4,10 +4,11 @@
  * All amounts are `bigint` pesewas. There are no floats anywhere in this
  * package, and no `number` in any position that holds money.
  *
- * This package deliberately does NOT depend on the providers packages. The
- * ledger records what happened to money; it has no business knowing that
- * NALOPAY exists. If you ever find yourself importing a provider type here,
- * something has gone wrong upstream.
+ * This package deliberately does NOT depend on the providers
+ * packages. The ledger records what happened to money; it has
+ * no business knowing which gateway moved it. If you ever find
+ * yourself importing a provider type here, something has gone
+ * wrong upstream.
  */
 
 /**
@@ -155,7 +156,7 @@ export function specFor(code: AccountCode): AccountSpec {
 export interface AccountRef {
   readonly code: AccountCode;
   readonly merchantId?: string;
-  /** Distinguishes gateway_float:nalo from gateway_float:flutterwave. */
+  /** Distinguishes gateway_float scopes (gateway_float:paystack; historical scopes keep their labels). */
   readonly scope?: string;
   readonly currency: Currency;
   readonly mode: Mode;

@@ -28,7 +28,7 @@
  * PayoutRepo over an in-memory sql fake, so the SQL itself is
  * exercised too.
  *
- * Yebeck takes no reference or idempotency key on a disbursement
+ * Paystack takes no reference or idempotency key on a disbursement
  * (see the adapter header: the POST body carries amount +
  * narration + recipient only), so none of this relies on the
  * gateway deduping for us — the claim + re-query-first are the
@@ -275,7 +275,7 @@ function stubProvider(behavior: {
 }) {
   const calls = { initiate: [] as Array<{ amount: { amount: bigint } }>, query: [] as string[] };
   const provider = {
-    key: 'yebeck',
+    key: 'paystack',
     version: 'v1',
     capabilities: { payouts: true },
     async initiatePayout(req: { amount: { amount: bigint } }) {
@@ -309,9 +309,9 @@ function dispatcher(
   return new PayoutDispatcher({
     payouts: payouts as PayoutRepoType,
     ledger: ledger as never,
-    providers: new Map([['yebeck', provider]]),
+    providers: new Map([['paystack', provider]]),
     mode: 'all',
-    defaultProviderKey: 'yebeck',
+    defaultProviderKey: 'paystack',
     log: () => {},
     dispatchIntervalMs: 0,
     sleep: async () => {},
@@ -354,7 +354,7 @@ test('two dispatchers racing the same payout send once', async () => {
   h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1' });
   const ledger = fakeLedger();
   const { provider, calls } = stubProvider({
-    initiate: () => ok({ providerRef: 'MVN-1', status: 'processing', raw: {} }),
+    initiate: () => ok({ providerRef: 'PS-1', status: 'processing', raw: {} }),
   });
   const d1 = dispatcher(h.repo, ledger, provider);
   const d2 = dispatcher(h.repo, ledger, provider);
@@ -367,22 +367,22 @@ test('two dispatchers racing the same payout send once', async () => {
   assert.equal(ledger.entries.length, 1, 'one payout_initiated entry');
   assert.equal(ledger.entries[0]?.idempotencyKey, 'payout_initiated:po_test1');
   // The provider was told to send exactly the pinned net (less the
-  // rail's send fee, zero on Yebeck) — never the gross, never more.
+  // rail's send fee, zero on Paystack) — never the gross, never more.
   const sent = calls.initiate[0]?.amount.amount;
-  assert.equal(sent, 9_500n - providerSendFeeMinor(9_500n, 'yebeck'));
+  assert.equal(sent, 9_500n - providerSendFeeMinor(9_500n, 'paystack'));
   // One winner, one skip — and the row is processing with the ref.
   const kinds = [o1.kind, o2.kind].sort();
   assert.deepEqual(kinds, ['sent', 'skipped']);
   assert.equal(h.rows.get('po-uuid-1')?.status, 'processing');
-  assert.equal(h.rows.get('po-uuid-1')?.providerRef, 'MVN-1');
+  assert.equal(h.rows.get('po-uuid-1')?.providerRef, 'PS-1');
 });
 
 test('the sweep never re-dispatches a processing row', async () => {
   const h = fakePayouts();
-  h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'MVN-1' });
+  h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'PS-1' });
   const ledger = fakeLedger();
   const { provider, calls } = stubProvider({
-    initiate: () => ok({ providerRef: 'MVN-2', status: 'processing', raw: {} }),
+    initiate: () => ok({ providerRef: 'PS-2', status: 'processing', raw: {} }),
   });
   const d = dispatcher(h.repo, ledger, provider);
 
@@ -398,7 +398,7 @@ test('a parked requested row dispatches through the claim (migration 040)', asyn
   h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'requested' });
   const ledger = fakeLedger();
   const { provider, calls } = stubProvider({
-    initiate: () => ok({ providerRef: 'MVN-1', status: 'processing', raw: {} }),
+    initiate: () => ok({ providerRef: 'PS-1', status: 'processing', raw: {} }),
   });
   const d = dispatcher(h.repo, ledger, provider);
 
@@ -407,7 +407,7 @@ test('a parked requested row dispatches through the claim (migration 040)', asyn
   assert.equal(out.kind, 'sent');
   assert.equal(calls.initiate.length, 1);
   assert.equal(h.rows.get('po-uuid-1')?.status, 'processing');
-  assert.equal(h.rows.get('po-uuid-1')?.providerRef, 'MVN-1');
+  assert.equal(h.rows.get('po-uuid-1')?.providerRef, 'PS-1');
 });
 
 /* ------------------------------------------------------------------ *
@@ -420,7 +420,7 @@ test('a timed-out dispatch is never re-sent — the retry is refused and the row
   const ledger = fakeLedger();
   const { provider, calls } = stubProvider({
     // The gateway times out: we do not know whether the money moved.
-    initiate: () => err('AMBIGUOUS', 'yebeck.payout timed out'),
+    initiate: () => err('AMBIGUOUS', 'paystack.payout timed out'),
   });
   const d = dispatcher(h.repo, ledger, provider);
 
@@ -449,11 +449,11 @@ test('a timed-out dispatch is never re-sent — the retry is refused and the row
 
 test('a payout the gateway already accepted is never re-sent — pollProcessing re-queries it to paid', async () => {
   const h = fakePayouts();
-  h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'MVN-9' });
+  h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'PS-9' });
   const ledger = fakeLedger();
   const { provider, calls } = stubProvider({
-    initiate: () => ok({ providerRef: 'MVN-OTHER', status: 'processing', raw: {} }),
-    queryStatus: () => ok({ status: 'succeeded', providerRef: 'MVN-9' }),
+    initiate: () => ok({ providerRef: 'PS-OTHER', status: 'processing', raw: {} }),
+    queryStatus: () => ok({ status: 'succeeded', providerRef: 'PS-9' }),
   });
   const d = dispatcher(h.repo, ledger, provider);
 
@@ -468,7 +468,7 @@ test('a payout the gateway already accepted is never re-sent — pollProcessing 
   assert.equal(polled.examined, 1);
   assert.equal(polled.resolved, 1);
   assert.equal(calls.query.length, 1);
-  assert.equal(calls.query[0], 'MVN-9');
+  assert.equal(calls.query[0], 'PS-9');
   assert.equal(h.rows.get('po-uuid-1')?.status, 'paid');
   assert.equal(calls.initiate.length, 0);
 });
@@ -481,7 +481,7 @@ test('a retry with no provider ref on file is refused — a stranded claim recov
   h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', claimedAt: twentyMinutesAgo, token: 'dead-token' });
   const ledger = fakeLedger();
   const { provider, calls } = stubProvider({
-    initiate: () => ok({ providerRef: 'MVN-1', status: 'processing', raw: {} }),
+    initiate: () => ok({ providerRef: 'PS-1', status: 'processing', raw: {} }),
   });
   const d = dispatcher(h.repo, ledger, provider);
 
@@ -521,7 +521,7 @@ test('an over-amount dispatch is refused — net above the requested amount', as
   h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', amountMinor: 10_000n, netMinor: 10_500n });
   const ledger = fakeLedger();
   const { provider, calls } = stubProvider({
-    initiate: () => ok({ providerRef: 'MVN-1', status: 'processing', raw: {} }),
+    initiate: () => ok({ providerRef: 'PS-1', status: 'processing', raw: {} }),
   });
   const d = dispatcher(h.repo, ledger, provider);
   const p = payout({ amountMinor: 10_000n, netMinor: 10_500n });
@@ -545,7 +545,7 @@ test('an over-amount dispatch is refused — a send fee that pushes the send abo
   h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1' });
   const ledger = fakeLedger();
   const { provider, calls } = stubProvider({
-    initiate: () => ok({ providerRef: 'MVN-1', status: 'processing', raw: {} }),
+    initiate: () => ok({ providerRef: 'PS-1', status: 'processing', raw: {} }),
   });
   // A misconfigured fee schedule returning a NEGATIVE fee would make
   // the provider send more than the requested amount — refused.
@@ -564,7 +564,7 @@ test('a non-positive net is refused, never sent', async () => {
   h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', amountMinor: 10_000n, netMinor: 0n });
   const ledger = fakeLedger();
   const { provider, calls } = stubProvider({
-    initiate: () => ok({ providerRef: 'MVN-1', status: 'processing', raw: {} }),
+    initiate: () => ok({ providerRef: 'PS-1', status: 'processing', raw: {} }),
   });
   const d = dispatcher(h.repo, ledger, provider);
 
@@ -579,10 +579,10 @@ test('a non-positive net is refused, never sent', async () => {
 
 test('markPaid twice is a no-op — two concurrent polls pay the merchant once', async () => {
   const h = fakePayouts();
-  h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'MVN-9' });
+  h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'PS-9' });
   const ledger = fakeLedger();
   const { provider } = stubProvider({
-    queryStatus: () => ok({ status: 'succeeded', providerRef: 'MVN-9' }),
+    queryStatus: () => ok({ status: 'succeeded', providerRef: 'PS-9' }),
   });
   const d = dispatcher(h.repo, ledger, provider);
 
@@ -598,10 +598,10 @@ test('markPaid twice is a no-op — two concurrent polls pay the merchant once',
 
 test('a failed payout reverses exactly once — two concurrent polls write one reversal', async () => {
   const h = fakePayouts();
-  h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'MVN-9' });
+  h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'PS-9' });
   const ledger = fakeLedger();
   const { provider } = stubProvider({
-    queryStatus: () => ok({ status: 'failed', providerRef: 'MVN-9' }),
+    queryStatus: () => ok({ status: 'failed', providerRef: 'PS-9' }),
   });
   const d = dispatcher(h.repo, ledger, provider);
 
@@ -693,7 +693,7 @@ test('repo level: two concurrent claimDispatch calls — one claimed, one held',
 
 test('repo level: markPaid twice — the second call is a no-op', async () => {
   const { sql, seed } = repoSqlFake();
-  seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'MVN-9' });
+  seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'processing', providerRef: 'PS-9' });
   const repo = new PayoutRepo(sql as never);
 
   assert.equal(await repo.markPaid('po-uuid-1'), true);

@@ -17,28 +17,19 @@ import {
 import type { AdminRepo, SessionRepo, IdentityRepo, DocumentStore, LedgerRepo, Vault } from "@primemarketpay/db";
 import { listRefunds, decideRefund, type RefundSender } from "./refunds.js";
 import {
-  getYebeckSettings,
-  getYebeckSettingsMasked,
-  yebeckWebhookUrl,
-  upsertYebeckSettings,
-  YEBECK_API_BASE_URL,
   getPaystackSettings,
   getPaystackSettingsMasked,
   getPaystackToggles,
   paystackWebhookUrl,
   upsertPaystackSettings,
-} from "@primemarketpay/db";
-import { PaystackClient, modeFromSecretKey } from "@primemarketpay/provider-paystack";
-import { presentPayoutStatus, SweepRepo, DEFAULT_SWEEP_THRESHOLD_MINOR } from "@primemarketpay/db";
-import {
-  getActiveGateway,
+  presentPayoutStatus,
   getCommissionRates,
   updateCommissionRates,
   validateCommissionRates,
-  providerSendFeeMinor,
   type CommissionRates,
   type DispatchablePayout,
 } from "@primemarketpay/db";
+import { PaystackClient, modeFromSecretKey } from "@primemarketpay/provider-paystack";
 
 /**
  * Auth and admin routes.
@@ -70,26 +61,16 @@ export interface AuthDeps {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   readonly providers?: Map<string, any>;
   readonly defaultProviderKey?: string;
-  /** Customer-refund plumbing (2026-10-19): the chain refund sender.
-   *  Absent sender = approvals park at 'approved'. (The SMS sender
-   *  that used to sit beside it was removed repo-wide 2026-11-23;
-   *  the merchant-SMS admin endpoint in this file went with it.) */
+  /** Customer-refund plumbing: the Paystack native refund sender.
+   *  Absent sender = approvals park at 'approved'. */
   readonly refundSender?: RefundSender | null;
-  /** Vault for sealing admin-set gateway secrets (Yebeck). Absent
-   *  → Yebeck writes answer 501, exactly like webhook-endpoint
+  /** Vault for sealing admin-set Paystack secrets. Absent
+   *  → Paystack writes answer 501, exactly like webhook-endpoint
    *  registration without CREDENTIAL_VAULT_KEY. */
   readonly vault?: Vault | null;
   /** Public base of the ingress (callback) host, for the webhook URL
    *  the admin page must display. Defaults to CALLBACK_BASE_URL. */
   readonly callbackBaseUrl?: string;
-  /** Rebuild the Yebeck adapter from current credentials without
-   *  a deploy (see providers.ts ensureYebeckProvider). Wired in
-   *  main.ts; absent → the reload endpoint answers 501. */
-  readonly reloadYebeckProvider?: () => Promise<{
-    registered: boolean;
-    source: string;
-    error?: string;
-  }>;
   /** Rebuild the Paystack adapter from current credentials without
    *  a deploy (providers.ts ensurePaystackProvider). Absent → the
    *  reload endpoint answers 501. */
@@ -99,13 +80,11 @@ export interface AuthDeps {
     mode: "test" | "live" | null;
     error?: string;
   }>;
-  /** Yebeck account-name lookup, for verifying a sweep wallet at
-   *  save time — ADVISORY-ONLY (owner order, 2026-11-27): a
-   *  missing name never refuses the save; the verified name
-   *  replaces the admin-typed one when it comes back, otherwise
-   *  the typed name stands. Wired in main.ts from the same
-   *  adapter lookup the disbursement endpoint uses; absent → the
-   *  wallet is saved with the admin-typed name, unverified. */
+  /** Paystack account-name lookup for admin withdrawals —
+   *  ADVISORY-ONLY: a missing name never refuses the withdrawal;
+   *  the verified name replaces the admin-typed one when it comes
+   *  back, otherwise the typed name stands. Wired in main.ts;
+   *  absent → the typed name is used, unverified. */
   readonly lookupAccountName?: (input: {
     channel: 'mobile_money' | 'bank_transfer';
     msisdn?: string;
@@ -595,7 +574,9 @@ export async function handleAuthRoutes(
     /* ---- customer refunds (owner order, 2026-10-19) ----
      * Requests arrive verified from the public refund site; deciding
      * one is a payouts decision, so it rides the payouts capabilities.
-     * Approving executes the wallet send immediately (see refunds.ts). */
+     * Approving executes the Paystack native refund immediately
+     * (see refunds.ts); a historical non-Paystack charge parks
+     * for manual handling instead. */
     if (req.method === "GET" && path === "/v1/admin/refunds") {
       const denied = guard("payouts.read"); if (denied) return true;
       const url = new URL(req.url ?? "/", "http://x");
@@ -1011,51 +992,35 @@ export async function handleAuthRoutes(
       });
     }
 
-    /* ---- admin direct withdrawal (owner order, 2026-11-28) ----
-     * The admin withdraws straight from the gateway float (the
-     * Yebeck available balance — the same source the auto-sweep
-     * disburses from) to a MoMo number, on demand. No merchant is
-     * involved: the payout row carries source 'admin_withdrawal'
-     * and a null merchant_id, and the dispatcher debits the
-     * platform's own equity in the float (see
+    /* ---- admin direct withdrawal ----
+     * The admin withdraws straight from the Paystack balance to a
+     * MoMo number, on demand. Paystack is the only gateway. No
+     * merchant is involved: the payout row carries source
+     * 'admin_withdrawal' and a null merchant_id, and the
+     * dispatcher debits the platform's own equity (see
      * adminWithdrawalDisbursed in @primemarketpay/ledger).
      *
-     * CHARGES — NO commission on this path (owner order,
-     * 2026-11-28: "this is an admin account so the 5% wont
-     * apply"). The 5% is the MERCHANT withdrawal commission —
-     * the rate a merchant pays when moving money into their
-     * payout account. An admin withdrawing from the gateway
-     * float is the platform owner taking their own money, so
-     * commission is always 0 and net == gross, whatever any
-     * per-merchant override says — this path never reads one.
-     *   - send fee: providerSendFeeMinor(net, provider) — 0 on
-     *     the Yebeck rail (Yebeck's own fee is reported at
-     *     settlement and stamped on the row, never
-     *     pre-deducted).
-     *   - NO 2% platform fee: that rides only on the legacy
-     *     auto-withdrawal queue (calculatePayoutSplit).
-     * The ACTUAL amount withdrawn — what Yebeck is told to
-     * send and what lands — is net = gross − commission −
-     * send fee, which here is just the gross. The response
-     * carries all four figures, so the admin sees the real
-     * amount, never the gross dressed up as the send.
+     * CHARGES — NO commission on this path: the merchant
+     * withdrawal commission never applies to the platform owner
+     * taking their own money, so commission is always 0 and
+     * net == gross. No send fee is pre-deducted either:
+     * Paystack's transfer fee is provider-reported at settlement.
+     * The amount requested is the amount sent and received.
      *
-     * The row goes through the SAME dispatcher as every merchant
-     * payout (atomic claim, re-query-before-resend, amount guard,
-     * two-strike rule) — no parallel send path. The account-name
-     * lookup is advisory-only (4b00f0a/110bc76/d12ba5c): a missing
-     * name never blocks, no 402, no phone-guard strike. A dead
-     * destination is refused by Yebeck at dispatch, no money
-     * moves. The float check is against the FULL amount — with
-     * no commission, net == gross, so the amount that leaves
-     * the float is the amount requested; a float holding exactly
-     * that can always send it. (This settles the open flag from
-     * 2639035: the net-vs-gross question is gone, there is no
-     * retained commission anymore.)
+     * Gates, all plain refusals with nothing sent: Paystack not
+     * configured/registered, payouts toggle off, balance
+     * unreadable, or balance below the amount. The row then goes
+     * through the SAME dispatcher as every merchant payout
+     * (atomic claim, re-query-before-resend, deterministic
+     * transfer reference) — no parallel send path. The
+     * account-name lookup is advisory-only: a missing name never
+     * blocks. Mode follows the registered Paystack key
+     * (sk_test_ / sk_live_), never assumed live.
      *
      * Idempotency: send Idempotency-Key. A retry with the same key
-     * returns the original payout (same public_id, live status)
-     * and never creates or dispatches a second one. */
+     * returns the original payout (same public_id, live status,
+     * original provider label) and never creates or dispatches a
+     * second one. */
     if (req.method === "POST" && path === "/v1/admin/withdraw") {
       const denied = guard("payouts.approve"); if (denied) return true;
       const body = await readJson(req);
@@ -1081,7 +1046,7 @@ export async function handleAuthRoutes(
       if (!network || !["MTN", "TELECEL", "AIRTELTIGO"].includes(network)) {
         return send(res, 400, { error: { code: "invalid_network", message: "network must be MTN, TELECEL or AIRTELTIGO." } });
       }
-      // Canonical 233-form, the form Yebeck takes: 0XXXXXXXXX → 233XXXXXXXXX.
+      // Canonical 233-form: 0XXXXXXXXX → 233XXXXXXXXX.
       const digits = accountRaw.replace(/\D/g, "");
       const account = digits.startsWith("233") ? digits : digits.startsWith("0") ? `233${digits.slice(1)}` : digits;
       if (!/^233\d{9}$/.test(account)) {
@@ -1107,7 +1072,7 @@ export async function handleAuthRoutes(
       }, httpStatus: number) => {
         const landed = row.amountMinor - row.commissionMinor - row.sendFeeMinor;
         const failureNote = row.status === "failed"
-          ? " No money left the float — check the destination and try again."
+          ? " No money left the Paystack balance — check the destination and try again."
           : "";
         return send(res, httpStatus, {
           id: row.publicId,
@@ -1190,77 +1155,68 @@ export async function handleAuthRoutes(
         });
       }
 
-      // Pricing: NO commission on the admin path (owner order,
-      // 2026-11-28) — the admin is the platform owner taking
-      // their own money from the float, so commission is always
-      // 0 and net == gross, whatever any per-merchant override
-      // says. This path never reads a commission rate at all.
-      // No 2% platform fee either — that rides only on the
-      // legacy auto-withdrawal queue. The send fee is priced
-      // off the net, the way the dispatcher prices it; on
-      // Yebeck it is 0 (Yebeck's own fee is reported at
-      // settlement and stamped on the row, never pre-deducted).
+      // Pricing: NO commission and NO pre-deducted send fee on
+      // the admin path — net == gross == amount sent.
       const commissionMinor = 0n;
       const netMinor = amount;
-      const providerKey = (await getActiveGateway(deps.sql).catch(() => null)) ?? "yebeck";
-      const sendFeeMinor = providerSendFeeMinor(netMinor, providerKey);
-      const landedMinor = netMinor - sendFeeMinor;
-      if (landedMinor <= 0n) {
-        return send(res, 400, {
-          error: { code: "amount_too_small", message: `The provider send fee of ${fmtMinor(sendFeeMinor)} leaves nothing to send from ${fmtMinor(netMinor)}.` },
-        });
-      }
+      const providerKey = "paystack";
+      const sendFeeMinor = 0n;
+      const landedMinor = netMinor;
 
-      // The rail must be able to send payouts. Absent provider map
-      // (tests) → fail closed: the dispatcher would refuse it
-      // anyway, and refusing here keeps the row from ever existing.
+      // Paystack must be registered and able to send payouts.
+      // Absent provider map → fail closed: the dispatcher would
+      // refuse it anyway, and refusing here keeps the row from
+      // ever existing. No other gateway is substituted.
       const provider = deps.providers?.get(providerKey) as
-        | { capabilities?: { payouts?: boolean }; getAvailableBalance?: (currency: string) => Promise<number | null> }
+        | { capabilities?: { payouts?: boolean }; mode?: "test" | "live" }
         | undefined;
       if (!provider || provider.capabilities?.payouts !== true) {
         return send(res, 503, {
-          error: { code: "gateway_unavailable", message: `Withdrawals cannot be sent on the ${providerKey} rail right now. Try again later.` },
+          error: { code: "gateway_unavailable", message: "Withdrawals cannot be sent right now — Paystack is not configured. Save the keys in Settings → Paystack first. Nothing was sent." },
+        });
+      }
+      const mode: "test" | "live" = provider.mode ?? "live";
+      const toggles = await getPaystackToggles(deps.sql).catch(() => null);
+      if (toggles && !toggles.payoutsEnabled) {
+        return send(res, 503, {
+          error: { code: "gateway_disabled", message: "Paystack payouts are switched off in Settings → Paystack. Nothing was sent." },
         });
       }
 
-      // Float check, against provider truth: the Yebeck available
-      // balance must cover the FULL amount — with no commission,
-      // net == gross, so the amount that leaves the float is the
-      // amount requested. An unreadable balance fails closed:
-      // refuse, send nothing.
+      // Balance check against provider truth: the Paystack GHS
+      // balance must cover the FULL amount. An unreadable balance
+      // fails closed: refuse, send nothing.
       let floatMinor: bigint | null = null;
-      try {
-        const availableMajor = typeof provider.getAvailableBalance === "function"
-          ? await provider.getAvailableBalance("GHS")
-          : null;
-        floatMinor = availableMajor == null ? null : BigInt(Math.floor(availableMajor * 100));
-      } catch {
-        floatMinor = null;
+      let floatMessage: string | null = null;
+      const balanceClient = await paystackPayoutClient();
+      if (balanceClient) {
+        try {
+          const balances = await balanceClient.getBalances();
+          floatMessage = balances.message;
+          const ghs = balances.balances.find((b) => b.currency === "GHS");
+          floatMinor = balances.ok && ghs ? BigInt(ghs.balanceMinor) : null;
+        } catch (err) {
+          floatMessage = String(err);
+        }
       }
       if (floatMinor == null) {
         return send(res, 503, {
-          error: { code: "float_unavailable", message: "Could not read the Yebeck float balance. Nothing was sent — try again." },
+          error: { code: "float_unavailable", message: `Could not read the Paystack balance${floatMessage ? ` — ${floatMessage}` : ""}. Nothing was sent — try again.` },
         });
       }
       if (floatMinor < netMinor) {
         return send(res, 400, {
           error: {
             code: "insufficient_float",
-            message: `The Yebeck float holds ${fmtMinor(floatMinor)} — not enough for the ${fmtMinor(netMinor)} this withdrawal would send. Nothing was sent.`,
+            message: `The Paystack balance holds ${fmtMinor(floatMinor)} — not enough for the ${fmtMinor(netMinor)} this withdrawal would send. Nothing was sent.`,
           },
         });
       }
 
-      // Yebeck lookup, ADVISORY-ONLY (owner order, 2026-11-27 —
-      // the payout-side twin of the 4b00f0a collection fix): ask
-      // Yebeck (POST /account-name) for the destination's name and
-      // log the outcome, but NEVER refuse on it. A lookup that
-      // finds no account, answers without a name, or cannot run
-      // leaves the caller-supplied name on the row and the payout
-      // proceeds — the disbursement itself is the final check.
-      // The VERIFIED name, when one comes back, still replaces the
-      // caller-supplied one on the row. No lookup wired (Yebeck
-      // unregistered) → proceed the same way.
+      // Account-name lookup, ADVISORY-ONLY: ask Paystack to
+      // resolve the destination's name and log the outcome, but
+      // NEVER refuse on it. The VERIFIED name, when one comes
+      // back, replaces the caller-supplied one on the row.
       let destinationName = name || "Customer";
       if (deps.lookupAccountName) {
         let lookup;
@@ -1271,19 +1227,19 @@ export async function handleAuthRoutes(
             network: network as "MTN" | "TELECEL" | "AIRTELTIGO",
           });
         } catch (err) {
-          deps.log("warn", "admin withdrawal: yebeck account lookup threw — proceeding with the supplied name", { adminId, error: String(err) });
+          deps.log("warn", "admin withdrawal: account lookup threw — proceeding with the supplied name", { adminId, error: String(err) });
         }
         if (lookup) {
           if (lookup.ok) {
             destinationName = lookup.accountName;
           } else {
-            deps.log("warn", "admin withdrawal: yebeck account lookup did not verify the destination — proceeding with the supplied name", {
+            deps.log("warn", "admin withdrawal: account lookup did not verify the destination — proceeding with the supplied name", {
               adminId, maskedAccount: maskMsisdn(account), reason: lookup.reason ?? "unknown", message: lookup.message,
             });
           }
         }
       } else {
-        deps.log("warn", "admin withdrawal: yebeck account lookup unavailable — proceeding with the supplied name", { adminId });
+        deps.log("warn", "admin withdrawal: account lookup unavailable — proceeding with the supplied name", { adminId });
       }
 
       const id = randomUUID();
@@ -1300,7 +1256,7 @@ export async function handleAuthRoutes(
                                destination_kind, destination_account, destination_name, destination_network,
                                requested_by_admin, commission_minor, net_minor, provider_key,
                                narration, idempotency_key)
-          VALUES (${id}::uuid, ${publicId}, NULL, 'live'::api_mode,
+          VALUES (${id}::uuid, ${publicId}, NULL, ${mode}::api_mode,
                   ${amount.toString()}::bigint, ${currency}, 'approved'::payout_status, 'admin_withdrawal',
                   'mobile_money', ${account}, ${destinationName}, ${network},
                   ${adminId}::uuid, ${commissionMinor.toString()}::bigint, ${netMinor.toString()}::bigint, ${providerKey},
@@ -1362,10 +1318,8 @@ export async function handleAuthRoutes(
             id,
             publicId,
             merchantId: null,
-            // Yebeck is live-only, and the admin console operates
-            // in live mode (see platformStats("live") above) — an
-            // admin withdrawal is always a live-mode row.
-            mode: 'live',
+            // Mode follows the registered Paystack key.
+            mode,
             amountMinor: amount,
             netMinor,
             currency,
@@ -1398,7 +1352,7 @@ export async function handleAuthRoutes(
         }
       }
 
-      deps.log("info", "admin withdrawal sent from the gateway float", {
+      deps.log("info", "admin withdrawal sent from the Paystack balance", {
         adminId, publicId, grossMinor: amount.toString(), commissionMinor: commissionMinor.toString(),
         netMinor: netMinor.toString(), sendFeeMinor: sendFeeMinor.toString(),
         maskedAccount: maskMsisdn(account), status,
@@ -1418,43 +1372,45 @@ export async function handleAuthRoutes(
       }, 201);
     }
 
-    /* ---- admin gateway float balance (owner order, 2026-11-28) ----
+    /* ---- admin Paystack balance ----
      * What the Withdraw tab shows beside the form: the LIVE
-     * Yebeck available balance — the same float, read the same
-     * way, as the POST /v1/admin/withdraw float check
-     * (provider.getAvailableBalance("GHS")). A live read on
-     * every call, no caching anywhere on this path: a cached
-     * number could go stale and the admin would plan a
-     * withdrawal against money that is no longer there.
-     * Unreadable → 503 balance_unavailable, never a stale or
-     * made-up number. The tab shows "Balance unavailable" and
-     * the withdraw button still works — the endpoint does its
-     * own float check and refuses with 400 if the float cannot
-     * cover it. */
+     * Paystack GHS balance, read the same way as the withdraw
+     * endpoint's balance check. A live read on every call, no
+     * caching: a cached number could go stale and the admin
+     * would plan a withdrawal against money that is no longer
+     * there. Not configured / unreadable → 503
+     * balance_unavailable, never a stale or made-up number. */
     if (req.method === "GET" && path === "/v1/admin/balance") {
       const denied = guard("payouts.read"); if (denied) return true;
-      const providerKey = (await getActiveGateway(deps.sql).catch(() => null)) ?? "yebeck";
-      const provider = deps.providers?.get(providerKey) as
-        | { getAvailableBalance?: (currency: string) => Promise<number | null> }
-        | undefined;
+      const client = await paystackPayoutClient();
       let availableMinor: number | null = null;
-      try {
-        const availableMajor = typeof provider?.getAvailableBalance === "function"
-          ? await provider.getAvailableBalance("GHS")
-          : null;
-        availableMinor = availableMajor == null ? null : Math.floor(availableMajor * 100);
-      } catch {
-        availableMinor = null;
+      let message: string | null = null;
+      if (client) {
+        try {
+          const balances = await client.getBalances();
+          message = balances.message;
+          const ghs = balances.balances.find((b) => b.currency === "GHS");
+          availableMinor = balances.ok && ghs ? ghs.balanceMinor : null;
+        } catch (err) {
+          message = String(err);
+        }
       }
       if (availableMinor == null) {
         return send(res, 503, {
-          error: { code: "balance_unavailable", message: "Could not read the Yebeck float balance right now. Try again." },
+          error: {
+            code: "balance_unavailable",
+            message: client
+              ? `Could not read the Paystack balance right now${message ? ` — ${message}` : ""}. Try again.`
+              : "Paystack is not configured — save the keys in Settings → Paystack first.",
+          },
         });
       }
+      const provider = deps.providers?.get("paystack") as { mode?: "test" | "live" } | undefined;
       return send(res, 200, {
-        provider: providerKey,
+        provider: "paystack",
         currency: "GHS",
         available_minor: availableMinor,
+        mode: provider?.mode ?? modeFromSecretKey(process.env.PAYSTACK_SECRET_KEY) ?? null,
       });
     }
 
@@ -1496,13 +1452,14 @@ export async function handleAuthRoutes(
         withdrawals_enabled: row?.withdrawals_enabled ?? true,
         payouts_enabled: row?.payouts_enabled ?? true,
         gateway_message: row?.gateway_message ?? null,
-        // Pre-migration 027 there is no column; 'blupay' is the
-        // standing default, so the console shows today's behaviour.
-        active_gateway: row?.active_gateway ?? "blupay",
-        // Per-method selectors (migration 043): null = card/bank
-        // not enabled, said plainly at checkout.
-        card_gateway: row?.card_gateway ?? null,
-        bank_gateway: row?.bank_gateway ?? null,
+        // Paystack is the only gateway: the selectors always read
+        // 'paystack', whatever legacy value is stored (healed on
+        // read; migration 046 also rewrites the stored values).
+        // Method availability is the Paystack toggles + merchant
+        // method flags, not these fields.
+        active_gateway: "paystack",
+        card_gateway: "paystack",
+        bank_gateway: "paystack",
         // Admin-set commission rates (migration 044), bps + percent.
         collection_fee_bps: rates.collectionFeeBps,
         collection_fee_percent: rates.collectionFeeBps / 100,
@@ -1523,35 +1480,19 @@ export async function handleAuthRoutes(
       const withdrawalsEnabled = body.withdrawals_enabled !== undefined ? Boolean(body.withdrawals_enabled) : undefined;
       const payoutsEnabled = body.payouts_enabled !== undefined ? Boolean(body.payouts_enabled) : undefined;
       const message = body.gateway_message !== undefined ? (body.gateway_message ? String(body.gateway_message) : null) : undefined;
-      const activeGateway = body.active_gateway !== undefined ? String(body.active_gateway) : undefined;
-      const cardGateway = body.card_gateway !== undefined
-        ? (body.card_gateway === null || body.card_gateway === "" ? null : String(body.card_gateway))
-        : undefined;
-      const bankGateway = body.bank_gateway !== undefined
-        ? (body.bank_gateway === null || body.bank_gateway === "" ? null : String(body.bank_gateway))
-        : undefined;
-
-      if (activeGateway !== undefined && !["blupay", "mojopay", "yebeck", "paystack"].includes(activeGateway)) {
-        return send(res, 400, {
-          error: { code: "invalid_input", message: "active_gateway must be blupay, mojopay, yebeck or paystack." },
-        });
-      }
-      for (const [field, value] of [["card_gateway", cardGateway], ["bank_gateway", bankGateway]] as const) {
-        if (value !== undefined && value !== null && value !== "paystack") {
-          return send(res, 400, {
-            error: { code: "invalid_input", message: `${field} must be paystack or null (not enabled).` },
-          });
-        }
-      }
+      // Gateway selectors: Paystack is the only gateway, so any
+      // supplied value — an old gateway name, null, anything —
+      // heals to 'paystack' instead of erroring. Old payloads
+      // must never crash, and no other gateway can be selected.
+      const healGateway = body.active_gateway !== undefined
+        || body.card_gateway !== undefined
+        || body.bank_gateway !== undefined;
 
       if (withdrawalsEnabled !== undefined && !(await hasSettingsColumn("withdrawals_enabled"))) {
         return send(res, 409, { error: { code: "migration_required", message: "The withdrawals toggle needs database migration 017. Run `npm run migrate` once, then try again." } });
       }
       if (payoutsEnabled !== undefined && !(await hasSettingsColumn("payouts_enabled"))) {
         return send(res, 409, { error: { code: "migration_required", message: "The payouts toggle needs database migration 028. Run `npm run migrate` once, then try again." } });
-      }
-      if (activeGateway !== undefined && !(await hasSettingsColumn("active_gateway"))) {
-        return send(res, 409, { error: { code: "migration_required", message: "The active-gateway toggle needs database migration 027. Run `npm run migrate` once, then try again." } });
       }
 
       if (enabled !== undefined) {
@@ -1566,37 +1507,32 @@ export async function handleAuthRoutes(
       if (message !== undefined) {
         await deps.sql`UPDATE platform_settings SET gateway_message = ${message} WHERE id = TRUE`;
       }
-      if (activeGateway !== undefined) {
-        try {
-          await deps.sql`UPDATE platform_settings SET active_gateway = ${activeGateway} WHERE id = TRUE`;
-        } catch (err) {
-          // Pre-migration 034 the CHECK still rejects 'yebeck'
-          // with a check violation; surface that as a migration
-          // answer, not a 500, so the console can say what to do.
-          deps.log("warn", "active_gateway update failed", { adminId, activeGateway, error: String(err) });
-          return send(res, 409, {
-            error: { code: "migration_required", message: "Setting that active gateway needs the latest database migrations (they run automatically on deploy). Redeploy the backend, then try again." },
-          });
-        }
-      }
-      for (const [field, value] of [["card_gateway", cardGateway], ["bank_gateway", bankGateway]] as const) {
-        if (value === undefined) continue;
-        try {
-          if (field === "card_gateway") {
-            await deps.sql`UPDATE platform_settings SET card_gateway = ${value} WHERE id = TRUE`;
-          } else {
-            await deps.sql`UPDATE platform_settings SET bank_gateway = ${value} WHERE id = TRUE`;
+      if (healGateway) {
+        // Best-effort heal of the stored selectors. Reads heal
+        // regardless, so a pre-migration database (missing column
+        // or an old CHECK) must not fail the whole settings save.
+        for (const column of ["active_gateway", "card_gateway", "bank_gateway"] as const) {
+          try {
+            if (column === "active_gateway") {
+              await deps.sql`UPDATE platform_settings SET active_gateway = 'paystack' WHERE id = TRUE`;
+            } else if (column === "card_gateway") {
+              await deps.sql`UPDATE platform_settings SET card_gateway = 'paystack' WHERE id = TRUE`;
+            } else {
+              await deps.sql`UPDATE platform_settings SET bank_gateway = 'paystack' WHERE id = TRUE`;
+            }
+          } catch (err) {
+            deps.log("warn", "gateway selector heal skipped (pre-migration database)", { adminId, column, error: String(err) });
           }
-        } catch (err) {
-          deps.log("warn", "method gateway update failed", { adminId, field, error: String(err) });
-          return send(res, 409, {
-            error: { code: "migration_required", message: "Card/bank gateway selection needs database migration 043 (runs automatically on deploy). Redeploy the backend, then try again." },
-          });
         }
       }
       await deps.sql`UPDATE platform_settings SET updated_at = NOW(), updated_by = ${adminId}::uuid WHERE id = TRUE`;
-      deps.log("info", "platform settings updated", { adminId, enabled, withdrawalsEnabled, payoutsEnabled, message, activeGateway, cardGateway, bankGateway });
-      return send(res, 200, { ok: true });
+      deps.log("info", "platform settings updated", { adminId, enabled, withdrawalsEnabled, payoutsEnabled, message, healGateway });
+      return send(res, 200, {
+        ok: true,
+        active_gateway: "paystack",
+        card_gateway: "paystack",
+        bank_gateway: "paystack",
+      });
     }
 
     /* ---- commission rates (migration 044) ----
@@ -1675,40 +1611,13 @@ export async function handleAuthRoutes(
       return send(res, 200, { ok: true, ...commissionRatesView(saved) });
     }
 
-    /* ---- Yebeck gateway settings (migrations 033–034) ----
-     *
-     * The Ghana gateway: direct MoMo prompt for collections on all
-     * three networks, plus automatic disbursements. Credentials are
-     * set here by a super admin, encrypted at rest with the Vault,
-     * and masked on read — last four only, never full values, never
-     * logged. An empty secret field on PUT means "keep existing"; a
-     * masked value (••••1234) sent back is rejected, so a form that
-     * round-trips the display value can never store the mask as the
-     * secret. Yebeck has ONE secret (the API key) — no merchant id,
-     * username or webhook secret: Yebeck documents no webhook
-     * signature scheme, so callbacks are doorbells and settlement
-     * always comes from a status re-query.
-     *
-     * PAYOUTS: Yebeck supports disbursements, so a disbursement
-     * created while it is active is `requested` with provider_key
-     * 'yebeck'; once an admin approves it in the Withdrawals queue
-     * the dispatcher sends it through Yebeck automatically (see
-     * me.ts). There is no manual path any more: the old mark-paid
-     * endpoint (admin pays outside PrimeMarket Pay, then marks paid) was
-     * removed with Payteller.
-     *
-     * PAYOUT LIMITS (migration 034) live on platform_settings and
-     * ride this section's GET/PUT: max_disbursement_minor caps a
-     * single Yebeck disbursement (GH₵10,000 — Yebeck's own cap),
-     * max_withdrawal_minor caps a single merchant withdrawal
-     * request. Both default to 1,000,000 minor. */
-    const yebeckBase = deps.callbackBaseUrl
-      ?? process.env.CALLBACK_BASE_URL
-      ?? "https://primemarketgateway.onrender.com";
-    const yebeckEnv = "live"; // Yebeck is live-only: no sandbox, no test keys.
-
-    /** Payout limits, fail-soft to the migration-034 defaults. */
-    const yebeckPayoutLimits = async (): Promise<{ maxDisbursementMinor: number; maxWithdrawalMinor: number }> => {
+    /* ---- payout limits (platform_settings, migration 034) ----
+     * max_disbursement_minor caps a single admin disbursement /
+     * withdrawal; max_withdrawal_minor caps a single merchant
+     * withdrawal request. Both default to 1,000,000 minor
+     * (GH₵10,000). They are platform limits, shown and saved on
+     * the Paystack settings panel below — the only gateway panel. */
+    const payoutLimits = async (): Promise<{ maxDisbursementMinor: number; maxWithdrawalMinor: number }> => {
       try {
         const [row] = (await deps.sql`
           SELECT max_disbursement_minor::text AS max_disbursement,
@@ -1724,213 +1633,18 @@ export async function handleAuthRoutes(
       }
     };
 
-    if (req.method === "GET" && path === "/v1/admin/settings/yebeck") {
-      const denied = guard("*"); if (denied) return true;
-      const masked = await getYebeckSettingsMasked(deps.sql, yebeckBase);
-      // No vault gate: the URL falls back to the environment token
-      // when nothing is stored yet, and that needs no decryption.
-      const webhookUrl = await yebeckWebhookUrl(deps.sql, deps.vault, yebeckBase).catch(() => null);
-      // Ingress accepts the webhook only when the SAME token is set
-      // as YEBECK_CALLBACK_TOKEN in its environment. The API
-      // process can only report what it sees: whether its own env
-      // carries a token and whether it matches the stored one.
-      const envToken = process.env.YEBECK_CALLBACK_TOKEN ?? "";
-      let ingressTokenMatchesEnv: boolean | null = null;
-      if (masked.configured && deps.vault) {
-        const stored = await getYebeckSettings(deps.sql, deps.vault).catch(() => null);
-        ingressTokenMatchesEnv = stored ? stored.callbackToken === envToken : null;
-      }
-      const limits = await yebeckPayoutLimits();
-      return send(res, 200, {
-        configured: masked.configured,
-        api_key_masked: masked.apiKeyMasked,
-        callback_token_masked: masked.callbackTokenMasked,
-        webhook_url: webhookUrl,
-        updated_at: masked.updatedAt,
-        environment: yebeckEnv,
-        ingress_token_env_set: envToken.length > 0,
-        ingress_token_matches_env: ingressTokenMatchesEnv,
-        max_disbursement_minor: limits.maxDisbursementMinor,
-        max_withdrawal_minor: limits.maxWithdrawalMinor,
-      });
-    }
-
-    if (req.method === "PUT" && path === "/v1/admin/settings/yebeck") {
-      const denied = guard("*"); if (denied) return true;
-      if (!deps.vault) {
-        return send(res, 501, {
-          error: {
-            code: "not_configured",
-            message: "Yebeck settings need a credential vault (CREDENTIAL_VAULT_KEY is unset).",
-          },
-        });
-      }
-      const body = await readJson(req);
-      const apiKey = body.api_key !== undefined ? String(body.api_key) : undefined;
-      const maxDisbursementMinor = body.max_disbursement_minor !== undefined ? Number(body.max_disbursement_minor) : undefined;
-      const maxWithdrawalMinor = body.max_withdrawal_minor !== undefined ? Number(body.max_withdrawal_minor) : undefined;
-
-      if (apiKey !== undefined && apiKey.includes("•")) {
-        return send(res, 400, {
-          error: { code: "invalid_input", message: "api_key looks like a masked value — paste the full secret, or leave it empty to keep the stored one." },
-        });
-      }
-      for (const [field, value] of [["max_disbursement_minor", maxDisbursementMinor], ["max_withdrawal_minor", maxWithdrawalMinor]] as const) {
-        if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
-          return send(res, 400, {
-            error: { code: "invalid_input", message: `${field} must be a non-negative integer in minor units (pesewas).` },
-          });
-        }
-      }
-
-      const existing = await getYebeckSettingsMasked(deps.sql, yebeckBase);
-      if (!existing.configured && !apiKey) {
-        return send(res, 400, {
-          error: {
-            code: "invalid_input",
-            message: "First save needs api_key. Later saves can omit it to keep the stored one.",
-          },
-        });
-      }
-
-      let saved;
-      try {
-        saved = await upsertYebeckSettings(
-          deps.sql,
-          deps.vault,
-          { apiKey: apiKey || undefined },
-          adminId,
-          yebeckBase,
-        );
-      } catch (err) {
-        deps.log("warn", "yebeck settings save failed", { adminId, error: String(err) });
-        return send(res, 409, {
-          error: { code: "migration_required", message: "Yebeck settings need database migration 033. Run `npm run migrate` once, then try again." },
-        });
-      }
-      // Payout limits ride on platform_settings (migration 034).
-      if (maxDisbursementMinor !== undefined || maxWithdrawalMinor !== undefined) {
-        try {
-          if (maxDisbursementMinor !== undefined) {
-            await deps.sql`UPDATE platform_settings SET max_disbursement_minor = ${maxDisbursementMinor}::bigint WHERE id = TRUE`;
-          }
-          if (maxWithdrawalMinor !== undefined) {
-            await deps.sql`UPDATE platform_settings SET max_withdrawal_minor = ${maxWithdrawalMinor}::bigint WHERE id = TRUE`;
-          }
-        } catch (err) {
-          deps.log("warn", "yebeck payout limits save failed", { adminId, error: String(err) });
-          return send(res, 409, {
-            error: { code: "migration_required", message: "Yebeck payout limits need database migration 034. Run `npm run migrate` once, then try again." },
-          });
-        }
-      }
-      deps.log("info", "yebeck settings updated", { adminId });
-      // Saving must actually apply the credentials. The running
-      // process keeps its provider map until something rebuilds it,
-      // so a save that only writes the row leaves the gateway
-      // unregistered: the pay endpoint kept 503ing after a save
-      // until a restart or a reload click, while the page said
-      // "Saving applies the credentials automatically". Re-register
-      // here, best-effort — a registration failure must not fail
-      // the save itself, but the caller must see it.
-      let registration: { registered: boolean; source: string; error?: string } | null = null;
-      if (deps.reloadYebeckProvider) {
-        try {
-          registration = await deps.reloadYebeckProvider();
-        } catch (err) {
-          registration = { registered: false, source: "reload", error: String(err) };
-        }
-        deps.log("info", "yebeck provider reload after save", { adminId, ...registration });
-      }
-      const limits = await yebeckPayoutLimits();
-      return send(res, 200, {
-        configured: saved.configured,
-        api_key_masked: saved.apiKeyMasked,
-        callback_token_masked: saved.callbackTokenMasked,
-        webhook_url: saved.webhookUrl,
-        updated_at: saved.updatedAt,
-        environment: yebeckEnv,
-        max_disbursement_minor: limits.maxDisbursementMinor,
-        max_withdrawal_minor: limits.maxWithdrawalMinor,
-        registration,
-      });
-    }
-
-    // POST /v1/admin/settings/yebeck/test — GET /account-balance
-    // against Yebeck with the STORED credentials (an authenticated
-    // call: 200 means the key is valid, 401 means it is not).
-    // Yebeck has no /auth probe endpoint. Plain pass/fail +
-    // environment; the provider's status is reported, secrets
-    // never leave the server and are never logged.
-    if (req.method === "POST" && path === "/v1/admin/settings/yebeck/test") {
-      const denied = guard("*"); if (denied) return true;
-      const stored = deps.vault
-        ? await getYebeckSettings(deps.sql, deps.vault).catch(() => null)
-        : null;
-      if (!stored) {
-        return send(res, 409, {
-          error: { code: "not_configured", message: "No Yebeck credentials are stored yet. Save them first, then test the connection." },
-        });
-      }
-      const baseUrl = (process.env.YEBECK_BASE_URL ?? YEBECK_API_BASE_URL).replace(/\/$/, "");
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10_000);
-      try {
-        const resp = await fetch(`${baseUrl}/account-balance`, {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${stored.apiKey}`,
-          },
-          signal: controller.signal,
-        });
-        const ok = resp.status === 200;
-        deps.log("info", "yebeck connection test", { adminId, ok, status: resp.status });
-        return send(res, 200, {
-          ok,
-          environment: yebeckEnv,
-          status: resp.status,
-          message: ok
-            ? "Yebeck accepted the stored credentials."
-            : `Yebeck refused the stored credentials (HTTP ${resp.status}). Check the API key, then save again.`,
-        });
-      } catch (err) {
-        deps.log("warn", "yebeck connection test failed", { adminId, error: String(err) });
-        return send(res, 200, {
-          ok: false,
-          environment: yebeckEnv,
-          status: null,
-          message: "Could not reach Yebeck. Check the network, then try again.",
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-
-    // POST /v1/admin/settings/yebeck/reload — rebuild the
-    // Yebeck adapter from the current credentials (stored or
-    // env) WITHOUT a deploy or restart. Use after saving keys, or
-    // after the adapter package lands, to make the new config live.
-    if (req.method === "POST" && path === "/v1/admin/settings/yebeck/reload") {
-      const denied = guard("*"); if (denied) return true;
-      if (!deps.reloadYebeckProvider) {
-        return send(res, 501, {
-          error: { code: "not_configured", message: "Provider reload is not wired on this server." },
-        });
-      }
-      const result = await deps.reloadYebeckProvider();
-      deps.log("info", "yebeck provider reload", { adminId, ...result });
-      return send(res, 200, { ok: result.registered, ...result, environment: yebeckEnv });
-    }
-
     /* ---- Paystack gateway settings (migration 043) ----
      *
-     * Owner order 2026-12-25: Paystack as a gateway option —
+     * Paystack is the ONLY gateway (owner order, 2026-12-26):
      * direct MoMo push collections, card/bank hosted checkout,
-     * transfer payouts. Keys are admin-set here, encrypted at
-     * rest, masked on read; blank keeps existing; a masked value
-     * sent back is rejected. Mode comes from the secret-key
-     * prefix (sk_test_ / sk_live_). Per-method toggles gate each
-     * leg plainly — a method switched off is disabled, never
+     * transfer payouts. This is the complete gateway panel —
+     * masked keys, webhook URL, per-method toggles, test
+     * connection, reload, and the platform payout limits. Keys
+     * are admin-set here, encrypted at rest, masked on read;
+     * blank keeps existing; a masked value sent back is
+     * rejected. Mode comes from the secret-key prefix
+     * (sk_test_ / sk_live_). Per-method toggles gate each leg
+     * plainly — a method switched off is disabled, never
      * rerouted to another gateway. */
     const paystackBase = deps.callbackBaseUrl
       ?? process.env.CALLBACK_BASE_URL
@@ -1955,6 +1669,7 @@ export async function handleAuthRoutes(
         ? await getPaystackSettings(deps.sql, deps.vault).catch(() => null)
         : null;
       const envToken = process.env.PAYSTACK_CALLBACK_TOKEN ?? "";
+      const limits = await payoutLimits();
       return {
         configured: masked.configured,
         secret_key_masked: masked.secretKeyMasked,
@@ -1968,6 +1683,8 @@ export async function handleAuthRoutes(
         payouts_enabled: masked.payoutsEnabled,
         webhook_url: webhookUrl,
         updated_at: masked.updatedAt,
+        max_disbursement_minor: limits.maxDisbursementMinor,
+        max_withdrawal_minor: limits.maxWithdrawalMinor,
         registered: Boolean(deps.providers?.has("paystack")),
         ingress_token_env_set: envToken.length > 0,
         ingress_token_matches_env: stored ? stored.callbackToken === envToken : null,
@@ -1990,6 +1707,15 @@ export async function handleAuthRoutes(
         });
       }
       const body = await readJson(req);
+      const maxDisbursementMinor = body.max_disbursement_minor !== undefined ? Number(body.max_disbursement_minor) : undefined;
+      const maxWithdrawalMinor = body.max_withdrawal_minor !== undefined ? Number(body.max_withdrawal_minor) : undefined;
+      for (const [field, value] of [["max_disbursement_minor", maxDisbursementMinor], ["max_withdrawal_minor", maxWithdrawalMinor]] as const) {
+        if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+          return send(res, 400, {
+            error: { code: "invalid_input", message: `${field} must be a non-negative integer in minor units (pesewas).` },
+          });
+        }
+      }
       const secretKey = body.secret_key !== undefined ? String(body.secret_key).trim() : undefined;
       const publicKey = body.public_key !== undefined ? String(body.public_key).trim() : undefined;
       const webhookSecret = body.webhook_secret !== undefined ? String(body.webhook_secret).trim() : undefined;
@@ -2011,7 +1737,10 @@ export async function handleAuthRoutes(
         });
       }
       const existing = await getPaystackSettingsMasked(deps.sql);
-      if (!existing.configured && !secretKey) {
+      const togglesOnly = body.momo_enabled !== undefined || body.card_enabled !== undefined
+        || body.bank_enabled !== undefined || body.payouts_enabled !== undefined
+        || maxDisbursementMinor !== undefined || maxWithdrawalMinor !== undefined;
+      if (!existing.configured && !secretKey && !togglesOnly) {
         return send(res, 400, {
           error: {
             code: "invalid_input",
@@ -2034,6 +1763,22 @@ export async function handleAuthRoutes(
         return send(res, 409, {
           error: { code: "migration_required", message: "Paystack settings need database migration 043 (runs automatically on deploy). Redeploy the backend, then try again." },
         });
+      }
+      // Payout limits ride on platform_settings (migration 034).
+      if (maxDisbursementMinor !== undefined || maxWithdrawalMinor !== undefined) {
+        try {
+          if (maxDisbursementMinor !== undefined) {
+            await deps.sql`UPDATE platform_settings SET max_disbursement_minor = ${maxDisbursementMinor}::bigint WHERE id = TRUE`;
+          }
+          if (maxWithdrawalMinor !== undefined) {
+            await deps.sql`UPDATE platform_settings SET max_withdrawal_minor = ${maxWithdrawalMinor}::bigint WHERE id = TRUE`;
+          }
+        } catch (err) {
+          deps.log("warn", "[PM-PAYSTACK] payout limits save failed", { adminId, error: String(err) });
+          return send(res, 409, {
+            error: { code: "migration_required", message: "Payout limits need database migration 034 (runs automatically on deploy). Redeploy the backend, then try again." },
+          });
+        }
       }
       deps.log("info", "[PM-PAYSTACK] settings updated", { adminId });
       // Saving applies the credentials: re-register in place.
@@ -2120,157 +1865,6 @@ export async function handleAuthRoutes(
       } catch (err) {
         return send(res, 200, { ok: false, status: null, message: `Could not reach Paystack: ${String(err)}` });
       }
-    }
-
-    /* ---------------- Auto-sweep (owner order, 2026-11-27) ----------------
-     * Platform money out of the gateway: when the Yebeck available
-     * balance reaches the threshold (default GH₵5,000) the worker
-     * sweeps the FULL balance to an admin-set wallet, rotating
-     * across the admins who set one. No commission, no fee — it is
-     * the platform's own money moving to the admin. The log is
-     * append-only; the wallet config itself is a setting and may
-     * be changed or removed. */
-
-    const sweepWalletJson = (w: {
-      id: string; adminUserId: string; adminName: string;
-      destinationKind: string; accountNumber: string;
-      network: string | null; bankCode: string | null;
-      accountName: string; createdAt: string;
-    }) => ({
-      id: w.id,
-      admin_user_id: w.adminUserId,
-      admin_name: w.adminName,
-      destination_kind: w.destinationKind,
-      account_number: w.accountNumber,
-      network: w.network,
-      bank_code: w.bankCode,
-      account_name: w.accountName,
-      created_at: w.createdAt,
-    });
-
-    if (req.method === "GET" && path === "/v1/admin/settings/sweep") {
-      const denied = guard("*"); if (denied) return true;
-      const repo = new SweepRepo(deps.sql);
-      const threshold = await repo.getThresholdMinor().catch(() => DEFAULT_SWEEP_THRESHOLD_MINOR);
-      const wallets = await repo.listWallets().catch(() => []);
-      return send(res, 200, {
-        threshold_minor: threshold.toString(),
-        wallets: wallets.map(sweepWalletJson),
-      });
-    }
-
-    if (req.method === "PUT" && path === "/v1/admin/settings/sweep") {
-      const denied = guard("*"); if (denied) return true;
-      const body = await readJson(req);
-      const threshold = (body as Record<string, unknown>).threshold_minor;
-      if (typeof threshold !== "number" || !Number.isInteger(threshold) || threshold < 0) {
-        return send(res, 400, { error: { code: "invalid_threshold", message: "threshold_minor must be a non-negative integer (minor units)." } });
-      }
-      const repo = new SweepRepo(deps.sql);
-      try {
-        await repo.setThresholdMinor(BigInt(threshold));
-      } catch {
-        return send(res, 409, { error: { code: "migration_required", message: "Run the 035 auto-sweep migration first." } });
-      }
-      deps.log("info", "sweep threshold set", { adminId, thresholdMinor: threshold });
-      return send(res, 200, { threshold_minor: String(threshold) });
-    }
-
-    if (req.method === "POST" && path === "/v1/admin/settings/sweep/wallet") {
-      const denied = guard("*"); if (denied) return true;
-      const body = await readJson(req) as Record<string, unknown>;
-      const kind = body.destination_kind;
-      const accountNumber = String(body.account_number ?? "").trim();
-      const network = typeof body.network === "string" ? body.network.toUpperCase() : "";
-      const bankCode = typeof body.bank_code === "string" ? body.bank_code.trim() : "";
-      const bad = (code: string, message: string) => send(res, 400, { error: { code, message } });
-      if (kind !== "mobile_money" && kind !== "bank") return bad("invalid_destination", "destination_kind must be 'mobile_money' or 'bank'.");
-      if (!accountNumber) return bad("invalid_destination", "account_number is required.");
-      if (kind === "mobile_money" && network !== "MTN" && network !== "TELECEL" && network !== "AIRTELTIGO") {
-        return bad("invalid_destination", "network must be MTN, TELECEL or AIRTELTIGO.");
-      }
-      if (kind === "bank" && !bankCode) return bad("invalid_destination", "bank_code is required for a bank wallet.");
-      const admin = await deps.admin.findAdminById(adminId);
-      if (!admin) return send(res, 404, { error: { code: "not_found", message: "Admin not found." } });
-      // Verify the wallet against Yebeck where the lookup is wired —
-      // ADVISORY-ONLY (owner order, 2026-11-27, the payout-side
-      // twin of the 4b00f0a collection fix): a lookup that finds no
-      // account, answers without a name, or cannot run NEVER
-      // refuses the save. The verified name replaces the
-      // admin-typed one when it comes back; otherwise the typed
-      // name stands and the sweep's own disbursement is the final
-      // check. The admin must still type a name when the lookup
-      // gives none — the wallet row needs one.
-      let accountName = String(body.account_name ?? "").trim();
-      if (deps.lookupAccountName) {
-        const result = await deps.lookupAccountName(
-          kind === "mobile_money"
-            ? { channel: "mobile_money", msisdn: accountNumber, network: network as 'MTN' | 'TELECEL' | 'AIRTELTIGO' }
-            : { channel: "bank_transfer", bankCode, accountNumber },
-        ).catch(() => null);
-        if (result?.ok) {
-          accountName = result.accountName;
-        } else if (result) {
-          deps.log("warn", "sweep wallet lookup did not verify the destination — saving with the typed name", {
-            adminId, reason: result.reason ?? "unknown", message: result.message,
-          });
-        } else {
-          deps.log("warn", "sweep wallet lookup threw — saving with the typed name", { adminId });
-        }
-      }
-      if (!accountName) {
-        return bad("invalid_destination", "account_name is required when the account cannot be verified.");
-      }
-      const repo = new SweepRepo(deps.sql);
-      try {
-        const wallet = await repo.upsertWallet({
-          adminUserId: adminId,
-          adminName: admin.name,
-          destinationKind: kind,
-          accountNumber,
-          network: kind === "mobile_money" ? network : null,
-          bankCode: kind === "bank" ? bankCode : null,
-          accountName,
-        });
-        deps.log("info", "sweep wallet set", { adminId, adminName: admin.name, kind });
-        return send(res, 200, { wallet: sweepWalletJson(wallet) });
-      } catch {
-        return send(res, 409, { error: { code: "migration_required", message: "Run the 035 auto-sweep migration first." } });
-      }
-    }
-
-    if (req.method === "DELETE" && path === "/v1/admin/settings/sweep/wallet") {
-      const denied = guard("*"); if (denied) return true;
-      const repo = new SweepRepo(deps.sql);
-      const deleted = await repo.deleteWallet(adminId).catch(() => false);
-      deps.log("info", "sweep wallet removed", { adminId, deleted });
-      return send(res, 200, { deleted });
-    }
-
-    if (req.method === "GET" && path === "/v1/admin/sweep-logs") {
-      const denied = guard("payouts.read"); if (denied) return true;
-      const repo = new SweepRepo(deps.sql);
-      const rows = await repo.listSweeps(200).catch(() => []);
-      const totals = await repo.sweepTotals().catch(() => ({ perDay: [], grandTotalMinor: 0n }));
-      return send(res, 200, {
-        data: rows.map((r) => ({
-          id: r.id,
-          amount_minor: r.amountMinor.toString(),
-          admin_user_id: r.adminUserId,
-          admin_name: r.adminName,
-          destination_kind: r.destinationKind,
-          destination_account: r.destinationAccount,
-          destination_network: r.destinationNetwork,
-          destination_bank_code: r.destinationBankCode,
-          yebeck_reference: r.yebeckReference,
-          status: r.status,
-          failure_reason: r.failureReason,
-          created_at: r.createdAt,
-          completed_at: r.completedAt,
-        })),
-        per_day: totals.perDay.map((d) => ({ day: d.day, total_minor: d.totalMinor.toString() })),
-        grand_total_minor: totals.grandTotalMinor.toString(),
-      });
     }
 
     return send(res, 404, { error: { code: "not_found", message: `No such admin endpoint: ${path}` } });

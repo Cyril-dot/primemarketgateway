@@ -32,7 +32,7 @@ import { Mark } from "@/components/ui/Mark";
 /**
  * PrimeMarket Pay documentation shell (v7).
  *
- * Stripe-docs pattern in PrimeMarket red + green: sticky header with
+ * Docs pattern in PrimeMarket red + green: sticky header with
  * honest client-side search over the pages/sections that actually
  * exist, grouped sidebar, an auto-built "On this page" rail (reads
  * the rendered h2/h3 ids, so it can never drift from the content),
@@ -58,7 +58,7 @@ const SECTIONS: NavSection[] = [
   {
     title: "Core",
     links: [
-      { label: "Payments", href: "/docs/payments", blurb: "Payment intents, checkout, verify-number, payouts, refunds" },
+      { label: "Payments", href: "/docs/payments", blurb: "Payment intents, checkout, payouts, refunds" },
       { label: "Webhooks", href: "/docs/webhooks", blurb: "Events, signature verification, retries" },
       { label: "Errors", href: "/docs/errors", blurb: "Every error code and what to tell the customer" },
     ],
@@ -66,7 +66,7 @@ const SECTIONS: NavSection[] = [
   {
     title: "Going live",
     links: [
-      { label: "Testing scenarios", href: "/docs/testing", blurb: "Mock rail triggers, walkthrough, go-live checklist" },
+      { label: "Testing scenarios", href: "/docs/testing", blurb: "Mock test triggers, walkthrough, go-live checklist" },
     ],
   },
 ];
@@ -84,8 +84,7 @@ const SEARCH_INDEX: { label: string; href: string; section: string; keywords: st
   { label: "Rotating a key", href: "/docs/authentication#rotation", section: "Authentication", keywords: "rotate revoke leaked secret" },
   { label: "Create a payment intent", href: "/docs/payments#create", section: "Payments", keywords: "POST payment_intents amount pesewas reference method" },
   { label: "Ghana mobile money", href: "/docs/payments#ghana-example", section: "Payments", keywords: "MTN Telecel AirtelTigo MoMo prompt GHS" },
-  { label: "Handling next_action", href: "/docs/payments#next-action", section: "Payments", keywords: "await_prompt virtual_account redirect submit_otp submit_pin" },
-  { label: "Verify a number before prompting", href: "/docs/payments#verify-number", section: "Payments", keywords: "verify-number account name can_prompt" },
+  { label: "Handling next_action", href: "/docs/payments#next-action", section: "Payments", keywords: "await_prompt redirect submit_otp submit_pin" },
   { label: "Direct checkout — client secret", href: "/docs/payments#checkout", section: "Payments", keywords: "checkout client secret cs momo prompt consent" },
   { label: "Payouts and withdrawals", href: "/docs/payments#payouts", section: "Payments", keywords: "payout account move disburse withdrawal commission" },
   { label: "Refunds", href: "/docs/payments#refunds", section: "Payments", keywords: "refund request status provider_ref" },
@@ -95,7 +94,7 @@ const SEARCH_INDEX: { label: string; href: string; section: string; keywords: st
   { label: "Payment failure codes", href: "/docs/errors#payment", section: "Errors", keywords: "insufficient_funds customer_declined timeout invalid_number" },
   { label: "Request error codes", href: "/docs/errors#request", section: "Errors", keywords: "400 401 402 403 409 410 429 500 502 503 status codes" },
   { label: "The unknown status", href: "/docs/errors#unknown", section: "Errors", keywords: "unknown timeout never re-charge double debit" },
-  { label: "Mock rail triggers", href: "/docs/testing#triggers", section: "Testing", keywords: "reference fail timeout pending reject insufficient test mode" },
+  { label: "Mock test triggers", href: "/docs/testing#triggers", section: "Testing", keywords: "reference fail timeout pending reject insufficient test mode" },
   { label: "Before you go live", href: "/docs/testing#checklist", section: "Testing", keywords: "checklist go live production test payment" },
 ];
 

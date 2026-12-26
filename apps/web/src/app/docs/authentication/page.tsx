@@ -73,13 +73,13 @@ const intent = await res.json();`,
         test keys do <strong>not</strong> work meanwhile, because you cannot create them
         there yet. Once your application is approved and your account is active, create
         your test and live keys from Developers; asking for a live key before approval
-        returns <Code>403 live_not_available</Code>. One honest caveat: the mock rail only
+        returns <Code>403 live_not_available</Code>. One honest caveat: mock test mode only
         loads when an API server boots in test mode — the production API at 
         <Code>https://primemarketgateway.onrender.com</Code> boots live, so there is no mock behaviour on the live URL.
         Run a local server in test mode for mock testing (see Testing scenarios) and
         verify production with a real GH₵1 payment.
       </P>
-      <Pre>{`sk_test_...   test mode — the mock rail, fake money
+      <Pre>{`sk_test_...   test mode — mock payments, fake money
 sk_live_...   real customers, real cedis`}</Pre>
       <P>
         A test key cannot read or write live data. That is enforced in the database rather than by
@@ -97,7 +97,7 @@ sk_live_...   real customers, real cedis`}</Pre>
 
       <Note tone="warn" title="Why this is required rather than optional">
         Your HTTP client retries on timeout by default, and the request most likely to time out is
-        the one that already reached the gateway. Without an idempotency key, that retry is a second
+        the one that already reached Paystack. Without an idempotency key, that retry is a second
         charge on a customer who has already paid.
       </Note>
 

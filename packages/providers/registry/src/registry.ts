@@ -5,10 +5,9 @@
  * and enabled. Adding a gateway is one folder + one registry entry + one config
  * row, and nothing in packages/core changes.
  *
- * Versions register side by side (§19.5). 'nalo@v1' and a future 'nalo@v2' are
- * distinct entries with distinct config rows, and you shift traffic between them
- * by editing `weight` in the database — no deploy, and rollback is the same edit
- * in reverse.
+ * Versions register side by side (§19.5): 'paystack@v1' and a
+ * future 'paystack@v2' are distinct entries. (Paystack is the
+ * only gateway; this engine is not wired into runtime routing.)
  */
 
 import type { PaymentProvider, ProviderFactory, ProviderConfigRow } from '@primemarketpay/providers-contract';
@@ -84,8 +83,9 @@ interface BreakerEntry {
 /**
  * Per provider per network: 5 consecutive failures → open 60s → half-open probe.
  *
- * Scoped per network deliberately. "MTN is down on Nalo" is a routine event in
- * Ghana and should divert only MTN traffic; opening the whole provider would
+ * Scoped per network deliberately. "MTN is down" is a routine
+ * event in Ghana and should divert only MTN traffic; opening
+ * the whole provider would
  * needlessly move Telecel and AirtelTigo charges that were succeeding fine.
  */
 export class CircuitBreaker {

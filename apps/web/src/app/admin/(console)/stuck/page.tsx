@@ -54,7 +54,7 @@ function ageTone(min: number): PillTone {
  * somewhere or it vanishes.
  *
  * There is deliberately no "resolve" button: resolution happens
- * through the worker sweep and the gateway statement, and this
+ * through the worker recheck and the Paystack statement, and this
  * page says so instead of offering an action that does not exist.
  */
 export default function StuckPayments() {
@@ -191,7 +191,7 @@ export default function StuckPayments() {
                     : ""}
                   Customers may have been debited without the merchant being credited.
                   Last payment credited: {lastCredited}
-                  {s.lastSettlementAt ? " — if that predates the fix, the sweep has credited nothing since." : "."}
+                  {s.lastSettlementAt ? " — if that predates the fix, the recheck has credited nothing since." : "."}
                 </p>
               </div>
               {demo && <DemoTag />}
@@ -272,7 +272,7 @@ export default function StuckPayments() {
                       </div>
                       <p className="font-semibold text-[0.95rem] text-[#0C1210] mt-2">{c.merchantName}</p>
                       <p className="type-mono text-[0.74rem] text-[#5B6B61] mt-0.5 break-all">
-                        {c.publicId} · {c.providerKey ?? "no provider"} ·{" "}
+                        {c.publicId} · {c.providerKey ? (c.providerKey === "paystack" ? "Paystack" : `${c.providerKey} (historical)`) : "no gateway recorded"} ·{" "}
                         {c.hasRef ? "provider reference on file" : "no provider reference"}
                       </p>
                       <p className="type-mono text-[0.72rem] text-[#7A8A80] mt-0.5">
@@ -296,8 +296,8 @@ export default function StuckPayments() {
           )}
 
           <p className="text-[0.84rem] text-[#5B6B61] max-w-[72ch] leading-relaxed">
-            No resolve button lives here on purpose: stuck charges clear through the worker sweep
-            once the provider answers, and manual-review items clear against the gateway statement.
+            No resolve button lives here on purpose: stuck charges clear through the worker recheck
+            once Paystack answers, and manual-review items clear against the Paystack statement.
             Re-charging a customer from this page would risk a double debit.
           </p>
         </>

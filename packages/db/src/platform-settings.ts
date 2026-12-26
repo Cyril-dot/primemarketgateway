@@ -1,36 +1,34 @@
 /**
- * Platform gateway settings — the active-gateway toggle and the
- * per-rail send-fee schedule (owner order, 2026-10-19; migration 027).
+ * Platform gateway settings — Paystack is the only gateway
+ * (owner order, 2026-12-26; migration 046).
  *
- * THE TOGGLE. `platform_settings.active_gateway` names the gateway
- * that carries NEW traffic. The routing rule, applied at charge
- * creation and at payout dispatch, is:
+ * Every other gateway was removed. The stored selector columns
+ * (active_gateway / card_gateway / bank_gateway) are kept for
+ * schema compatibility, but they no longer choose anything:
+ * every read HEALS whatever value is stored — an old selection,
+ * NULL, or an unreadable row — to 'paystack'. No manual SQL is
+ * needed and an old payload naming a removed gateway can never
+ * crash routing or resurrect that gateway. Migration 046 also
+ * rewrites the stored values and narrows the constraints, but
+ * the code heal below does not depend on it having run.
  *
- *   1. a pin wins (per-merchant provider pin / a payout row's
- *      recorded provider),
- *   2. else the active gateway, when that provider is registered,
- *   3. else the configured default provider.
+ * Method availability is NOT decided here any more: it is the
+ * Paystack per-method toggles (paystack_settings), the
+ * per-merchant method flags, and whether Paystack is configured
+ * at all. When Paystack is not configured the method is plainly
+ * disabled — there is no other gateway to substitute.
  *
- * In-flight work is never rerouted by a flip: charges and payouts
- * resolve through the provider recorded on their own rows.
+ * Historical rows keep their original provider labels (payouts,
+ * provider_attempts, ledger entries). Those labels are rendering
+ * / accounting data only; new traffic always routes to Paystack,
+ * and a historical payout pinned to a removed provider is never
+ * silently re-sent through Paystack (see payout-dispatcher).
  *
- * Reads FAIL SOFT: before migration 027 runs (or if the settings row
- * is unreachable) getActiveGateway returns null and routing falls
- * back to the default provider — exactly today's behaviour.
- *
- * THE SEND FEE. Sending money on the MojoPay rail costs the platform
- * a settlement skim when funds move from the collection wallet into
- * the payout pot (proven live 2026-10-19: ₵11.00 moved, ₵10.90
- * landed — 1% taken on the portion still in T+1 hold, released funds
- * free). The owner ordered that cost passed through, not absorbed —
- * and (correction, 2026-10-20, after the on-top model blocked a
- * merchant holding exactly the amount he wanted to send) DEDUCTED
- * FROM the sent amount: the funding account is debited exactly the
- * entered amount and the recipient receives amount − fee. The rate
- * is MOJOPAY_MOVE_FEE_BPS (default 100 = 1%), applied to the sent
- * amount, floored to the pesewa. Since 2026-10-25 the BluPay rail
- * carries the same 1% as a hard-coded in-ledger send fee
- * (BLUPAY_SEND_FEE_BPS), so both rails deduct it from the send.
+ * THE SEND FEE. Paystack transfer fees are provider-reported at
+ * settlement, never pre-deducted from the sent amount, so the
+ * in-ledger send-fee schedule is 0 for every provider key.
+ * Historical payout rows that already carry a stamped
+ * provider_fee_minor keep that stamp untouched.
  */
 
 import type { NeonQueryFunction } from '@neondatabase/serverless';
@@ -42,25 +40,19 @@ import {
 } from './payments-repo.js';
 
 
-export type GatewayKey = 'blupay' | 'mojopay' | 'yebeck' | 'paystack';
+export type GatewayKey = 'paystack';
 
 type Sql = NeonQueryFunction<false, false>;
 
 /**
- * The platform_settings.active_gateway value, or null when the column
- * does not exist yet (pre-migration 027), the row is missing, or the
- * read fails for any reason. Callers treat null as "no toggle set".
+ * The active gateway: always 'paystack'. The stored value is
+ * deliberately not consulted for routing — a saved selection
+ * naming a removed gateway heals to Paystack on read, and a
+ * missing column/row or a failed read heals the same way. The
+ * `sql` parameter is kept so existing call sites do not change.
  */
-export async function getActiveGateway(sql: Sql): Promise<GatewayKey | null> {
-  try {
-    const rows = (await sql`
-      SELECT active_gateway FROM platform_settings WHERE id = TRUE
-    `) as unknown as Array<{ active_gateway: string | null }>;
-    const value = rows[0]?.active_gateway;
-    return value === 'blupay' || value === 'mojopay' || value === 'yebeck' || value === 'paystack' ? value : null;
-  } catch {
-    return null;
-  }
+export async function getActiveGateway(_sql: Sql): Promise<GatewayKey> {
+  return 'paystack';
 }
 
 /**
@@ -118,94 +110,64 @@ export async function payoutsPaused(sql: Sql): Promise<boolean> {
 }
 
 /**
- * The routing rule as a pure function, so every seam (charge
- * creation, payout dispatch, refund send, admin reporting) resolves
- * the same way and the rule is unit-testable without a database.
+ * The routing rule as a pure function. Paystack is the only
+ * gateway, so new traffic always resolves to 'paystack' —
+ * whatever pin, stored selection, default, or registration
+ * state an old caller passes in. The parameters are kept so
+ * existing call sites do not change.
+ *
+ * NOTE: this is for NEW routing only. A historical payout row
+ * pinned to a removed provider must not be re-sent through
+ * Paystack; the dispatcher checks the recorded pin before it
+ * ever consults this resolver, and parks such rows visibly.
  */
-export function resolveGatewayKey(input: {
-  /** A recorded/per-merchant pin. Always wins when set. */
+export function resolveGatewayKey(_input: {
+  /** Legacy pin input — ignored for new routing. */
   pin?: string | null;
-  /** The toggle value (null = unset / pre-migration). */
+  /** Legacy stored selection — healed to Paystack. */
   activeGateway?: string | null;
-  /** Whether a provider key is registered + enabled in this process. */
+  /** Legacy registration probe — ignored. */
   isRegistered: (key: string) => boolean;
-  /** The configured default (today: blupay). */
+  /** Legacy configured default — ignored. */
   defaultKey: string;
-}): string {
-  if (input.pin) return input.pin;
-  if (input.activeGateway && input.isRegistered(input.activeGateway)) return input.activeGateway;
-  return input.defaultKey;
+}): GatewayKey {
+  return 'paystack';
 }
 
 /* ------------------------------------------------------------------ *
  * Provider send fees
  * ------------------------------------------------------------------ */
 
-/** Default MojoPay move-fee rate: 100bps = 1% of the sent amount (owner order 2026-11-04: remove the 0.5% added 2026-10-25, back from 1.5% to 1%). */
-export const MOJOPAY_MOVE_FEE_DEFAULT_BPS = 100;
-
-/** MOJOPAY_MOVE_FEE_BPS from the environment, defaulting to 100. */
-export function mojopayMoveFeeBps(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.MOJOPAY_MOVE_FEE_BPS;
-  if (raw === undefined || raw.trim() === '') return MOJOPAY_MOVE_FEE_DEFAULT_BPS;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 0) return MOJOPAY_MOVE_FEE_DEFAULT_BPS;
-  return Math.min(parsed, 10_000);
-}
-
-/** BluPay send-fee rate: 100bps = 1% of the sent amount, HARD-CODED
- * (owner order 2026-11-04: remove the 0.5% added 2026-10-25, back
- * from 1.5% to 1% — same as the MojoPay rail, so both rails deduct
- * the send fee from what the recipient receives).
- * Deliberately NOT env-driven: no environment value changes it.
- * BluPay's wallet-side billing (amount + fee, outside this ledger)
- * is a separate provider arrangement and is unchanged by this. */
-export const BLUPAY_SEND_FEE_BPS = 100;
-
 /**
- * The send fee, in basis points of the sent amount, for a provider.
- * Both rails now carry a pass-through fee deducted from the amount
- * the provider is told to send: MojoPay at MOJOPAY_MOVE_FEE_BPS
- * (default 1%), BluPay at the hard-coded 1% above. This function
- * only prices it; the deduction lives in the dispatcher and the
- * ledger settlement rules.
+ * The in-ledger send fee, in basis points of the sent amount.
+ * Always 0: Paystack's transfer fee is provider-reported at
+ * settlement and is never pre-deducted from the amount the
+ * recipient receives. Kept as a function so quote/dispatch
+ * call sites keep one pricing seam.
  */
-export function sendFeeBpsForProvider(providerKey: string, env: NodeJS.ProcessEnv = process.env): number {
-  if (providerKey === 'mojopay') return mojopayMoveFeeBps(env);
-  if (providerKey === 'blupay') return BLUPAY_SEND_FEE_BPS;
+export function sendFeeBpsForProvider(_providerKey: string, _env: NodeJS.ProcessEnv = process.env): number {
   return 0;
 }
 
-/** The send fee in minor units for a given sent amount (floored, like every fee here). */
-export function providerSendFeeMinor(sentMinor: bigint, providerKey: string, env: NodeJS.ProcessEnv = process.env): bigint {
-  const bps = sendFeeBpsForProvider(providerKey, env);
-  if (bps <= 0 || sentMinor <= 0n) return 0n;
-  return (sentMinor * BigInt(bps)) / 10_000n;
+/** The send fee in minor units for a given sent amount — always 0 (see above). */
+export function providerSendFeeMinor(_sentMinor: bigint, _providerKey: string, _env: NodeJS.ProcessEnv = process.env): bigint {
+  return 0n;
 }
 
 /**
- * Per-method gateway selectors (migration 043): which gateway
- * carries card and bank collections. MoMo rides active_gateway.
- * NULL means the method is not enabled — checkout says so plainly
- * and never substitutes another gateway. Fail soft pre-migration.
+ * Per-method gateway selectors (migration 043 columns). Card and
+ * bank both ride Paystack now; a stored NULL or any other legacy
+ * value heals to 'paystack' on read. Whether the method is
+ * actually offered is decided by the Paystack toggles, the
+ * per-merchant method flags, and Paystack being configured.
  */
 export interface MethodGateways {
-  cardGateway: GatewayKey | null;
-  bankGateway: GatewayKey | null;
+  cardGateway: GatewayKey;
+  bankGateway: GatewayKey;
 }
 
-export async function getMethodGateways(sql: Sql): Promise<MethodGateways> {
-  try {
-    const rows = (await sql`
-      SELECT card_gateway, bank_gateway FROM platform_settings WHERE id = TRUE
-    `) as unknown as Array<{ card_gateway: string | null; bank_gateway: string | null }>;
-    const row = rows[0];
-    const pick = (v: string | null | undefined): GatewayKey | null =>
-      v === 'paystack' ? 'paystack' : null;
-    return { cardGateway: pick(row?.card_gateway), bankGateway: pick(row?.bank_gateway) };
-  } catch {
-    return { cardGateway: null, bankGateway: null };
-  }
+export async function getMethodGateways(_sql: Sql): Promise<MethodGateways> {
+  return { cardGateway: 'paystack', bankGateway: 'paystack' };
 }
 
 /* ------------------------------------------------------------------ *

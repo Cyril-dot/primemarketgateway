@@ -107,21 +107,11 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const CURRENCY_SYMBOLS: Record<string, string> = {
   GHS: "GH\u20B5",
-  NGN: "\u20A6",
 };
 
 /**
- * Minor units to a display string.
- *
- * 2026 Nigeria expansion: this used to hardcode "GH₵" regardless of what
- * was actually being displayed — harmless while every balance was GHS,
- * but now that merchants can hold NGN too it would have shown a Nigerian
- * merchant's naira balance with a cedi sign, which is the kind of thing
- * that gets a support ticket titled "why does it say GHS, I sell in
- * Lagos". Kept the name `ghs` for now since every existing call site
- * passes only an amount — changing the signature to require a currency
- * argument everywhere would be a much bigger diff than this fix needs to make.
- * New code should prefer `formatMoney(minor, currency)` below.
+ * Minor units to a display string. Ghana cedi only; the currency
+ * argument is kept so call sites stay explicit.
  */
 export function ghs(minor: string | number | bigint): string {
   return formatMoney(minor, "GHS");

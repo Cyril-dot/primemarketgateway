@@ -22,7 +22,7 @@ export default function Errors() {
           [<Pill key="d" tone="amber">404 / 405 / 410 / 413</Pill>, "The resource", "Not found (or not yours), wrong method, expired checkout, or body too large."],
           [<Pill key="e" tone="amber">409</Pill>, "Conflict", "Idempotency-key reuse, a request still in flight, a duplicate reference, or a prompt already waiting."],
           [<Pill key="f" tone="red">429</Pill>, "Phone / link guard", "A number blockaded after repeated failures, a payment already in flight, or a payment-link per-IP limit. There is no per-key rate limit."],
-          [<Pill key="g" tone="red">500 / 501 / 502 / 503</Pill>, "Our side / gateway", "Retry 5xx with backoff and jitter. Quote the request_id from a 500 to support."],
+          [<Pill key="g" tone="red">500 / 501 / 502 / 503</Pill>, "Our side / Paystack", "Retry 5xx with backoff and jitter. Quote the request_id from a 500 to support."],
         ]}
       />
 
@@ -35,7 +35,7 @@ export default function Errors() {
 }`}</Pre>
 
       <H2 id="payment">Payment failures</H2>
-      <P>These reach you in the webhook when a charge resolves. (On rails that initiate at create, they can also arrive as a 402 on create — the direct-prompt Ghana rails defer initiation, so there they only ever arrive through the webhook.)</P>
+      <P>These reach you in the webhook when a charge resolves. MoMo initiation is deferred to the checkout consent tap, so these arrive through the webhook, not as a 402 on create.</P>
       <Table
         head={["Code", "Cause", "What to tell the customer"]}
         rows={[
@@ -45,9 +45,9 @@ export default function Errors() {
           [<Code key="d">invalid_number</Code>, "Not a valid or registered MSISDN.", "Check the number."],
           [<Code key="e">wrong_network</Code>, "The number is not on that network.", "Pick the right network."],
           [<Code key="f">limit_exceeded</Code>, "MNO wallet or transaction cap.", "Try a smaller amount."],
-          [<Code key="g">provider_unavailable</Code>, "Gateway or MNO down.", "Try again shortly."],
-          [<Code key="h">validation_rejected</Code>, "The gateway rejected the request as invalid.", "Check the number and amount, then retry."],
-          [<Code key="i">payment_failed</Code>, "The gateway failed without a more specific reason.", "Try again shortly."],
+          [<Code key="g">provider_unavailable</Code>, "Paystack or MNO down.", "Try again shortly."],
+          [<Code key="h">validation_rejected</Code>, "Paystack rejected the request as invalid.", "Check the number and amount, then retry."],
+          [<Code key="i">payment_failed</Code>, "Paystack failed without a more specific reason.", "Try again shortly."],
         ]}
       />
 
@@ -67,7 +67,7 @@ export default function Errors() {
           ["400", <Code key="j">amount_above_maximum</Code>, "A single deposit cannot exceed 5,000.00 in the charge currency."],
           ["400", <Code key="b">idempotency_key_required</Code>, "Every mutating request needs one."],
           ["400", <Code key="b2">invalid_json</Code>, "The request body is not valid JSON."],
-          ["400", <Code key="b3">phone_required</Code>, "The account check or the prompt needs a phone number — send one, or create the intent with one."],
+          ["400", <Code key="b3">phone_required</Code>, "The prompt needs a phone number — send one, or create the intent with one."],
           ["400", <Code key="b4">invalid_network</Code>, "Network must be MTN, TELECEL or AIRTELTIGO."],
           ["401", <Code key="c">missing</Code>, "No Authorization header."],
           ["401", <Code key="c2">malformed</Code>, "The key is not in the sk_/pk_ + test/live + 40-character form."],
@@ -86,9 +86,7 @@ export default function Errors() {
           ["429", <Code key="i">number_blocked</Code>, <span key="2">This number is blockaded after 5 failed payment initiations in a row — 1 hour the first time, 24 hours after that. Wait it out.</span>],
           ["429", <Code key="i2">payment_in_progress</Code>, "A payment for this number is already in flight. Wait for it to resolve."],
           ["500", <Code key="i3">internal_error</Code>, <span key="3">Something went wrong on our side. The response carries a <Code>request_id</Code> — quote it to support; it matches the same id on the server log line.</span>],
-          ["502", <Code key="i4">verification_unavailable</Code>, "Number verification could not run. Try again later — do not send the prompt until verification approves it."],
-          ["503", <Code key="i5">yebeck_unavailable</Code>, "Yebeck is not configured, or is not the active gateway."],
-          ["503", <Code key="i6">gateway_unavailable</Code>, "The selected gateway is not available — not enabled, keys not saved, or switched off. The message names which; no other gateway is substituted."],
+          ["503", <Code key="i6">gateway_unavailable</Code>, "Paystack is not available for that method — not enabled, keys not saved, or switched off. The message names which; no other gateway is substituted."],
         ]}
       />
 
@@ -96,14 +94,13 @@ export default function Errors() {
       <Table
         head={["Status", "Code", "Meaning"]}
         rows={[
-          ["400", <Code key="a">unsupported_currency</Code>, "Only GHS and NGN are supported."],
+          ["400", <Code key="a">unsupported_currency</Code>, "Only GHS is supported."],
           ["400", <Code key="b">reference_required</Code>, "reference is missing."],
-          ["400", <Code key="c">invalid_method</Code>, "method is not one of mobile_money, card, bank_transfer, ussd."],
-          ["400", <Code key="d">invalid_method_for_currency</Code>, "e.g. mobile_money with NGN, or ussd with GHS. (GHS bank_transfer is valid when Paystack is selected for bank.)"],
+          ["400", <Code key="c">invalid_method</Code>, "method is not one of mobile_money, card, bank_transfer."],
+          ["400", <Code key="d">invalid_method_for_currency</Code>, "That method is not available for the currency. (GHS bank_transfer is valid when bank checkout is enabled.)"],
           ["400", <Code key="e">customer_phone_required</Code>, "mobile_money needs customer.phone."],
-          ["400", <Code key="f">bank_code_required</Code>, "ussd needs bank_code."],
           ["400", <Code key="g">invalid_phone</Code>, "Not a valid MoMo number."],
-          ["400", <Code key="h">invalid_country</Code>, "GET /v1/banks needs country=GH or NG."],
+          ["400", <Code key="h">invalid_country</Code>, "GET /v1/banks needs country=GH."],
           ["400", <Code key="i">invalid_input</Code>, "Refund request missing provider reference or phone."],
           ["404", <Code key="j">not_found</Code>, "No such intent, link, refund or endpoint — or it belongs to another merchant."],
           ["404", <Code key="k">refund_not_matched</Code>, "No succeeded payment matches that reference and number."],
@@ -112,21 +109,18 @@ export default function Errors() {
           ["413", <Code key="n">payload_too_large</Code>, "Body over the limit."],
           ["429", <Code key="o">rate_limited</Code>, "A payment-link public route over its per-IP limit (120/min read, 12/min pay)."],
           ["501", <Code key="p">not_configured</Code>, "The feature is not configured on this deployment."],
-          ["501", <Code key="q">not_supported</Code>, "The selected gateway does not support that call — e.g. GET /v1/banks?country=NG while no Nigeria gateway is live. No other gateway is substituted."],
-          ["501", <Code key="q2">number_verification_unavailable</Code>, "Number verification is not configured for the active gateway."],
-          ["400", <Code key="q3">invalid_body</Code>, "Verify-number body is not valid JSON."],
+          ["501", <Code key="q">not_supported</Code>, "That call is not supported. No other gateway is substituted."],
           ["400", <Code key="q4">otp_required</Code>, "Validate called without an otp."],
           ["400", <span key="q5"><Code>url_required</Code> / <Code>https_required</Code></span>, "Webhook endpoint registration without a URL, or with a non-HTTPS URL (http://localhost is accepted in test mode only)."],
           ["400", <Code key="q7">endpoint_rejected</Code>, "The webhook endpoint could not be registered; the message says why."],
-          ["502", <Code key="s">gateway_error</Code>, "The gateway answered with an error."],
+          ["502", <Code key="s">gateway_error</Code>, "Paystack answered with an error."],
           ["400", <Code key="u">amount_too_small</Code>, "Payout move too small to cover the fee."],
           ["400", <Code key="v">insufficient_balance</Code>, "More than the main balance."],
           ["400", <Code key="w">insufficient_payout_balance</Code>, "More than the payout account holds."],
-          ["400", <Code key="w2">insufficient_float</Code>, "The gateway float cannot cover the net this admin withdrawal would send. Nothing was sent."],
-          ["503", <Code key="w3">float_unavailable</Code>, "The Yebeck float balance could not be read. Nothing was sent."],
-          ["503", <Code key="w4">balance_unavailable</Code>, "The active gateway float balance could not be read. Try again — no figure is shown."],
+          ["400", <Code key="w2">insufficient_float</Code>, "The Paystack balance cannot cover this payout. Nothing was sent."],
+          ["503", <Code key="w4">balance_unavailable</Code>, "The Paystack balance could not be read. Try again — no figure is shown."],
           ["400", <Code key="x">amount_too_large</Code>, "One withdrawal above GH₵10,000."],
-          ["400", <Code key="y">destination_required</Code>, "A destination number (and name, on rails that do not verify) is required."],
+          ["400", <Code key="y">destination_required</Code>, "A destination number and account name are required."],
           ["400", <Code key="z">no_previous_destination</Code>, "use_last_destination with no previous disbursement."],
           ["400", <Code key="z2">move_failed</Code>, "The payout move could not be completed. No money moved."],
           ["403", <Code key="z3">withdrawals_disabled</Code>, "Movements are paused platform-wide."],
@@ -141,7 +135,7 @@ export default function Errors() {
 
       <H2 id="unknown">The unknown status</H2>
       <Note tone="danger" title="Not an error. Do not treat it as one.">
-        <Code>unknown</Code> means a gateway went quiet mid-charge. The customer may or may not have
+        <Code>unknown</Code> means Paystack went quiet mid-charge. The customer may or may not have
         been debited. We poll until we know, and if it is still unclear after a day a person
         investigates it.
         <br />

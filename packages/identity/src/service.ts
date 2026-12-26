@@ -323,7 +323,8 @@ export async function listApiKeysForDisplay(repo: IdentityRepo, merchantId: stri
  * Screen 5 — gateway connections
  * ------------------------------------------------------------------ */
 
-const KNOWN_PROVIDERS = ['nalo', 'flutterwave', 'expresspay'] as const;
+// Paystack is the only gateway (2026-12-26).
+const KNOWN_PROVIDERS = ['paystack'] as const;
 
 /**
  * Connect a gateway, in one of two models.

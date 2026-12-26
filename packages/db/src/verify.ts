@@ -96,14 +96,14 @@ export async function verify(databaseUrl: string): Promise<number> {
     primemarketpayFeeMinor: 1_950n,
     gatewayFeeMinor: 1_500n,
     reserveMinor: 5_000n,
-    providerKey: 'nalo',
+    providerKey: 'paystack',
   });
 
   // Snapshot before writing, so every assertion below is a delta.
   const payableBefore = await repo.balance({ code: ACCOUNT_CODES.MERCHANT_PAYABLE, merchantId: TEST_MERCHANT_ID, currency: 'GHS', mode: 'test' });
   const reserveBefore = await repo.balance({ code: ACCOUNT_CODES.MERCHANT_RESERVE, merchantId: TEST_MERCHANT_ID, currency: 'GHS', mode: 'test' });
   const revenueBefore = await repo.balance({ code: ACCOUNT_CODES.FEE_REVENUE, currency: 'GHS', mode: 'test' });
-  const floatBefore = await repo.balance({ code: ACCOUNT_CODES.GATEWAY_FLOAT, scope: 'nalo', currency: 'GHS', mode: 'test' });
+  const floatBefore = await repo.balance({ code: ACCOUNT_CODES.GATEWAY_FLOAT, scope: 'paystack', currency: 'GHS', mode: 'test' });
 
   const first = await repo.writeEntry(entry);
   check('entry written', first.written === true, TEST_CHARGE_ID);
@@ -113,12 +113,12 @@ export async function verify(databaseUrl: string): Promise<number> {
   const payable = await repo.balance({ code: ACCOUNT_CODES.MERCHANT_PAYABLE, merchantId: TEST_MERCHANT_ID, currency: 'GHS', mode: 'test' });
   const reserve = await repo.balance({ code: ACCOUNT_CODES.MERCHANT_RESERVE, merchantId: TEST_MERCHANT_ID, currency: 'GHS', mode: 'test' });
   const revenue = await repo.balance({ code: ACCOUNT_CODES.FEE_REVENUE, currency: 'GHS', mode: 'test' });
-  const float = await repo.balance({ code: ACCOUNT_CODES.GATEWAY_FLOAT, scope: 'nalo', currency: 'GHS', mode: 'test' });
+  const float = await repo.balance({ code: ACCOUNT_CODES.GATEWAY_FLOAT, scope: 'paystack', currency: 'GHS', mode: 'test' });
 
   console.log(`  merchant_payable   ${fmt(payable)}`);
   console.log(`  merchant_reserve   ${fmt(reserve)}`);
   console.log(`  fee_revenue        ${fmt(revenue)}`);
-  console.log(`  gateway_float:nalo ${fmt(float)}`);
+  console.log(`  gateway_float:paystack ${fmt(float)}`);
   console.log('');
 
   // Deltas from THIS run's entry, not absolutes. GHS 1,000 gross, less a
@@ -171,7 +171,7 @@ export async function verify(databaseUrl: string): Promise<number> {
   let negativeBlocked = false;
   try {
     // Paying out more than this merchant has earned.
-    await repo.writeEntry(payoutInitiated({ ...ctx, payoutId: `po_verify_${randomUUID().slice(0, 8)}`, amountMinor: 99_999_999n, providerKey: 'nalo' }));
+    await repo.writeEntry(payoutInitiated({ ...ctx, payoutId: `po_verify_${randomUUID().slice(0, 8)}`, amountMinor: 99_999_999n, providerKey: 'paystack' }));
   } catch (err) {
     negativeBlocked = /would go negative/.test(String(err));
   }

@@ -60,7 +60,7 @@ function payoutHarness(opts: {
   const strikeState = new Map<string, { code: string | null; count: number }>();
   let call = 0;
   const provider = {
-    key: 'yebeck',
+    key: 'paystack',
     capabilities: opts.providerCapabilities ?? { collections: true, payouts: true },
     async initiatePayout(req: { payoutId: string }) {
       attempted.push(req.payoutId);
@@ -80,7 +80,7 @@ function payoutHarness(opts: {
     currency: 'GHS',
     source: 'payout_account' as const,
     destination: { kind: 'mobile_money' as const, accountNumber: '0244000000', accountName: 'Ama', bankCode: null, network: 'MTN' },
-    providerKey: 'yebeck',
+    providerKey: 'paystack',
     providerFeeMinor: null,
     dispatchAttempts: 0,
   };
@@ -120,9 +120,9 @@ function payoutHarness(opts: {
   const dispatcher = new PayoutDispatcher({
     payouts: payouts as never,
     ledger: ledger as never,
-    providers: new Map([['yebeck', provider as never]]),
+    providers: new Map([['paystack', provider as never]]),
     mode: 'live',
-    defaultProviderKey: 'yebeck',
+    defaultProviderKey: 'paystack',
     dispatchIntervalMs: 10,
     sleep: async () => {},
     log: () => {},
@@ -132,7 +132,7 @@ function payoutHarness(opts: {
 
 test('dispatcher: a terminal refusal is strike 1 — payout stays approved, nothing is failed, no ledger entry', async () => {
   const h = payoutHarness({
-    script: [{ ok: false, error: { code: 'VALIDATION_REJECTED', message: 'Yebeck payout rejected (HTTP 422): no such account' } }],
+    script: [{ ok: false, error: { code: 'VALIDATION_REJECTED', message: 'Paystack payout rejected (HTTP 422): no such account' } }],
   });
   const outcome = await h.dispatcher.dispatchOne(h.due[0]);
   assert.equal(outcome.kind, 'failed');
@@ -144,7 +144,7 @@ test('dispatcher: a terminal refusal is strike 1 — payout stays approved, noth
 
 test('dispatcher: the same error on the next sweep is strike 2 — payout marked failed with the reason', async () => {
   const h = payoutHarness({
-    script: [{ ok: false, error: { code: 'VALIDATION_REJECTED', message: 'Yebeck payout rejected (HTTP 422): no such account' } }],
+    script: [{ ok: false, error: { code: 'VALIDATION_REJECTED', message: 'Paystack payout rejected (HTTP 422): no such account' } }],
   });
   await h.dispatcher.dispatchOne(h.due[0]);
   const outcome = await h.dispatcher.dispatchOne(h.due[0]);
@@ -173,7 +173,7 @@ test('dispatcher: a different error on the second sweep resets the count — no 
 
 test('dispatcher: insufficient float is a terminal strike — it fails on the second sweep, not the first', async () => {
   const h = payoutHarness({
-    script: [{ ok: false, error: { code: 'INSUFFICIENT_FUNDS', message: 'Yebeck payout rejected: insufficient funds' } }],
+    script: [{ ok: false, error: { code: 'INSUFFICIENT_FUNDS', message: 'Paystack payout rejected: insufficient funds' } }],
   });
   await h.dispatcher.dispatchOne(h.due[0]);
   assert.deepEqual(h.failedBeforeDispatch, []);
@@ -183,17 +183,17 @@ test('dispatcher: insufficient float is a terminal strike — it fails on the se
 
 test('dispatcher: a 2xx that reports the disbursement itself failed is terminal — two strikes, then failed', async () => {
   const h = payoutHarness({
-    script: [{ ok: false, error: { code: 'PROVIDER_ERROR', message: 'Yebeck reported the payout as failed at initiation: recipient blocked', httpStatus: 200 } }],
+    script: [{ ok: false, error: { code: 'PROVIDER_ERROR', message: 'Paystack reported the payout as failed at initiation: recipient blocked', httpStatus: 200 } }],
   });
   await h.dispatcher.dispatchOne(h.due[0]);
   assert.deepEqual(h.failedBeforeDispatch, [], 'strike 1');
   await h.dispatcher.dispatchOne(h.due[0]);
-  assert.equal(h.failedBeforeDispatch.length, 1, 'strike 2 — Yebeck said the disbursement failed, so it is failed');
+  assert.equal(h.failedBeforeDispatch.length, 1, 'strike 2 — Paystack said the disbursement failed, so it is failed');
 });
 
 test('dispatcher: a timeout (AMBIGUOUS) is not an error for this rule — unknown, never failed, no strike', async () => {
   const h = payoutHarness({
-    script: [{ ok: false, error: { code: 'AMBIGUOUS', message: 'yebeck timed out after 10000ms on yebeck.payout. Money may have moved — query status, never re-issue.' } }],
+    script: [{ ok: false, error: { code: 'AMBIGUOUS', message: 'paystack timed out after 10000ms on paystack.payout. Money may have moved — query status, never re-issue.' } }],
   });
   const outcome = await h.dispatcher.dispatchOne(h.due[0]);
   assert.equal(outcome.kind, 'unknown');
@@ -219,7 +219,7 @@ test('dispatcher: a duplicate reference is ambiguous, not a failure — unknown,
 
 test('dispatcher: an unmapped provider error is ambiguous — unknown, never failed, no strike', async () => {
   const h = payoutHarness({
-    script: [{ ok: false, error: { code: 'PROVIDER_ERROR', message: 'Yebeck payout rejected (HTTP 402): unexpected', httpStatus: 402 } }],
+    script: [{ ok: false, error: { code: 'PROVIDER_ERROR', message: 'Paystack payout rejected (HTTP 402): unexpected', httpStatus: 402 } }],
   });
   const outcome = await h.dispatcher.dispatchOne(h.due[0]);
   assert.equal(outcome.kind, 'unknown');
@@ -229,7 +229,7 @@ test('dispatcher: an unmapped provider error is ambiguous — unknown, never fai
 
 test('dispatcher: a 5xx accrues no strike — it defers and retries', async () => {
   const h = payoutHarness({
-    script: [{ ok: false, error: { code: 'PROVIDER_UNAVAILABLE', message: 'yebeck unreachable on yebeck.payout: socket hangup' } }],
+    script: [{ ok: false, error: { code: 'PROVIDER_UNAVAILABLE', message: 'paystack unreachable on paystack.payout: socket hangup' } }],
   });
   const outcome = await h.dispatcher.dispatchOne(h.due[0]);
   assert.equal(outcome.kind, 'failed');

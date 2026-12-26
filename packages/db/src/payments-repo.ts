@@ -442,12 +442,10 @@ export class PaymentsRepo {
    * Record what the provider will deduct from this charge before
    * settling to us (migration 027: charges.provider_fee_minor).
    *
-   * Written at initiation from the provider's own response — MojoPay
-   * states merchant_settlement_amount on the collection, so the
-   * deduction is a fact, not a formula. BluPay states nothing at
-   * initiation, so its charges never call this and keep provider_fee
-   * NULL; admin gross reporting falls back to BluPay's exact 2%
-   * per-charge formula for NULL rows.
+   * Written at initiation when the provider states its deduction
+   * in its own response, so the figure is a fact, not a formula.
+   * Paystack states nothing at initiation, so its charges keep
+   * provider_fee NULL; historical rows keep whatever was stamped.
    */
   async recordChargeProviderFee(chargeId: string, feeDeductionMinor: bigint): Promise<void> {
     await this.sql`
@@ -533,16 +531,16 @@ export class PaymentsRepo {
     metadata?: Record<string, unknown>;
     /**
      * Set ONLY when the caller defers provider initiation to a
-     * later step (Yebeck, 2026-11-27): the intent + charge are
+     * later step (direct MoMo, 2026-11-27): the intent + charge are
      * born 'created' with no next_action and NO provider_attempts
      * row — there is no attempt yet to record, and a row claiming
      * outcome 'ok' before any provider call would be false
-     * evidence. The initiating steps (POST /yebeck, then POST /momo) write the
-     * attempt row + next_action when it actually calls the
-     * provider, and moves the charge to requires_action. Every
-     * other provider omits this and keeps the old behaviour
-     * (born 'requires_action' with the attempt row, initiation
-     * at creation).
+     * evidence. The initiating steps (POST /momo-verify, then
+     * POST /momo) write the attempt row + next_action when they
+     * actually call the provider, and move the charge to
+     * requires_action. Hosted card/bank omits this (born
+     * 'requires_action' with the attempt row, initiation at
+     * creation).
      */
     initialStatus?: 'created';
     /**
@@ -590,7 +588,7 @@ export class PaymentsRepo {
     const clientSecret = `cs_${randomUUID().replace(/-/g, '')}${randomUUID().replace(/-/g, '')}`.slice(0, 35);
 
     const sql = this.sql;
-    // Deferred initiation (Yebeck): born 'created', no
+    // Deferred initiation (direct MoMo): born 'created', no
     // next_action, no attempt row — see initialStatus above.
     const initialStatus = input.initialStatus ?? 'requires_action';
     const initialNextActionJson =
@@ -685,15 +683,15 @@ export class PaymentsRepo {
    *
    * WHY THIS EXISTS
    *
-   * We write provider_ref BEFORE calling the gateway, using our own reference.
-   * That is right for gateways that echo our reference back — Flutterwave takes
-   * our string as tx_ref and every later status query uses it.
+   * We write provider_ref BEFORE calling the gateway, using our own
+   * reference. That is right when the gateway echoes our reference
+   * back (Paystack does) and every later status query uses it.
    *
-   * It is wrong for gateways that mint their own. RushPay returns
-   * "API1786517209095509299508" and its /status endpoint accepts ONLY that. If
-   * we leave our own reference in the row, findChargesToPoll hands the poller a
-   * string the gateway has never seen, the gateway says not-found, and the
-   * charge sits at requires_action forever while the customer's money is gone.
+   * It is wrong for a gateway that mints its own handle and whose
+   * status endpoint accepts only that: leaving our reference in
+   * the row hands the poller a string the gateway has never seen,
+   * the gateway says not-found, and the charge sits at
+   * requires_action forever while the customer's money is gone.
    * That is exactly what happened on 2026-08-12.
    *
    * So: after a successful initiation, if the ack carries a providerRef that
@@ -781,7 +779,7 @@ export class PaymentsRepo {
       FROM charges c
       JOIN payment_intents i ON i.id = c.intent_id
       -- LEFT JOIN (2026-11-27): the inner join dropped every charge
-      -- with no provider attempt row — a deferred Yebeck charge whose
+      -- with no provider attempt row — a deferred MoMo charge whose
       -- /momo append was lost, or one whose prompt was never sent —
       -- from BOTH sweeps, so it sat unresolved forever with no log
       -- line, no review item and no count anywhere. The left join
@@ -858,7 +856,7 @@ export class PaymentsRepo {
    * requires_action). Used by the checkout status read (GET
    * /v1/checkout/:id, 2026-11-27 instant-credit work): the payer's
    * page polls that route every 5s while a prompt is in flight, and
-   * the route re-queries Yebeck through StatusPoller.pollOne instead
+   * the route re-queries Paystack through StatusPoller.pollOne instead
    * of only re-reading the stored status — so a payment approved on
    * the handset credits the merchant on the next page poll instead
    * of waiting for the next poller sweep. Terminal charges return
@@ -970,13 +968,14 @@ export class PaymentsRepo {
 
   /**
    * Charges parked in manual_review by an amount_mismatch escalation
-   * (2026-11-27): the poller compared Yebeck's reported amount
-   * against the gross and escalated every paid charge, and the sweep's
-   * NON_TERMINAL set excludes manual_review — so a fixed comparison
-   * would never re-check them and they would sit parked forever.
-   * The reconciliation sweep re-drives these on every run: pollOne
-   * can move manual_review → succeeded (legal), and the corrected
-   * comparison settles the ones Yebeck actually paid. Only charges
+   * (2026-11-27): the poller compared the gateway's reported
+   * amount against the gross and escalated paid charges, and the
+   * sweep's NON_TERMINAL set excludes manual_review — so a fixed
+   * comparison would never re-check them and they would sit
+   * parked forever. The reconciliation sweep re-drives these on
+   * every run: pollOne can move manual_review → succeeded
+   * (legal), and the comparison settles the ones actually paid.
+   * Only charges
    * whose amount_mismatch item is still OPEN are returned — a
    * charge a human already resolved stays with the human.
    */
@@ -1244,42 +1243,28 @@ export function pinnedSettlementFees(
 }
 
 /**
- * Owner's rule (2026-11-27, top priority): WHEN CONFIRMING, ADD THE
- * 3%. The charge stores the gross (requested + 3% pin), and Yebeck's
- * figures must add up to that gross under one of the readings below.
- * Anything else is a genuine shortfall and must still escalate —
- * never credit a figure that does not reconcile to the gross.
+ * Amount confirmation (owner's rule, 2026-11-27): the charge
+ * stores the gross (requested + customer-fee pin), and the
+ * gateway's reported figure must add up to that gross under one
+ * of the readings below. Anything else is a genuine shortfall
+ * and must still escalate — never credit a figure that does not
+ * reconcile to the gross.
  *
- * CORRECTION (2026-11-27, live log 15:10:35): ea85ca6's theory was
- * that Yebeck reports the requested amount (gross minus the pin).
- * The live log proves the opposite for the stuck charges — Yebeck's
- * status read reports the gross PLUS its own 0.3% fee, with the fee
- * stated separately (9 charges, all exact: reported - fee == gross,
- * e.g. expected 51000, reported 51153, fee 153; expected 81600,
- * reported 81845, fee 245). The adapter passes both figures through
- * untouched (toStatusResult reads rec.amount / rec.fee directly), so
- * the fee rides in the reported figure because Yebeck puts it there,
- * not because our code adds it. The 'gross-plus-fee' reading is the
- * one the live charges actually need; the other readings stay as
- * accepted fallbacks for the shapes Yebeck has used before.
+ * Paystack reports the exact amount charged (the gross), so
+ * 'gross' is the live reading. The other readings stay as
+ * accepted fallbacks for historical charges whose gateway
+ * reported a different shape (net of its fee, or gross plus its
+ * fee stated separately).
  *
  * Readings:
- *   - 'gross':         reported == gross (Yebeck reports the total).
- *   - 'requested':     reported == gross - pin (Yebeck reports the
- *                      requested; adding the 3% pin back gives the
- *                      total the customer paid — the owner's rule).
- *   - 'net-plus-fee':  reported + reportedFee == gross (Yebeck
- *                      reports the amount net of its own fee, with
- *                      the fee stated separately).
- *   - 'gross-plus-fee': reported - reportedFee == gross (Yebeck
- *                      reports the gross plus its own fee — the
- *                      live 2026-11-27 shape: amount is the total
- *                      collected including Yebeck's 0.3% fee, fee
- *                      stated separately).
+ *   - 'gross':          reported == gross.
+ *   - 'requested':      reported == gross - pin (adding the pin
+ *                       back gives the total the customer paid).
+ *   - 'net-plus-fee':   reported + reportedFee == gross.
+ *   - 'gross-plus-fee': reported - reportedFee == gross.
  *
- * WHEN CREDITING, the 3% is DEDUCTED — the merchant is credited
- * requested - 1%, which pinnedSettlementFees already prices. This
- * function only decides CONFIRMATION; it never changes pricing.
+ * This function only decides CONFIRMATION; it never changes
+ * pricing (pinnedSettlementFees prices the credit).
  */
 export function reportedAmountReconciles(
   reportedMinor: bigint,

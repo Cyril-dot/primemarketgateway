@@ -54,9 +54,9 @@ const STATUS_TONE: Record<string, PillTone> = {
  * approval tier is REMOVED): payouts are created approved and
  * sent straight through at any amount, so this page is a record
  * of what went out, not a gate. Payouts parked as `pending` by
- * the old lock are re-driven by the worker sweep. Rows that
+ * the old lock are re-driven by the worker. Rows that
  * still show `pending` are legacy rows mid-drain — they need no
- * decision, only the sweep.
+ * decision, only the worker.
  *
  * finance and owner only — see CAPABILITIES.
  */
@@ -181,8 +181,8 @@ export default function PayoutsPage() {
       setNote({
         tone: "ok",
         text: next
-          ? "Payout sending is open — approved gateway payouts will go out again."
-          : "Payout sending paused — approved gateway payouts will wait until it reopens.",
+          ? "Payout sending is open — approved Paystack payouts will go out again."
+          : "Payout sending paused — approved Paystack payouts will wait until it reopens.",
       });
     } catch (e) {
       setNote({ tone: "error", text: (e as Error).message });
@@ -244,7 +244,7 @@ export default function PayoutsPage() {
         }
       >
         Payouts send straight through at any amount — no approval lock.
-        {waiting > 0 ? ` ${waiting} legacy pending row(s) draining via the worker sweep.` : ""}
+        {waiting > 0 ? ` ${waiting} legacy pending row(s) draining via the worker.` : ""}
       </PageHeader>
 
       {demo && loadError && <DemoBanner detail={loadError.message} onRetry={load} />}
@@ -290,8 +290,8 @@ export default function PayoutsPage() {
                   label={poShown ? "Pause payout sending" : "Reopen payout sending"}
                   body={
                     poShown
-                      ? "Approved gateway payouts go out on the sweep and the instant dispatch as normal. Manual payouts never do — pay them outside PrimeMarket Pay, then mark them paid."
-                      : "Paused: approved gateway payouts will wait — the sweep and the instant dispatch send nothing — until this reopens. Independent of the withdrawal requests switch."
+                      ? "Approved Paystack payouts go out on instant dispatch as normal. Manual payouts never do — pay them outside PrimeMarket Pay, then mark them paid."
+                      : "Paused: approved Paystack payouts will wait — instant dispatch sends nothing — until this reopens. Independent of the withdrawal requests switch."
                   }
                 />
               )}
@@ -302,7 +302,7 @@ export default function PayoutsPage() {
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               <MiniStat label="In flight" value={String(summary.processing)} sub="Approved or processing" />
               <MiniStat label="Failed" value={String(summary.failed)} sub="Provider refused — re-drive by hand" danger={summary.failed > 0} />
-              <MiniStat label="Needing checks" value={String(summary.unknown)} sub="Gateway never confirmed" danger={summary.unknown > 0} />
+              <MiniStat label="Needing checks" value={String(summary.unknown)} sub="Paystack never confirmed" danger={summary.unknown > 0} />
               <MiniStat label="Paid in this view" value={ghs(summary.paidNet.toString())} sub="Net sent to merchants" />
             </div>
           )}
@@ -346,7 +346,7 @@ export default function PayoutsPage() {
           {rows !== null && hasManual && (
             <p className="text-[0.84rem] leading-relaxed text-[#5B6B61] bg-white border border-[#DCE5DF] rounded-2xl px-4 py-3">
               Manual withdrawals (tagged “Manual”) are paid outside PrimeMarket Pay — pay the merchant
-              yourself, then mark the payout paid. They never go out on the sweep, so don&apos;t wait for one.
+              yourself, then mark the payout paid. They never go out by transfer, so don&apos;t wait for one.
             </p>
           )}
 
@@ -465,8 +465,8 @@ export default function PayoutsPage() {
           </div>
 
           <p className="text-[0.82rem] text-[#5B6B61] max-w-[72ch] leading-relaxed">
-            A payout marked unknown means the gateway never confirmed it. It is never re-sent
-            automatically, because the money may already have left. Resolve it against the gateway
+            A payout marked unknown means Paystack never confirmed it. It is never re-sent
+            automatically, because the money may already have left. Resolve it against the Paystack
             statement before changing its status.
           </p>
         </>
@@ -491,9 +491,9 @@ export default function PayoutsPage() {
 
       <Dialog open={poConfirm} onClose={() => setPoConfirm(false)} title="Pause payout sending?">
         <p className="text-[0.9rem] text-[#5B6B61] leading-relaxed">
-          Approved gateway payouts will wait — the sweep and the instant dispatch will
+          Approved Paystack payouts will wait — instant dispatch will
           send nothing — until payout sending reopens. Manual payouts are never sent
-          by the sweep anyway. Nothing is failed or
+          by the worker anyway. Nothing is failed or
           lost: the queue resumes on its own when you reopen it. Withdrawal
           requests are unaffected; use the switch above for those.
           You can reopen payout sending here at any time.
@@ -566,9 +566,11 @@ function PayoutDetail({
   const netPct = gross > 0n ? Number((net * 10000n) / gross) / 100 : 100;
   const rows: Array<[string, React.ReactNode]> = [
     ["Status", p.status.replace(/_/g, " ")],
-    ...(p.providerKey === "manual"
-      ? [["Payment", "Manual — paid outside PrimeMarket Pay, then marked paid"] as [string, React.ReactNode]]
-      : []),
+    ["Gateway", p.providerKey === "manual"
+      ? "Manual — paid outside PrimeMarket Pay, then marked paid"
+      : p.providerKey
+        ? p.providerKey === "paystack" ? "Paystack" : `${p.providerKey} (historical record)`
+        : "Paystack"],
     ["Merchant", `${p.merchantName} (${p.merchantPublicId})`],
     ...(p.merchantEmail ? [["Merchant email", p.merchantEmail] as [string, React.ReactNode]] : []),
     ["Send to", kindLabel(p.destination.kind)],

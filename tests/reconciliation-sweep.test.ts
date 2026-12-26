@@ -180,7 +180,7 @@ test('a manual_review charge parked by an amount_mismatch escalation is re-drive
   // paid charge to manual_review, and manual_review is NOT in
   // NON_TERMINAL — so a fixed comparison would never re-check them
   // and the 2 charges escalated in the 14:34:41 log would sit parked
-  // forever. The sweep re-drives them: pollOne re-queries Yebeck and
+  // forever. The sweep re-drives them: pollOne re-queries Paystack and
   // settles the ones that were paid (manual_review → succeeded is
   // legal). The mock provider reports no amount, so the amount check
   // is skipped — the 2% math itself is pinned by the real-adapter
@@ -336,7 +336,7 @@ test('one exploding charge never stops the sweep', async () => {
 });
 
 test('the 7-day window catches up a stuck charge from 3 days ago', async () => {
-  // The catch-up the owner ordered after the dead MojoPay doorbell:
+  // The catch-up the owner ordered after the dead Paystack doorbell:
   // deposits from earlier in the week that never reflected.
   const THREE_DAYS_AGO = new Date('2026-10-18T10:00:00Z');
   const h = harness([charge({ createdAt: THREE_DAYS_AGO })], mockProvider() as unknown as PaymentProvider, { windowDays: 7 });

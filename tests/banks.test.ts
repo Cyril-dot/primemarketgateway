@@ -1,16 +1,12 @@
 /**
- * GET /v1/banks — selected = active, never substituted.
+ * GET /v1/banks — Paystack only (2026-12-26).
  *
- * The route used to read defaultProviderKey unconditionally, which
- * went stale when the admin flipped the gateway toggle after boot
- * and answered 501 not_supported live even with a bank-capable
- * gateway selected. These tests pin the routing: Paystack selected
- * for bank → Paystack's Ghana list (admin-set keys, via its
- * adapter's GET /bank?country=ghana); Paystack selected with no
- * keys → plain 503, no other gateway's list; no bank selection →
- * the active gateway's list; an active gateway that cannot list
- * banks → plain 501; Nigeria with no Nigeria gateway registered →
- * plain 501 not_supported, never a Ghana rail's error.
+ * Paystack is the only gateway: the Ghana list is Paystack's
+ * (admin-set keys, via its adapter's GET /bank?country=ghana).
+ * A saved bank selection naming a removed gateway heals to
+ * Paystack. Paystack not configured (no keys saved) → plain 503
+ * gateway_unavailable, never another list and never a made-up
+ * one. Nigeria → plain 501 not_supported (no Nigeria gateway).
  * All provider HTTP is mocked — no real keys, no network.
  */
 import { test } from 'node:test';
@@ -64,7 +60,6 @@ async function withBanksApi(
     defaultProviderKey: opts.defaultProviderKey,
     callbackBaseUrl: 'https://primemarketgateway.onrender.com',
     sql: opts.sql,
-    resolveActiveGatewayKey: async () => opts.activeGateway ?? null,
     log: () => {},
   });
   await new Promise<void>((r) => server.listen(0, r));
@@ -76,15 +71,14 @@ async function withBanksApi(
   }
 }
 
-test('GH: Paystack selected for bank returns Paystack list, default gateway never asked', async () => {
+test('GH: returns the Paystack Ghana bank list', async () => {
   const paystack = fakeProvider('paystack', [{ code: '230100', name: 'GCB Bank' }]);
-  const yebeck = fakeProvider('yebeck', [{ code: '300304', name: 'GCB Bank Limited' }]);
   await withBanksApi(
     {
-      providers: new Map([['paystack', paystack.provider], ['yebeck', yebeck.provider]]),
-      defaultProviderKey: 'yebeck',
+      providers: new Map([['paystack', paystack.provider]]),
+      defaultProviderKey: 'paystack',
       sql: sqlWithBankGateway('paystack'),
-      activeGateway: 'yebeck',
+      activeGateway: 'paystack',
     },
     async (base) => {
       const res = await fetch(`${base}/v1/banks?country=GH`);
@@ -92,30 +86,66 @@ test('GH: Paystack selected for bank returns Paystack list, default gateway neve
       const body = await res.json() as { data: Array<{ code: string; name: string }> };
       assert.deepEqual(body.data, [{ code: '230100', name: 'GCB Bank' }]);
       assert.deepEqual(paystack.calls, ['GH']);
-      assert.deepEqual(yebeck.calls, [], 'selected = active: no substitution');
     },
   );
 });
 
-test('GH: Paystack selected but no keys saved refuses plainly, no substitution', async () => {
-  const yebeck = fakeProvider('yebeck', [{ code: '300304', name: 'GCB Bank Limited' }]);
+test('GH: a saved legacy bank selection heals to Paystack', async () => {
+  const paystack = fakeProvider('paystack', [{ code: '230100', name: 'GCB Bank' }]);
+  await withBanksApi(
+    {
+      providers: new Map([['paystack', paystack.provider]]),
+      defaultProviderKey: 'paystack',
+      // The removed gateway a saved production selection may name.
+      sql: sqlWithBankGateway('blupay'),
+      activeGateway: 'paystack',
+    },
+    async (base) => {
+      const res = await fetch(`${base}/v1/banks?country=GH`);
+      assert.equal(res.status, 200, 'the healed selection serves the Paystack list, not a refusal');
+      const body = await res.json() as { data: Array<{ code: string }> };
+      assert.equal(body.data[0].code, '230100');
+      assert.deepEqual(paystack.calls, ['GH']);
+    },
+  );
+});
+
+test('GH: no bank selection still serves Paystack — it is the only gateway', async () => {
+  const paystack = fakeProvider('paystack', [{ code: '230100', name: 'GCB Bank' }]);
+  await withBanksApi(
+    {
+      providers: new Map([['paystack', paystack.provider]]),
+      defaultProviderKey: 'paystack',
+      sql: sqlWithBankGateway(null),
+      activeGateway: null,
+    },
+    async (base) => {
+      const res = await fetch(`${base}/v1/banks?country=GH`);
+      assert.equal(res.status, 200);
+      const body = await res.json() as { data: Array<{ code: string }> };
+      assert.equal(body.data[0].code, '230100');
+      assert.deepEqual(paystack.calls, ['GH']);
+    },
+  );
+});
+
+test('GH: Paystack not configured refuses plainly — no substitute list', async () => {
   const saved = process.env.PAYSTACK_SECRET_KEY;
   delete process.env.PAYSTACK_SECRET_KEY;
   try {
     await withBanksApi(
       {
-        providers: new Map([['yebeck', yebeck.provider]]),
-        defaultProviderKey: 'yebeck',
+        providers: new Map<string, never>(),
+        defaultProviderKey: 'paystack',
         sql: sqlWithBankGateway('paystack'),
-        activeGateway: 'yebeck',
+        activeGateway: 'paystack',
       },
       async (base) => {
         const res = await fetch(`${base}/v1/banks?country=GH`);
         assert.equal(res.status, 503);
         const body = await res.json() as { error: { code: string; message: string } };
         assert.equal(body.error.code, 'gateway_unavailable');
-        assert.match(body.error.message, /Paystack is selected for bank payments but its keys are not saved/);
-        assert.deepEqual(yebeck.calls, [], 'never another gateway\'s list');
+        assert.match(body.error.message, /Paystack/);
       },
     );
   } finally {
@@ -123,70 +153,29 @@ test('GH: Paystack selected but no keys saved refuses plainly, no substitution',
   }
 });
 
-test('GH: no bank selection uses the active gateway list', async () => {
-  const yebeck = fakeProvider('yebeck', [{ code: '300304', name: 'GCB Bank Limited' }]);
-  const blupay = fakeProvider('blupay', null);
+test('NG: no Nigeria gateway → plain not_supported', async () => {
+  const paystack = fakeProvider('paystack', [{ code: '230100', name: 'GCB Bank' }]);
   await withBanksApi(
     {
-      providers: new Map([['yebeck', yebeck.provider], ['blupay', blupay.provider]]),
-      defaultProviderKey: 'blupay',
-      sql: sqlWithBankGateway(null),
-      activeGateway: 'yebeck',
-    },
-    async (base) => {
-      const res = await fetch(`${base}/v1/banks?country=GH`);
-      assert.equal(res.status, 200);
-      const body = await res.json() as { data: Array<{ code: string }> };
-      assert.equal(body.data[0].code, '300304');
-      assert.deepEqual(yebeck.calls, ['GH']);
-    },
-  );
-});
-
-test('GH: active gateway cannot list banks → plain not_supported, default not substituted', async () => {
-  const blupay = fakeProvider('blupay', null);
-  const yebeck = fakeProvider('yebeck', [{ code: '300304', name: 'GCB Bank Limited' }]);
-  await withBanksApi(
-    {
-      providers: new Map([['blupay', blupay.provider], ['yebeck', yebeck.provider]]),
-      defaultProviderKey: 'yebeck',
-      sql: sqlWithBankGateway(null),
-      activeGateway: 'blupay',
-    },
-    async (base) => {
-      const res = await fetch(`${base}/v1/banks?country=GH`);
-      assert.equal(res.status, 501);
-      const body = await res.json() as { error: { code: string } };
-      assert.equal(body.error.code, 'not_supported');
-      assert.deepEqual(yebeck.calls, []);
-    },
-  );
-});
-
-test('NG: no Nigeria gateway registered → plain not_supported', async () => {
-  const yebeck = fakeProvider('yebeck', [{ code: '300304', name: 'GCB Bank Limited' }]);
-  await withBanksApi(
-    {
-      providers: new Map([['yebeck', yebeck.provider]]),
-      defaultProviderKey: 'yebeck',
-      sql: sqlWithBankGateway(null),
-      activeGateway: 'yebeck',
+      providers: new Map([['paystack', paystack.provider]]),
+      defaultProviderKey: 'paystack',
+      sql: sqlWithBankGateway('paystack'),
+      activeGateway: 'paystack',
     },
     async (base) => {
       const res = await fetch(`${base}/v1/banks?country=NG`);
       assert.equal(res.status, 501);
       const body = await res.json() as { error: { code: string; message: string } };
       assert.equal(body.error.code, 'not_supported');
-      assert.match(body.error.message, /no Nigeria gateway is live/);
-      assert.deepEqual(yebeck.calls, [], 'a Ghana rail is never asked for Nigeria banks');
+      assert.deepEqual(paystack.calls, [], 'the Ghana list is never served for Nigeria');
     },
   );
 });
 
 test('invalid country → 400 invalid_country', async () => {
-  const yebeck = fakeProvider('yebeck', []);
+  const paystack = fakeProvider('paystack', []);
   await withBanksApi(
-    { providers: new Map([['yebeck', yebeck.provider]]), defaultProviderKey: 'yebeck' },
+    { providers: new Map([['paystack', paystack.provider]]), defaultProviderKey: 'paystack' },
     async (base) => {
       const res = await fetch(`${base}/v1/banks?country=XX`);
       assert.equal(res.status, 400);

@@ -9,7 +9,7 @@
  *     → API               /v1/* (auth, admin, me, checkout, links…)
  *     → worker jobs       in-process (callbacks, status poller,
  *                         webhook sender, payout dispatcher,
- *                         reconciliation, auto-withdrawal, sweep retry)
+ *                         reconciliation, auto-withdrawal)
  *
  * Env is set ONCE on this service and assigned to its parts here:
  * DATABASE_URL / CREDENTIAL_VAULT_KEY → api+worker,
@@ -29,7 +29,7 @@ import { resolve } from 'node:path';
 import { createApiRuntime, frontendOrigins } from '@primemarketpay/api';
 import { createIngressHandler, callbackTokensFromEnv } from '@primemarketpay/ingress';
 import { RedisQueue } from '@primemarketpay/queue';
-import { Vault, getPaystackSettings, getYebeckSettings } from '@primemarketpay/db';
+import { Vault, getPaystackSettings } from '@primemarketpay/db';
 import { hashPassword } from '@primemarketpay/identity';
 import { createGatewayServer, type ReadinessReport } from './gateway.js';
 
@@ -63,7 +63,6 @@ const JOB_ENV: Record<string, string> = {
   payoutDispatcher: 'WORKER_PAYOUT_DISPATCHER',
   reconciliation: 'WORKER_RECONCILIATION',
   autoWithdrawal: 'WORKER_AUTO_WITHDRAWAL',
-  sweepRetry: 'WORKER_SWEEP_RETRY',
 };
 
 export function workerJobsFromEnv(env: NodeJS.ProcessEnv = process.env): Record<string, boolean> {
@@ -152,7 +151,7 @@ export async function main(): Promise<void> {
   }
 
   if (Object.keys(tokens).length === 0) {
-    log('error', 'no callback tokens configured (PAYSTACK_CALLBACK_TOKEN, YEBECK_CALLBACK_TOKEN, …) — webhook ingress will 404 every callback until at least one is set');
+    log('error', 'no Paystack callback token configured yet (env or Admin Settings) — webhook ingress will 404 callbacks until keys are saved');
   }
   if (!process.env.CREDENTIAL_VAULT_KEY) {
     log('warn', 'CREDENTIAL_VAULT_KEY not set — gateway keys/documents/webhook signing that need the vault stay disabled');
@@ -172,7 +171,7 @@ export async function main(): Promise<void> {
   await seedAdminFromEnv(runtime.sql);
 
   // Stored callback-token adoption (audit 2026-12-25): Admin Settings
-  // mints/stores the Paystack/Yebeck callback token and displays a
+  // mints/stores the Paystack callback token and displays a
   // webhook URL carrying it, but ingress only knew env tokens — save
   // keys before setting env and the displayed URL 404'd. One process
   // holds DB+vault+ingress, so merge stored tokens into the live map
@@ -184,7 +183,6 @@ export async function main(): Promise<void> {
     try { vault = Vault.fromEnv(); } catch { return; }
     for (const [key, load] of [
       ['paystack', () => getPaystackSettings(runtime.sql, vault)],
-      ['yebeck', () => getYebeckSettings(runtime.sql, vault)],
     ] as const) {
       try {
         const creds = await load();

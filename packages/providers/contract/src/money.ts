@@ -6,7 +6,7 @@
  *
  * Providers speak decimal strings on the wire. That conversion happens HERE and
  * nowhere else, because the moment two code paths format an amount differently
- * you get a signature rejection (NALOPAY hashes the formatted amount) or a
+ * you get a signature rejection (a gateway may hash the formatted amount) or a
  * one-pesewa ledger drift that takes a day to find.
  */
 
@@ -40,10 +40,10 @@ export function fromDecimalString(s: string, currency: Currency = 'GHS'): Money 
 /**
  * Render as a 2dp decimal string: 5000n -> "50.00", 10n -> "0.10".
  *
- * NALOPAY_API.md §4: this is the `fmt()` equivalent. The hashed string and the
- * transmitted value must be byte-identical, so signing and serialisation both
- * call this one function. If NALOPAY ever starts rejecting signatures, change
- * this and both sides move together.
+ * The hashed string and the transmitted value must be
+ * byte-identical, so signing and serialisation both call this
+ * one function. If a gateway ever starts rejecting signatures,
+ * change this and both sides move together.
  */
 export function toDecimalString(m: Money): string {
   const neg = m.amount < 0n;

@@ -8,15 +8,6 @@
       "path": "packages/providers/shared"
     },
     {
-      "path": "packages/providers/nalo"
-    },
-    {
-      "path": "packages/providers/expresspay"
-    },
-    {
-      "path": "packages/providers/flutterwave"
-    },
-    {
       "path": "packages/providers/registry"
     },
     {
@@ -36,21 +27,6 @@
     },
     {
       "path": "packages/providers/mock"
-    },
-    {
-      "path": "packages/providers/rushpay"
-    },
-    {
-      "path": "packages/providers/moolre"
-    },
-    {
-      "path": "packages/providers/blupay"
-    },
-    {
-      "path": "packages/providers/mojopay"
-    },
-    {
-      "path": "packages/providers/yebeck"
     },
     {
       "path": "packages/worker"

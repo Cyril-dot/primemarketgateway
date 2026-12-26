@@ -11,7 +11,7 @@ type Variant = "green" | "outline" | "gold" | "white" | "dark";
  *   dark     ink #0C1210
  *   outline  white, mint border, green on hover
  *   white    white on dark panels
- * Radius 14px (Stripe/Paystack craft, not a pill), 44px+ targets,
+ * Radius 14px (Paystack craft, not a pill), 44px+ targets,
  * visible focus ring, press settles 1px. whitespace-nowrap because
  * a CTA that wraps is a broken button.
  */

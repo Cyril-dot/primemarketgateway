@@ -1,9 +1,10 @@
 /**
  * End-to-end: HTTP callback → ingress → Redis → worker → ledger.
  *
- * Real Neon, real Upstash, real ingress server. The only fake is the gateway
- * itself, because you do not have a Nalo contract yet — and the mock is
- * deliberately hostile in the right places: unsigned callbacks, a status query
+ * Real Neon, real Upstash, real ingress server. The only fake is the
+ * gateway itself (the internal mock — never selectable in the
+ * product), deliberately hostile in the right places: unsigned
+ * callbacks, a status query
  * that can disagree with the body.
  *
  * This is the first point where the whole thing is a system rather than a set

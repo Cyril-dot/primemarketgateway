@@ -161,11 +161,11 @@ export async function verifyPayments(databaseUrl: string): Promise<number> {
 
   await sql`
     INSERT INTO provider_attempts (charge_id, merchant_id, mode, provider_key, adapter_version, attempt_number, operation, provider_ref, outcome, error_code, failed_over, started_at, latency_ms)
-    VALUES (${chargeId}::uuid, ${MERCHANT_ID}::uuid, 'test'::api_mode, 'nalo', 'v1', 1, 'collection', NULL, 'error', 'PROVIDER_UNAVAILABLE', true, now(), 812)
+    VALUES (${chargeId}::uuid, ${MERCHANT_ID}::uuid, 'test'::api_mode, 'mock', 'v1', 1, 'collection', NULL, 'error', 'PROVIDER_UNAVAILABLE', true, now(), 812)
   `;
   await sql`
     INSERT INTO provider_attempts (charge_id, merchant_id, mode, provider_key, adapter_version, attempt_number, operation, provider_ref, outcome, started_at, latency_ms)
-    VALUES (${chargeId}::uuid, ${MERCHANT_ID}::uuid, 'test'::api_mode, 'flutterwave', 'v4', 2, 'collection', ${providerRef}, 'ok', now(), 1204)
+    VALUES (${chargeId}::uuid, ${MERCHANT_ID}::uuid, 'test'::api_mode, 'paystack', 'v1', 2, 'collection', ${providerRef}, 'ok', now(), 1204)
   `;
 
   const attempts = (await sql`
@@ -173,8 +173,9 @@ export async function verifyPayments(databaseUrl: string): Promise<number> {
     FROM provider_attempts WHERE charge_id = ${chargeId}::uuid ORDER BY attempt_number
   `) as unknown as Array<{ provider_key: string; attempt_number: number; outcome: string; failed_over: boolean }>;
 
-  // One charge, two gateways. The merchant sees one payment; you keep the
-  // evidence of both attempts, which is what you need when someone claims a
+  // One charge, two attempts (a failed-over first try, then the
+  // Paystack attempt). The merchant sees one payment; you keep the
+  // evidence of both, which is what you need when someone claims a
   // double debit.
   check('failover recorded as two attempts', attempts.length === 2, attempts.map((a) => `${a.provider_key}#${a.attempt_number}`).join(' → '));
   check('first attempt marked failed over', attempts[0]?.failed_over === true);
@@ -183,11 +184,11 @@ export async function verifyPayments(databaseUrl: string): Promise<number> {
 
   const found = (await sql`
     SELECT charge_id FROM provider_attempts
-    WHERE provider_key = 'flutterwave' AND provider_ref = ${providerRef}
+    WHERE provider_key = 'paystack' AND provider_ref = ${providerRef}
   `) as unknown as Array<{ charge_id: string }>;
 
-  // This is the exact query an inbound callback performs. Scoped by provider
-  // because two gateways can legitimately issue the same reference string.
+  // This is the exact query an inbound callback performs, scoped
+  // by provider so a reference string can never cross gateways.
   check('callback resolves provider_ref to a charge', found[0]?.charge_id === chargeId);
 
   console.log('\n[8] Attempts are evidence\n');

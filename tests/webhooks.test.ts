@@ -245,7 +245,7 @@ test('the event payload never names the gateway', () => {
     }),
   ).toLowerCase();
 
-  for (const leak of ['nalo', 'flutterwave', 'expresspay', 'mock', 'provider']) {
+  for (const leak of ['paystack', 'mock', 'provider']) {
     assert.equal(payload.includes(leak), false, `payload leaked "${leak}"`);
   }
 });

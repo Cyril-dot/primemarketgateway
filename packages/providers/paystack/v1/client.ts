@@ -1,7 +1,7 @@
 /**
  * Minimal Paystack API client for the adapter's standalone helpers
  * (balance / test connection, native refund, transfer finalize,
- * bank list) — the same split as YebeckClient: the
+ * bank list, account resolve) — the split: the
  * PaymentProvider implementation goes through the shared
  * HttpClient (attempt recording + timeout-is-AMBIGUOUS), while
  * these operational paths use raw fetch with their own
@@ -152,5 +152,17 @@ export class PaystackClient {
           .filter((b) => b.code && b.name)
       : [];
     return { ...res, banks };
+  }
+
+  /**
+   * GET /bank/resolve?account_number=…&bank_code=… — the account
+   * name behind a bank account or Ghana MoMo wallet (MoMo bank
+   * codes are the recipient codes MTN / VOD / ATL). Advisory
+   * only: callers fail open on anything but a definitive answer.
+   */
+  async resolveAccount(accountNumber: string, bankCode: string): Promise<PaystackCallResult & { accountName: string | null }> {
+    const qs = new URLSearchParams({ account_number: accountNumber, bank_code: bankCode });
+    const res = await this.request('GET', `/bank/resolve?${qs.toString()}`);
+    return { ...res, accountName: str(res.data.account_name) ?? null };
   }
 }

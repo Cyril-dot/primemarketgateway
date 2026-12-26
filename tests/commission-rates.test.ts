@@ -263,7 +263,7 @@ async function withApi(sql: unknown, fn: (base: string) => Promise<void>): Promi
     identity: {} as IdentityRepo,
     payments: {} as PaymentsRepo,
     providers: new Map() as never,
-    defaultProviderKey: 'yebeck',
+    defaultProviderKey: 'paystack',
     callbackBaseUrl: 'https://primemarketgateway.onrender.com',
     sql,
     log: () => {},

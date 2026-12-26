@@ -27,8 +27,8 @@ const SETTLED = ["completed", "paid", "succeeded", "disbursed"];
 
 /**
  * Settlements — the payout-account flow (2026-10-14, fee model
- * updated 2026-10-15, Yebeck tiers 2026-11-27, approval lock
- * removed 2026-11-27).
+ * updated 2026-10-15, approval lock removed 2026-11-27;
+ * Paystack is the only gateway).
  *
  * Two accounts, both read from the ledger via /v1/me:
  *   main    (merchant_payable) — collections land here, net of the
@@ -36,12 +36,10 @@ const SETTLED = ["completed", "paid", "succeeded", "disbursed"];
  *   payout  (merchant_payout)  — the merchant moves money here;
  *           the withdrawal commission comes off the MOVE, so
  *           everything in this account can be sent in full.
- *           A send goes INSTANTLY through Yebeck disbursement at
- *           ANY amount — the ≥ GH₵1,000 approval lock was removed,
- *           so no payout waits on an admin any more. The
- *           destination is verified against Yebeck before anything
- *           is created, and the verified name replaces whatever
- *           was typed.
+ *           A send goes out through Paystack transfer at any
+ *           amount the ready balance covers — no payout waits on
+ *           an admin. The account name typed here is the name the
+ *           transfer is sent to, so it must match the account.
  *
  * Layout (2026-11-27): the money reads as a FLOW, not two account
  * cards — Main → Payout account → In flight, one strip with
@@ -61,10 +59,8 @@ export default function Settlements() {
   const [moves, setMoves] = useState<Move[] | null>(null);
   const [feePercent, setFeePercent] = useState(5);
   const [collectionFeePercent, setCollectionFeePercent] = useState(1);
-  // The send fee on the gateway rail disbursements currently ride,
-  // in basis points of the amount — quoted by /me/withdrawal-fee for
-  // the same rail the API will resolve at send time. 0 on rails
-  // (e.g. BluPay) where no send fee is deducted.
+  // The Paystack send fee, in basis points of the amount — quoted
+  // by /me/withdrawal-fee. 0 when no send fee is deducted.
   const [sendFeeBps, setSendFeeBps] = useState(0);
   const [paused, setPaused] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -189,10 +185,10 @@ export default function Settlements() {
 
   const sendMinor = Math.round(Number(sendCedis || 0) * 100);
   // The withdrawal commission came off the move into this account.
-  // On rails with a send fee (MojoPay: 1% today), the fee is
-  // DEDUCTED from the amount entered — the payout account is debited
-  // exactly what is typed, and the recipient receives the rest. On
-  // rails without one, the full amount lands.
+  // When a send fee applies it is DEDUCTED from the amount entered
+  // — the payout account is debited exactly what is typed, and the
+  // recipient receives the rest. With no send fee, the full amount
+  // lands.
   const sendFee = Number.isFinite(sendMinor) && sendMinor > 0 ? Math.floor((sendMinor * sendFeeBps) / 10_000) : 0;
   const sendNet = sendMinor - sendFee;
   const lastDestination = payouts?.find((r) => r.status !== "failed" && r.status !== "rejected") ?? null;
@@ -207,10 +203,8 @@ export default function Settlements() {
       setSendNote({ tone: "warn", text: "Enter the MoMo number." });
       return;
     }
-    // No name check here: the account name is optional — Yebeck
-    // verifies the wallet and the verified name replaces whatever
-    // was typed (or a blank). The API still requires it on rails
-    // that do not verify.
+    // The typed account name rides with the Paystack transfer; the
+    // API refuses a send with no name rather than guessing one.
     if (demo) {
       if (sendMinor > Number(payoutBal)) {
         setSendNote({ tone: "warn", text: "More than your payout balance." });
@@ -247,7 +241,7 @@ export default function Settlements() {
       // straight through at any amount — the API never returns
       // 'pending' for a new send any more, so there is no waiting
       // branch here. A legacy `pending` row still shows as pending
-      // in the history until the worker sweep sends it.
+      // in the history until it resolves.
       setSendNote({ tone: "ok", text: `${r.id}: ${r.message}` });
       toast("Payout sent", r.message);
       // The request reserves its amount against the payout account
@@ -293,7 +287,7 @@ export default function Settlements() {
       status: p.status,
       note:
         p.status === "pending"
-          ? "Pending — a legacy row parked by the removed approval lock; the worker sweep sends it."
+          ? "Pending — waiting to be sent. Nothing for you to do."
           : p.status === "sending"
           ? "Sending — if the payout wallet is short, this completes on its own once it is funded. Nothing for you to do."
           : p.failureReason && (p.status === "failed" || p.status === "unknown" || p.status === "rejected")
@@ -576,8 +570,8 @@ export default function Settlements() {
                 {
                   title: sendFeeBps > 0 ? `Send to MoMo — ${(sendFeeBps / 100).toFixed(sendFeeBps % 100 === 0 ? 0 : 2)}% send fee` : "Send to MoMo — no extra fee",
                   body: sendFeeBps > 0
-                    ? "On the current rail a send fee is deducted from the amount you enter; the breakdown above shows the exact figure before you send."
-                    : "On the current rail the full amount you enter lands in the recipient's wallet, instantly.",
+                    ? "A send fee is deducted from the amount you enter; the breakdown above shows the exact figure before you send."
+                    : "The full amount you enter lands in the recipient's wallet via Paystack transfer.",
                   color: "#0A7C42",
                 },
               ].map((step, i, arr) => (

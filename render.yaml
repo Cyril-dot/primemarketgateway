@@ -32,8 +32,6 @@ services:
         sync: false
       - key: PAYSTACK_CALLBACK_TOKEN
         sync: false
-      - key: YEBECK_CALLBACK_TOKEN
-        sync: false
       - key: CHECKOUT_BASE_URL
         sync: false
       - key: CORS_ORIGINS

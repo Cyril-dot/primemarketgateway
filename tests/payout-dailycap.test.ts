@@ -1,9 +1,8 @@
 /**
  * Daily dispatch cap (owner order, 2026-10-30).
  *
- * BluPay rate-limited the platform merchant at 1000 transactions a
- * day; on 2026-10-30 over 700 transactions failed against fewer than
- * 300 successes — the day's quota was fully consumed, and every
+ * A provider daily transaction quota can be fully consumed by
+ * retries — every
  * retry of a failed transaction burns budget a fresh transaction
  * could have used. The dispatcher therefore holds payouts once the
  * day's distinct-payout dispatch count reaches dailyDispatchCap
@@ -24,8 +23,7 @@
  *     the cap simply does not apply.
  *   - The count is distinct payouts attempted today, not raw
  *     provider requests (see countDispatchedSince) — a soft guard,
- *     not an exact meter. The BluPay limit raise is still the real
- *     fix for volume above the quota.
+ *     not an exact meter.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -51,7 +49,7 @@ function payoutHarness(opts: {
   const failedAttempts: string[] = [];
   let call = 0;
   const provider = {
-    key: 'blupay',
+    key: 'paystack',
     capabilities: { collections: true, payouts: true },
     async initiatePayout(req: { payoutId: string }) {
       attempted.push(req.payoutId);
@@ -60,7 +58,7 @@ function payoutHarness(opts: {
       return result;
     },
     async queryPayoutStatus() {
-      return { ok: true, value: { status: 'succeeded', providerRef: 'BLUPAY_REF' } };
+      return { ok: true, value: { status: 'succeeded', providerRef: 'PAYSTACK_REF' } };
     },
   };
   const base = {
@@ -71,7 +69,7 @@ function payoutHarness(opts: {
     currency: 'GHS',
     source: 'payout_account' as const,
     destination: { kind: 'mobile_money' as const, accountNumber: '0244000000', accountName: 'Ama', bankCode: null, network: 'MTN' },
-    providerKey: 'blupay',
+    providerKey: 'paystack',
     providerFeeMinor: null,
   };
   const due = opts.due.map((p, i) => ({
@@ -103,9 +101,9 @@ function payoutHarness(opts: {
   const dispatcher = new PayoutDispatcher({
     payouts: payouts as never,
     ledger: ledger as never,
-    providers: new Map([['blupay', provider as never]]),
+    providers: new Map([['paystack', provider as never]]),
     mode: opts.mode ?? 'live',
-    defaultProviderKey: 'blupay',
+    defaultProviderKey: 'paystack',
     ...(opts.dailyDispatchCap !== undefined ? { dailyDispatchCap: opts.dailyDispatchCap } : {}),
     dispatchIntervalMs: opts.dispatchIntervalMs ?? 10,
     sleep: async () => {},
@@ -114,7 +112,7 @@ function payoutHarness(opts: {
   return { dispatcher, attempted, failedAttempts, due };
 }
 
-const okResult: ProviderResult = { ok: true, value: { providerRef: 'BLUPAY_REF', status: 'processing' } };
+const okResult: ProviderResult = { ok: true, value: { providerRef: 'PAYSTACK_REF', status: 'processing' } };
 
 test('dispatcher: at the cap, dispatchOne skips without calling the provider', async () => {
   const h = payoutHarness({

@@ -145,7 +145,7 @@ const fmtCedi = (amount: number) =>
 
 const FAQS: [string, string][] = [
   ["How do I start collecting?", "Create an account and complete the short merchant application. Once it is approved, your dashboard and API keys open — share a payment link or integrate the API, and live collections switch on."],
-  ["Which payment methods can my customers use?", "Mobile Money (MTN, Telecel, AT), cards and bank transfer from one hosted checkout. Card and bank are enabled per merchant once provider keys are set, so your checkout only ever shows methods that can actually take money."],
+  ["Which payment methods can my customers use?", "Mobile Money (MTN, Telecel, AT), cards and bank transfer from one hosted checkout. Every method runs through Paystack — MoMo direct push, card and bank hosted checkout — and is enabled per merchant, so your checkout only ever shows methods that can actually take money."],
   ["When do I get my money?", "Successful collections land in your PrimeMarket Pay balance. You withdraw to mobile money or bank from the dashboard whenever you choose — there is no waiting for a weekly settlement run."],
   ["What does it cost?", "__COST_ANSWER__"],
   ["Do I need a website?", "No. Payment links and QR codes work on their own — in chat, on social media, or printed at your counter. If you do have a site or app, the API and hosted checkout plug straight in."],
@@ -451,7 +451,7 @@ export default async function Home() {
             <article className="bg-white rounded-[1.6rem] border border-emerald-900/5 shadow-[0_24px_48px_-28px_rgba(5,46,34,0.35)] p-6 sm:p-7 flex flex-col">
               <span className="inline-flex w-12 h-12 rounded-2xl items-center justify-center" style={{ background: "#FDECEA" }}><Icon d={I.card} size={24} color={RED} /></span>
               <h3 className="mt-5 font-extrabold text-[1.3rem] tracking-tight">Cards</h3>
-              <p className="mt-2 text-slate-600 leading-relaxed text-[0.97rem]">Visa and Mastercard through hosted checkout, with 3-D Secure handled by the card provider. Card details never touch your systems.</p>
+              <p className="mt-2 text-slate-600 leading-relaxed text-[0.97rem]">Visa and Mastercard through Paystack hosted checkout, with 3-D Secure handled there. Card details never touch your systems.</p>
               <div className="mt-6 rounded-3xl border border-slate-200 bg-slate-50/60 p-4">
                 <div className="rounded-2xl bg-white border border-slate-200 shadow-sm p-4">
                   <p className="text-[0.72rem] font-bold tracking-[0.12em] uppercase text-slate-400">Card · Demo</p>
@@ -478,7 +478,7 @@ export default async function Home() {
             <article className="bg-white rounded-[1.6rem] border border-emerald-900/5 shadow-[0_24px_48px_-28px_rgba(5,46,34,0.35)] p-6 sm:p-7 flex flex-col">
               <span className="inline-flex w-12 h-12 rounded-2xl items-center justify-center" style={{ background: "#FEF3E2" }}><Icon d={I.bank} size={24} color="#B45309" /></span>
               <h3 className="mt-5 font-extrabold text-[1.3rem] tracking-tight">Bank transfer</h3>
-              <p className="mt-2 text-slate-600 leading-relaxed text-[0.97rem]">Pay by bank from the same checkout. The customer transfers to the details shown, and the payment is matched to your order automatically.</p>
+              <p className="mt-2 text-slate-600 leading-relaxed text-[0.97rem]">Pay by bank from the same checkout, through Paystack hosted checkout. The payment is matched to your order automatically.</p>
               <div className="mt-6 rounded-3xl border border-slate-200 bg-slate-50/60 p-4">
                 <div className="rounded-2xl bg-white border border-slate-200 shadow-sm p-4">
                   <p className="text-[0.72rem] font-bold tracking-[0.12em] uppercase text-slate-400">Transfer to · Demo</p>
@@ -745,7 +745,7 @@ export default async function Home() {
           <div className="mt-12 grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
             {([
               [I.shield, "Merchant verification", "Every merchant completes KYC before live collections switch on, so the platform stays clean for everyone."],
-              [I.lock, "Hosted checkout", "Card details are entered on hosted fields and handled by the card provider — never stored on your systems."],
+              [I.lock, "Hosted checkout", "Card details are entered on the Paystack hosted page — never stored on your systems."],
               [I.bolt, "Signed webhooks", "Each event is signed with your webhook secret, so your system can verify it really came from PrimeMarket Pay."],
               [I.eye, "Full audit trail", "Every payment, fee, refund and payout is recorded in your dashboard with its status and reference."],
             ] as const).map(([d, t, s]) => (

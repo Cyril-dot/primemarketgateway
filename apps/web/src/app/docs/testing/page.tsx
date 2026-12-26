@@ -3,7 +3,7 @@ import { H1, H2, H3, P, Pre, Note, Code, Table, Eyebrow, Lead, Pill } from "@/co
 
 export const metadata = {
   title: "Testing scenarios",
-  description: "Test PrimeMarket Pay with the mock rail: reference triggers for declines, timeouts and pending payments, a full walkthrough, and the go-live checklist.",
+  description: "Test PrimeMarket Pay with mock test mode: reference triggers for declines, timeouts and pending payments, a full walkthrough, and the go-live checklist.",
 };
 
 export default function Testing() {
@@ -19,8 +19,8 @@ export default function Testing() {
       <P>
         Test mode reproduces the failures you will actually meet, not just the happy path. You
         should not be finding out what a timeout does in production on a Friday. In test mode
-        the mock rail answers instead of a real gateway: no money moves and no prompt ever
-        reaches a real handset. One honest caveat, stated plainly: the mock rail only loads
+        mock test mode answers instead of Paystack: no money moves and no prompt ever
+        reaches a real handset. One honest caveat, stated plainly: mock test mode only loads
         when an API server boots in test mode — the production API at <Code>https://primemarketgateway.onrender.com</Code> 
         boots live, so this whole walkthrough is <strong>local development only</strong>,
         against your own local stack (the <Code>localhost</Code> URLs below are that local
@@ -44,7 +44,7 @@ export default function Testing() {
         issued from Developers after approval.
       </P>
       <Note tone="info" title="There are no magic test MoMo numbers">
-        Unlike card gateways, PrimeMarket Pay does not reserve special phone numbers
+        PrimeMarket Pay does not reserve special phone numbers
         that force an outcome. In test mode the <strong>reference string</strong>{" "}
         decides what happens (see Triggers below), and the phone number only needs to
         be a valid-format MoMo number — the examples in these docs use{" "}
@@ -67,7 +67,7 @@ export default function Testing() {
       <H2 id="walkthrough">A full walkthrough</H2>
       <P>
         Local development only: run the stack locally for this walkthrough — three
-        terminals: the API, the ingress that receives gateway callbacks, and the worker
+        terminals: the API, the ingress that receives Paystack callbacks, and the worker
         that drains the queue. Then drive it from a fourth. The mock callback below
         exists only on that local test-mode run; it is not an endpoint on the live API
         and must never be pointed at production.
@@ -91,7 +91,7 @@ curl http://localhost:3000/v1/payment_intents \\
 
       <P>
         In test mode no real prompt is sent, so simulate the customer approving by posting the
-        callback the gateway would have sent.
+        callback Paystack would have sent.
       </P>
 
       <Pre label="Simulate the customer approving — local mock callback only">{`curl http://localhost:3001/provider/mock/callback/YOUR_CALLBACK_TOKEN \\
@@ -117,8 +117,8 @@ curl http://localhost:3000/v1/payment_intents \\
 # Result: status is "failed". No ledger entry. No credit.`}</Pre>
 
       <Note tone="info" title="This is the forged-callback test">
-        The callback lied and it did not matter, because we asked the gateway directly and the
-        gateway&rsquo;s answer won. That is why someone who guesses your callback URL cannot move
+        The callback lied and it did not matter, because we asked Paystack directly and the
+        Paystack&rsquo;s answer won. That is why someone who guesses your callback URL cannot move
         money. Worth running once so you can see it.
       </Note>
 
@@ -189,7 +189,6 @@ WHERE status = 'unknown';`}</Pre>
           [<span key="a"><Code>unknown</Code> treated as pending, never as failed</span>, "Or you double-charge real people."],
           ["Fulfilment on the webhook, not the browser redirect", "The redirect is not proof of payment."],
           ["Secret key in a secrets manager", "Not in the repo."],
-          ["USSD fallback shown to the customer", "Where the rail provides one — prompts do not always arrive."],
           ["Checkout polls no faster than every 5 seconds", "The checkout re-query is throttled to once per 10 seconds per charge; there is no per-key rate limit."],
           ["Checkout returns after 3 seconds with a Return now link, only on a recorded failure; on success it stays on the receipt with a Start new payment button", "Pending or processing never redirects."],
           ["Tested a decline, a timeout and a duplicate", "All three will happen in your first week."],
@@ -204,7 +203,7 @@ WHERE status = 'unknown';`}</Pre>
 
       <H2 id="live-test">Verify production with a real GH₵1</H2>
       <P>
-        Test mode proves your code; it cannot prove the live gateway. Before you call a deploy
+        Test mode proves your code; it cannot prove live Paystack. Before you call a deploy
         done, run one real GH₵1 payment with a live key against 
         <Code>https://primemarketgateway.onrender.com/v1</Code>: create the intent, open the{" "}
         <Code>checkout_url</Code>, confirm on the consent screen, approve the prompt on the

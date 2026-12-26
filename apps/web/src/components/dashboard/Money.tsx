@@ -2,7 +2,6 @@ import { toDecimalString, type CanonicalStatus, type Money as ContractMoney } fr
 
 const CURRENCY_SYMBOLS: Record<string, string> = {
   GHS: "GH\u20B5",
-  NGN: "\u20A6",
 };
 
 /**
@@ -11,7 +10,7 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
  * THE POINT OF THE MONOREPO
  *
  * `toDecimalString` is the exact function the backend uses to
- * format an amount before it is hashed into a NALOPAY signature
+ * format an amount before it is signed for Paystack
  * and before it is written to the ledger. The frontend imports
  * that same function rather than reimplementing it.
  *
@@ -20,13 +19,8 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
  * until reconciliation. Sharing the function makes that class of
  * bug impossible rather than merely unlikely.
  *
- * The API sends integers in minor units — pesewas for GHS, kobo for
- * NGN. No float is created here.
- *
- * 2026 Nigeria expansion: `currency` is optional and defaults to GHS so
- * every existing call site keeps rendering exactly as before. Pages that
- * display a merchant's NGN balance must now pass currency="NGN"
- * explicitly — there's no way to infer it from the amount alone.
+ * The API sends integers in minor units — pesewas for GHS. No float
+ * is created here. `currency` defaults to GHS.
  */
 export function Money({
   minor,
@@ -34,7 +28,7 @@ export function Money({
   className = "",
 }: {
   minor: number | bigint;
-  currency?: "GHS" | "NGN";
+  currency?: "GHS";
   className?: string;
 }) {
   // Display is not provider validation. The contract's money()

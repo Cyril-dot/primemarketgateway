@@ -3,7 +3,7 @@
  * (migration 043, owner order 2026-12-25: Paystack as a gateway
  * option, direct MoMo push, admin payout endpoint).
  *
- * Same pattern as yebeck-settings.ts: single row, admin-set,
+ * Single row, admin-set,
  * secrets ENCRYPTED at rest with the Vault (AES-256-GCM), masked
  * reads (last four only), blank keeps existing, reads fail soft
  * pre-migration. The adapter is registered from these stored
@@ -23,9 +23,21 @@
 import type { NeonQueryFunction } from '@neondatabase/serverless';
 import { randomBytes } from 'node:crypto';
 import type { Vault } from './vault.js';
-import { normalizeCallbackBaseUrl } from './yebeck-settings.js';
 
 type Sql = NeonQueryFunction<false, false>;
+
+/**
+ * Normalise a callback base URL: strip trailing slashes and any
+ * already-appended /provider/<key>/callback[/<token>] suffix, so
+ * the webhook URL builders can append the canonical path exactly
+ * once whatever shape the operator pasted into CALLBACK_BASE_URL.
+ */
+export function normalizeCallbackBaseUrl(raw: string): string {
+  const base = raw.replace(/\/+$/, '');
+  return base
+    .replace(/\/provider\/[^/]+\/callback(\/[^/]+)?$/, '')
+    .replace(/\/+$/, '');
+}
 
 export const PAYSTACK_API_BASE_URL = 'https://api.paystack.co';
 

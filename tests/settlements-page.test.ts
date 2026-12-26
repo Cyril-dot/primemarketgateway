@@ -6,7 +6,7 @@
  * payout depends on was buried — and the Send copy still described
  * the deleted manual path ("your request goes to the admin, who
  * pays you and marks it paid"). The page now leads with the move
- * (fund first, then send) and the Send copy states the live Yebeck
+ * (fund first, then send) and the Send copy states the live Paystack
  * model (instant at any amount — the ≥ GH₵1,000 approval lock was
  * removed 2026-11-27, owner order). These are source-level checks:
  * the page is a client component with no DOM harness in this suite.

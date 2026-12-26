@@ -62,8 +62,6 @@ export const IconWallet = (p: IconProps) =>
   base(p, (<><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-9Z" /><path d="M15.5 12h.01" strokeWidth="2.6" /></>));
 export const IconRefund = (p: IconProps) =>
   base(p, (<><path d="M4 9a8 8 0 0 1 14.5-3.2L21 8" /><path d="M21 3.5V8h-4.5" /><path d="M20 15a8 8 0 0 1-14.5 3.2L3 16" /><path d="M3 20.5V16h4.5" /></>));
-export const IconSweep = (p: IconProps) =>
-  base(p, (<><path d="M4 17c3-1 5-4 6-8l1.5-4.5" /><path d="M13.5 4.5 20 11" /><path d="M3 21h18" /><path d="M7 21c.5-2 2-3.5 4-4" /></>));
 export const IconDoc = (p: IconProps) =>
   base(p, (<><path d="M6 3.5h8L19 8v12.5H6v-17Z" /><path d="M13.5 3.5V8.5H19" /><path d="M9 13h6M9 16.5h4" /></>));
 export const IconStore = (p: IconProps) =>

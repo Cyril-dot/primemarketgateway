@@ -156,7 +156,7 @@ test('a collection credits the merchant gross, then debits every deduction in th
     primemarketpayFeeMinor: 1_950n,  // 1.95%
     gatewayFeeMinor: 1_500n,
     reserveMinor: 5_000n,     // 5%
-    providerKey: 'nalo',
+    providerKey: 'paystack',
   });
 
   validateEntry(entry);
@@ -174,7 +174,7 @@ test('a collection credits the merchant gross, then debits every deduction in th
   // fee that passes straight through to the gateway expense below.
   assert.equal(revenue, 3_450n);
 
-  const float = effects.get(accountKey({ code: ACCOUNT_CODES.GATEWAY_FLOAT, scope: 'nalo', currency: 'GHS', mode: 'live' }));
+  const float = effects.get(accountKey({ code: ACCOUNT_CODES.GATEWAY_FLOAT, scope: 'paystack', currency: 'GHS', mode: 'live' }));
   // 100000 in, less the 1500 the gateway takes from us.
   assert.equal(float, 98_500n);
 });
@@ -187,7 +187,7 @@ test('a collection with no fees still balances', () => {
     primemarketpayFeeMinor: 0n,
     gatewayFeeMinor: 0n,
     reserveMinor: 0n,
-    providerKey: 'flutterwave',
+    providerKey: 'paystack',
   });
   validateEntry(entry);
   assert.equal(entry.postings.length, 2);
@@ -199,14 +199,14 @@ test('a failed collection posts nothing at all', () => {
 });
 
 test('idempotency keys are derived from the event, never from a clock', () => {
-  const a = collectionSucceeded({ ...CTX, chargeId: 'chg_9', grossMinor: 100n, primemarketpayFeeMinor: 0n, gatewayFeeMinor: 0n, reserveMinor: 0n, providerKey: 'nalo' });
-  const b = collectionSucceeded({ ...CTX, occurredAt: new Date('2027-01-01'), chargeId: 'chg_9', grossMinor: 100n, primemarketpayFeeMinor: 0n, gatewayFeeMinor: 0n, reserveMinor: 0n, providerKey: 'nalo' });
+  const a = collectionSucceeded({ ...CTX, chargeId: 'chg_9', grossMinor: 100n, primemarketpayFeeMinor: 0n, gatewayFeeMinor: 0n, reserveMinor: 0n, providerKey: 'paystack' });
+  const b = collectionSucceeded({ ...CTX, occurredAt: new Date('2027-01-01'), chargeId: 'chg_9', grossMinor: 100n, primemarketpayFeeMinor: 0n, gatewayFeeMinor: 0n, reserveMinor: 0n, providerKey: 'paystack' });
   assert.equal(a.idempotencyKey, b.idempotencyKey, 'same charge must always produce the same key');
 });
 
 test('payout and its failure are exact inverses', () => {
-  const out = payoutInitiated({ ...CTX, payoutId: 'po_1', amountMinor: 50_000n, providerKey: 'flutterwave' });
-  const back = payoutFailed({ ...CTX, payoutId: 'po_1', amountMinor: 50_000n, providerKey: 'flutterwave', attempt: 1 });
+  const out = payoutInitiated({ ...CTX, payoutId: 'po_1', amountMinor: 50_000n, providerKey: 'paystack' });
+  const back = payoutFailed({ ...CTX, payoutId: 'po_1', amountMinor: 50_000n, providerKey: 'paystack', attempt: 1 });
 
   validateEntry(out);
   validateEntry(back);
@@ -221,13 +221,13 @@ test('payout and its failure are exact inverses', () => {
 });
 
 test('retried payout failures get distinct idempotency keys', () => {
-  const a = payoutFailed({ ...CTX, payoutId: 'po_1', amountMinor: 100n, providerKey: 'nalo', attempt: 1 });
-  const b = payoutFailed({ ...CTX, payoutId: 'po_1', amountMinor: 100n, providerKey: 'nalo', attempt: 2 });
+  const a = payoutFailed({ ...CTX, payoutId: 'po_1', amountMinor: 100n, providerKey: 'paystack', attempt: 1 });
+  const b = payoutFailed({ ...CTX, payoutId: 'po_1', amountMinor: 100n, providerKey: 'paystack', attempt: 2 });
   assert.notEqual(a.idempotencyKey, b.idempotencyKey);
 });
 
 test('an unattributed credit goes to suspense, never to a merchant', () => {
-  const entry = unattributedCredit({ ...CTX, discrepancyId: 'dsc_1', amountMinor: 7_500n, providerKey: 'expresspay' });
+  const entry = unattributedCredit({ ...CTX, discrepancyId: 'dsc_1', amountMinor: 7_500n, providerKey: 'paystack' });
   validateEntry(entry);
   const keys = [...balanceEffects(entry).keys()];
   assert.equal(keys.some((k) => k.startsWith(ACCOUNT_CODES.SUSPENSE)), true);
@@ -250,7 +250,7 @@ test('reserve release moves value between two merchant liabilities', () => {
 });
 
 test('a reversal is an exact mirror and keeps both entries in history', () => {
-  const original = collectionSucceeded({ ...CTX, chargeId: 'chg_3', grossMinor: 12_345n, primemarketpayFeeMinor: 241n, gatewayFeeMinor: 185n, reserveMinor: 617n, providerKey: 'nalo' });
+  const original = collectionSucceeded({ ...CTX, chargeId: 'chg_3', grossMinor: 12_345n, primemarketpayFeeMinor: 241n, gatewayFeeMinor: 185n, reserveMinor: 617n, providerKey: 'paystack' });
   const rev = reverseEntry(original, 'duplicate callback processed');
 
   validateEntry(rev);
@@ -281,7 +281,7 @@ function mulberry32(seed: number) {
 /** Generate a random but internally consistent business event. */
 function randomEvent(rnd: () => number, i: number): JournalEntryInput | null {
   const merchantId = `mrc_${1 + Math.floor(rnd() * 5)}`;
-  const provider = ['nalo', 'flutterwave', 'expresspay'][Math.floor(rnd() * 3)];
+  const provider = ['paystack', 'paystack', 'paystack'][Math.floor(rnd() * 3)];
   const ctx: EventContext = { merchantId, currency: 'GHS', mode: 'live', occurredAt: new Date(1_700_000_000_000 + i * 1000) };
   const gross = BigInt(100 + Math.floor(rnd() * 5_000_000));
 
@@ -504,6 +504,6 @@ function settlementCtx() {
     mode: 'test' as const,
     occurredAt: new Date('2026-08-10T12:00:00Z'),
     payoutId: 'po_test_1',
-    providerKey: 'flutterwave',
+    providerKey: 'paystack',
   };
 }

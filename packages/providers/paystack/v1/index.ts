@@ -651,6 +651,32 @@ export class PaystackProviderV1 implements PaymentProvider {
     }
   }
 
+  /**
+   * Advisory account-name lookup (GET /bank/resolve) — the shape
+   * the API/worker payout and checkout paths already consume:
+   *   name   — the account holder's name
+   *   null   — Paystack definitively could not resolve the account
+   *   ''     — Paystack answered but named nobody
+   * Transport / 5xx failures THROW, so callers treat them as
+   * "unavailable" and fail open; a lookup must never refuse a
+   * payout or a prompt by itself.
+   */
+  async lookupAccountName(input: {
+    type: 'momo' | 'bank';
+    network?: 'mtn' | 'telecel' | 'at';
+    bankCode?: string;
+    accountNumber: string;
+  }): Promise<string | null> {
+    const bankCode = input.type === 'momo'
+      ? (input.network === 'mtn' ? 'MTN' : input.network === 'telecel' ? 'VOD' : 'ATL')
+      : (input.bankCode ?? '');
+    if (!bankCode || !input.accountNumber) return null;
+    const res = await this.client.resolveAccount(input.accountNumber, bankCode);
+    if (res.ok) return res.accountName?.trim() ? res.accountName.trim() : '';
+    if (res.status === 400 || res.status === 422) return null;
+    throw new Error(`Paystack account resolve failed (${res.status}): ${res.message}`);
+  }
+
   async healthCheck(): Promise<HealthStatus> {
     const t0 = Date.now();
     try {

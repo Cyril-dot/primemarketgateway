@@ -35,21 +35,21 @@ export function demoStuckCharges(): DemoStuckCharge[] {
       publicId: "chg_demo_8f31", merchantName: "Ama's Mart", status: "processing",
       requestedMinor: 25000, amountMinor: 25750, currency: "GHS",
       createdAt: ago(42 * MIN), ageMinutes: 42, isToday: true,
-      providerKey: "yebeck", hasRef: true, reviewReason: null, reviewDetail: null,
-      reason: "Provider has not confirmed the debit yet. The sweep keeps polling; do not re-charge the customer.",
+      providerKey: "paystack", hasRef: true, reviewReason: null, reviewDetail: null,
+      reason: "Provider has not confirmed the debit yet. The worker keeps rechecking; do not re-charge the customer.",
     },
     {
       publicId: "chg_demo_8e07", merchantName: "Kojo Electronics", status: "manual_review",
       requestedMinor: 189900, amountMinor: 195597, currency: "GHS",
       createdAt: ago(5 * HOUR + 12 * MIN), ageMinutes: 312, isToday: true,
-      providerKey: "yebeck", hasRef: true, reviewReason: "amount_mismatch", reviewDetail: null,
-      reason: "Credited amount differs from the requested amount. Held for a human check against the gateway statement.",
+      providerKey: "paystack", hasRef: true, reviewReason: "amount_mismatch", reviewDetail: null,
+      reason: "Credited amount differs from the requested amount. Held for a human check against the Paystack statement.",
     },
     {
       publicId: "chg_demo_7c92", merchantName: "Efua Fabrics", status: "pending",
       requestedMinor: 64000, amountMinor: 65920, currency: "GHS",
       createdAt: ago(26 * HOUR), ageMinutes: 1560, isToday: false,
-      providerKey: "blupay", hasRef: false, reviewReason: null, reviewDetail: null,
+      providerKey: "paystack", hasRef: false, reviewReason: null, reviewDetail: null,
       reason: "No provider reference on file — the prompt may never have reached the customer's phone.",
     },
   ];
@@ -70,7 +70,7 @@ export function demoOverview() {
       { action: "payout.marked_paid", created_at: ago(1 * HOUR + 5 * MIN), admin_name: "Kwame Finance", merchant_name: "Ama's Mart" },
       { action: "merchant.fees_updated", created_at: ago(2 * HOUR + 40 * MIN), admin_name: "Kwame Finance", merchant_name: "Kojo Electronics" },
       { action: "refund.sent", created_at: ago(4 * HOUR), admin_name: "Efua Reviewer", merchant_name: "BrightPath Tutoring" },
-      { action: "settings.gateway_switched", created_at: ago(1 * DAY + 2 * HOUR), admin_name: "Platform Owner", merchant_name: null },
+      { action: "settings.paystack_updated", created_at: ago(1 * DAY + 2 * HOUR), admin_name: "Platform Owner", merchant_name: null },
       { action: "merchant.suspended", created_at: ago(2 * DAY), admin_name: "Efua Reviewer", merchant_name: "OceanView Guest House" },
     ],
     stuckCharges: demoStuckCharges(),
@@ -98,20 +98,20 @@ export interface DemoMerchant {
   id: string; publicId: string; legalName: string; tradingName: string | null;
   status: string; createdAt: string;
   documentsUploaded: number; documentsApproved: number; payableMinor: string;
-  liveCharges: number; feeAkwaPayBpsOverride: number | null; feeReserveBpsOverride: number | null;
+  liveCharges: number; feeBpsOverride: number | null; feeReserveBpsOverride: number | null;
   /** Per-merchant method flags (migration 045), mirrored in demo rows. */
   methods: { momo: boolean; card: boolean; bank: boolean };
 }
 
 export function demoMerchants(): DemoMerchant[] {
   return [
-    { id: "m1", publicId: "mch_demo_amas_mart", legalName: "Ama Serwaa Ventures", tradingName: "Ama's Mart", status: "active", createdAt: ago(210 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "482350", liveCharges: 1284, feeAkwaPayBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: true, bank: true } },
-    { id: "m2", publicId: "mch_demo_kojo_elec", legalName: "Kojo Electronics Ltd", tradingName: "Kojo Electronics", status: "active", createdAt: ago(164 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "1930200", liveCharges: 3411, feeAkwaPayBpsOverride: 450, feeReserveBpsOverride: 500, methods: { momo: true, card: true, bank: false } },
-    { id: "m3", publicId: "mch_demo_efua_fabrics", legalName: "Efua Fabrics", tradingName: null, status: "active", createdAt: ago(98 * DAY), documentsUploaded: 4, documentsApproved: 4, payableMinor: "96400", liveCharges: 402, feeAkwaPayBpsOverride: null, feeReserveBpsOverride: 250, methods: { momo: true, card: false, bank: false } },
-    { id: "m4", publicId: "mch_demo_northgate", legalName: "Northgate Pharmacy Ltd", tradingName: "Northgate Pharmacy", status: "pending_kyb", createdAt: ago(2 * DAY), documentsUploaded: 5, documentsApproved: 3, payableMinor: "0", liveCharges: 0, feeAkwaPayBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: false, bank: false } },
-    { id: "m5", publicId: "mch_demo_brightpath", legalName: "BrightPath Tutoring", tradingName: null, status: "active", createdAt: ago(76 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "228750", liveCharges: 619, feeAkwaPayBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: true, bank: true } },
-    { id: "m6", publicId: "mch_demo_oceanview", legalName: "OceanView Guest House", tradingName: null, status: "suspended", createdAt: ago(301 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "51200", liveCharges: 890, feeAkwaPayBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: true, bank: false } },
-    { id: "m7", publicId: "mch_demo_yaw_foods", legalName: "Yaw Foods & Grill", tradingName: "Yaw Foods", status: "pending_kyb", createdAt: ago(6 * HOUR), documentsUploaded: 2, documentsApproved: 0, payableMinor: "0", liveCharges: 0, feeAkwaPayBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: false, bank: false } },
+    { id: "m1", publicId: "mch_demo_amas_mart", legalName: "Ama Serwaa Ventures", tradingName: "Ama's Mart", status: "active", createdAt: ago(210 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "482350", liveCharges: 1284, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: true, bank: true } },
+    { id: "m2", publicId: "mch_demo_kojo_elec", legalName: "Kojo Electronics Ltd", tradingName: "Kojo Electronics", status: "active", createdAt: ago(164 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "1930200", liveCharges: 3411, feeBpsOverride: 450, feeReserveBpsOverride: 500, methods: { momo: true, card: true, bank: false } },
+    { id: "m3", publicId: "mch_demo_efua_fabrics", legalName: "Efua Fabrics", tradingName: null, status: "active", createdAt: ago(98 * DAY), documentsUploaded: 4, documentsApproved: 4, payableMinor: "96400", liveCharges: 402, feeBpsOverride: null, feeReserveBpsOverride: 250, methods: { momo: true, card: false, bank: false } },
+    { id: "m4", publicId: "mch_demo_northgate", legalName: "Northgate Pharmacy Ltd", tradingName: "Northgate Pharmacy", status: "pending_kyb", createdAt: ago(2 * DAY), documentsUploaded: 5, documentsApproved: 3, payableMinor: "0", liveCharges: 0, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: false, bank: false } },
+    { id: "m5", publicId: "mch_demo_brightpath", legalName: "BrightPath Tutoring", tradingName: null, status: "active", createdAt: ago(76 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "228750", liveCharges: 619, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: true, bank: true } },
+    { id: "m6", publicId: "mch_demo_oceanview", legalName: "OceanView Guest House", tradingName: null, status: "suspended", createdAt: ago(301 * DAY), documentsUploaded: 5, documentsApproved: 5, payableMinor: "51200", liveCharges: 890, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: true, bank: false } },
+    { id: "m7", publicId: "mch_demo_yaw_foods", legalName: "Yaw Foods & Grill", tradingName: "Yaw Foods", status: "pending_kyb", createdAt: ago(6 * HOUR), documentsUploaded: 2, documentsApproved: 0, payableMinor: "0", liveCharges: 0, feeBpsOverride: null, feeReserveBpsOverride: null, methods: { momo: true, card: false, bank: false } },
   ];
 }
 
@@ -157,10 +157,10 @@ export interface DemoPayoutRow {
 
 export function demoPayouts(): DemoPayoutRow[] {
   return [
-    { id: "p1", publicId: "po_demo_1042", amountMinor: "120000", commissionMinor: "6000", netMinor: "114000", currency: "GHS", status: "processing", providerKey: "yebeck", destination: { kind: "momo", account: "024 000 1001", name: "Ama Serwaa", network: "MTN" }, requestedAt: ago(38 * MIN), merchantName: "Ama's Mart", merchantPublicId: "mch_demo_amas_mart", merchantEmail: "ama@amas-mart.example.com", approvals: 0, failureReason: null, source: "merchant_request" },
-    { id: "p2", publicId: "po_demo_1041", amountMinor: "845000", commissionMinor: "42250", netMinor: "802750", currency: "GHS", status: "failed", providerKey: "yebeck", destination: { kind: "momo", account: "020 000 1002", name: "Kojo Electronics Ltd", network: "Telecel" }, requestedAt: ago(3 * HOUR), merchantName: "Kojo Electronics", merchantPublicId: "mch_demo_kojo_elec", approvals: 0, failureReason: "Provider refused the send: destination wallet limit reached. Re-drive by hand once the merchant confirms headroom.", source: "merchant_request" },
-    { id: "p3", publicId: "po_demo_1040", amountMinor: "45000", commissionMinor: "2250", netMinor: "42750", currency: "GHS", status: "unknown", providerKey: "yebeck", destination: { kind: "momo", account: "027 000 1003", name: "Efua Fabrics", network: "AirtelTigo" }, requestedAt: ago(5 * HOUR), merchantName: "Efua Fabrics", merchantPublicId: "mch_demo_efua_fabrics", approvals: 0, failureReason: "Gateway timed out without confirming. Money may have moved — check the gateway statement before any re-send.", source: "auto_withdrawal" },
-    { id: "p4", publicId: "po_demo_1039", amountMinor: "260000", commissionMinor: "13000", netMinor: "247000", currency: "GHS", status: "paid", providerKey: "yebeck", destination: { kind: "bank", account: "0123456789", name: "BrightPath Tutoring", network: null }, requestedAt: ago(1 * DAY + 2 * HOUR), merchantName: "BrightPath Tutoring", merchantPublicId: "mch_demo_brightpath", approvals: 1, failureReason: null, source: "merchant_request", decisions: [{ adminName: "Kwame Finance", decision: "approve", note: null, at: ago(1 * DAY + HOUR) }] },
+    { id: "p1", publicId: "po_demo_1042", amountMinor: "120000", commissionMinor: "6000", netMinor: "114000", currency: "GHS", status: "processing", providerKey: "paystack", destination: { kind: "momo", account: "024 000 1001", name: "Ama Serwaa", network: "MTN" }, requestedAt: ago(38 * MIN), merchantName: "Ama's Mart", merchantPublicId: "mch_demo_amas_mart", merchantEmail: "ama@amas-mart.example.com", approvals: 0, failureReason: null, source: "merchant_request" },
+    { id: "p2", publicId: "po_demo_1041", amountMinor: "845000", commissionMinor: "42250", netMinor: "802750", currency: "GHS", status: "failed", providerKey: "paystack", destination: { kind: "momo", account: "020 000 1002", name: "Kojo Electronics Ltd", network: "Telecel" }, requestedAt: ago(3 * HOUR), merchantName: "Kojo Electronics", merchantPublicId: "mch_demo_kojo_elec", approvals: 0, failureReason: "Provider refused the send: destination wallet limit reached. Re-drive by hand once the merchant confirms headroom.", source: "merchant_request" },
+    { id: "p3", publicId: "po_demo_1040", amountMinor: "45000", commissionMinor: "2250", netMinor: "42750", currency: "GHS", status: "unknown", providerKey: "paystack", destination: { kind: "momo", account: "027 000 1003", name: "Efua Fabrics", network: "AirtelTigo" }, requestedAt: ago(5 * HOUR), merchantName: "Efua Fabrics", merchantPublicId: "mch_demo_efua_fabrics", approvals: 0, failureReason: "Paystack timed out without confirming. Money may have moved — check the Paystack statement before any re-send.", source: "auto_withdrawal" },
+    { id: "p4", publicId: "po_demo_1039", amountMinor: "260000", commissionMinor: "13000", netMinor: "247000", currency: "GHS", status: "paid", providerKey: "paystack", destination: { kind: "bank", account: "0123456789", name: "BrightPath Tutoring", network: null }, requestedAt: ago(1 * DAY + 2 * HOUR), merchantName: "BrightPath Tutoring", merchantPublicId: "mch_demo_brightpath", approvals: 1, failureReason: null, source: "merchant_request", decisions: [{ adminName: "Kwame Finance", decision: "approve", note: null, at: ago(1 * DAY + HOUR) }] },
     { id: "p5", publicId: "po_demo_1038", amountMinor: "98000", commissionMinor: "4900", netMinor: "93100", currency: "GHS", status: "paid", providerKey: "manual", destination: { kind: "momo", account: "024 000 1005", name: "Ama Serwaa", network: "MTN" }, requestedAt: ago(2 * DAY), merchantName: "Ama's Mart", merchantPublicId: "mch_demo_amas_mart", approvals: 1, failureReason: null, source: "merchant_request" },
   ];
 }
@@ -184,44 +184,10 @@ export function demoRefunds(): DemoRefundRow[] {
   ];
 }
 
-/* ── Sweep log (GET /admin/sweep-logs) ───────────────────────────── */
-
-export function demoSweepLog() {
-  const rows = [
-    { id: "s1", amount_minor: "512400", admin_user_id: "u1", admin_name: "Platform Owner", destination_kind: "mobile_money", destination_account: "024 000 3001", destination_network: "MTN", destination_bank_code: null, yebeck_reference: "demo-sweep-991", status: "sent" as const, failure_reason: null, created_at: ago(3 * HOUR), completed_at: ago(3 * HOUR - 2 * MIN) },
-    { id: "s2", amount_minor: "498750", admin_user_id: "u2", admin_name: "Kwame Finance", destination_kind: "mobile_money", destination_account: "020 000 3002", destination_network: "Telecel", destination_bank_code: null, yebeck_reference: "demo-sweep-984", status: "sent" as const, failure_reason: null, created_at: ago(1 * DAY + 4 * HOUR), completed_at: ago(1 * DAY + 4 * HOUR - 2 * MIN) },
-    { id: "s3", amount_minor: "505100", admin_user_id: "u1", admin_name: "Platform Owner", destination_kind: "bank", destination_account: "0123456789", destination_network: null, destination_bank_code: "300301", yebeck_reference: null, status: "failed" as const, failure_reason: "Bank rejected the transfer: account name mismatch. The float stayed in the gateway.", created_at: ago(2 * DAY + 5 * HOUR), completed_at: null },
-    { id: "s4", amount_minor: "521900", admin_user_id: "u2", admin_name: "Kwame Finance", destination_kind: "mobile_money", destination_account: "020 000 3002", destination_network: "Telecel", destination_bank_code: null, yebeck_reference: "demo-sweep-970", status: "sent" as const, failure_reason: null, created_at: ago(3 * DAY + 2 * HOUR), completed_at: ago(3 * DAY + 2 * HOUR - 3 * MIN) },
-  ];
-  const perDay = new Map<string, number>();
-  for (const r of rows) {
-    if (r.status !== "sent") continue;
-    const day = r.created_at.slice(0, 10);
-    perDay.set(day, (perDay.get(day) ?? 0) + Number(r.amount_minor));
-  }
-  return {
-    data: rows,
-    per_day: [...perDay.entries()].map(([day, total]) => ({ day, total_minor: String(total) })),
-    grand_total_minor: String([...perDay.values()].reduce((a, b) => a + b, 0)),
-  };
-}
-
 /* ── Settings (GET /admin/settings*) ─────────────────────────────── */
 
 export function demoSettings() {
   return {
-    view: {
-      configured: true,
-      api_key_masked: "••••••••demo",
-      callback_token_masked: "••••••••demo",
-      webhook_url: "https://primemarketgateway.onrender.com/ingress/yebeck/demo",
-      updated_at: ago(6 * DAY),
-      environment: "live",
-      ingress_token_env_set: true,
-      ingress_token_matches_env: true,
-      max_disbursement_minor: 1_000_000,
-      max_withdrawal_minor: 1_000_000,
-    },
     activeGateway: "paystack",
     cardGateway: "paystack",
     bankGateway: "paystack",
@@ -260,13 +226,30 @@ export function demoSettings() {
       reason: null as string | null,
     },
     withdrawalsEnabled: true,
-    payoutsEnabled: true,
-    sweep: {
-      threshold_minor: "500000",
-      wallets: [
-        { id: "w1", admin_user_id: "u1", admin_name: "Platform Owner", destination_kind: "mobile_money" as const, account_number: "024 000 3001", network: "MTN", bank_code: null, account_name: "Platform Owner", created_at: ago(40 * DAY) },
-        { id: "w2", admin_user_id: "u2", admin_name: "Kwame Finance", destination_kind: "mobile_money" as const, account_number: "020 000 3002", network: "Telecel", bank_code: null, account_name: "Kwame Finance", created_at: ago(38 * DAY) },
-      ],
-    },
+    payoutsEnabled: true
+  };
+}
+
+/* ── Merchant detail (GET /admin/merchants/:id) ──────────────────── */
+
+export function demoMerchantDetail(publicId: string) {
+  return {
+    merchant: { public_id: publicId, email: "owner@merchant.example.com", phone: "024 000 0000" },
+    documents: [
+      { id: "d1", doc_type: "business_registration", uploaded_at: ago(200 * DAY), reviewed_at: ago(199 * DAY), approved: true, reject_reason: null },
+      { id: "d2", doc_type: "owner_id", uploaded_at: ago(200 * DAY), reviewed_at: ago(199 * DAY), approved: true, reject_reason: null },
+      { id: "d3", doc_type: "proof_of_address", uploaded_at: ago(199 * DAY), reviewed_at: null, approved: null, reject_reason: null },
+    ],
+    api_keys: [
+      { id: "k1", mode: "live", key_type: "secret", lookup_prefix: "sk_live_demo", last_four: "demo", label: "Production", created_at: ago(190 * DAY), last_used_at: ago(2 * HOUR), revoked_at: null },
+      { id: "k2", mode: "test", key_type: "secret", lookup_prefix: "sk_test_demo", last_four: "demo", label: "Testing", created_at: ago(205 * DAY), last_used_at: ago(3 * DAY), revoked_at: null },
+    ],
+    payout_account: { kind: "mobile_money", account: "024 000 1001", name: "Demo Merchant", network: "MTN", bank_code: null, balance_minor: "482350" },
+    payments: [
+      { id: "chg_demo_1", amount_minor: "103000", currency: "GHS", status: "succeeded", method: "mobile_money", network: "MTN", provider: "paystack", created_at: ago(3 * HOUR) },
+      { id: "chg_demo_2", amount_minor: "25750", currency: "GHS", status: "succeeded", method: "card", network: null, provider: "paystack", created_at: ago(1 * DAY) },
+      { id: "chg_demo_3", amount_minor: "65920", currency: "GHS", status: "failed", method: "mobile_money", network: "Telecel", provider: "paystack", created_at: ago(2 * DAY) },
+    ],
+    balances: { ready_minor: "482350", pending_minor: "128400", payout_account_minor: "482350" },
   };
 }

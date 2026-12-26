@@ -178,11 +178,10 @@ export interface DispatchablePayout {
    */
   providerRef?: string | null;
   /**
-   * The provider send fee charged ON TOP of this payout (migration
-   * 027), in minor units — on the MojoPay rail, the move-fee
-   * pass-through debited from the funding account alongside the send.
-   * Null when none was charged (every BluPay row; MojoPay rows before
-   * dispatch stamps it) or pre-migration.
+   * The provider send fee stamped on this payout (migration 027),
+   * in minor units. Historical rows may carry a stamped fee from
+   * a removed rail; Paystack rows are null (its fee is reported
+   * at settlement, never pre-deducted).
    */
   providerFeeMinor: bigint | null;
   dispatchAttempts: number;
@@ -242,13 +241,17 @@ export class PayoutRepo {
     }>;
 
     if (!row) {
-      return { enabled: false, minMinor: 0n, maxMinor: null, providerKey: null };
+      return { enabled: false, minMinor: 0n, maxMinor: null, providerKey: 'paystack' };
     }
     return {
       enabled: row.auto_withdraw_enabled,
       minMinor: BigInt(row.min_minor),
       maxMinor: row.max_minor == null ? null : BigInt(row.max_minor),
-      providerKey: row.auto_withdraw_provider_key,
+      // Paystack is the only gateway (2026-12-26): a saved legacy
+      // auto-withdraw provider heals to Paystack on read — no SQL
+      // needed, and new auto-withdrawals stamp 'paystack'.
+      // (Migration 046 also rewrites the stored value.)
+      providerKey: 'paystack',
     };
   }
 
@@ -299,7 +302,7 @@ export class PayoutRepo {
         auto_withdraw_enabled = COALESCE(${patch.enabled ?? null}, auto_withdraw_enabled),
         auto_withdraw_min_minor = COALESCE(${patch.minMinor?.toString() ?? null}::bigint, auto_withdraw_min_minor),
         auto_withdraw_max_minor = CASE WHEN ${patch.maxMinor === undefined} THEN auto_withdraw_max_minor ELSE ${patch.maxMinor?.toString() ?? null}::bigint END,
-        auto_withdraw_provider_key = CASE WHEN ${patch.providerKey === undefined} THEN auto_withdraw_provider_key ELSE ${patch.providerKey} END
+        auto_withdraw_provider_key = CASE WHEN ${patch.providerKey === undefined} THEN auto_withdraw_provider_key ELSE 'paystack' END
       WHERE id = ${merchantId}::uuid
     `;
   }
@@ -473,7 +476,7 @@ export class PayoutRepo {
    * stamped on EVERY attempt (markProcessing + recordDispatchAttemptFailed),
    * so this counts distinct payouts attempted, not raw provider requests —
    * a payout retried three times today still counts once. That
-   * undercounts against BluPay's per-request daily quota, so the cap
+   * undercounts against a per-request daily quota, so the cap
    * is a soft guard, not an exact meter; the stop-on-429 sweep
    * behaviour is what catches the quota actually running out. Ghana
    * is UTC+0 year-round, so the caller passes a UTC-midnight date.
@@ -633,9 +636,8 @@ export class PayoutRepo {
    * 1) or refused transiently (429 / 5xx) — the row returns to
    * exactly the state it was in, due for the next sweep.
    *
-   * Yebeck takes no reference or idempotency key on a disbursement
-   * (see the adapter header), so the claim is the only thing
-   * stopping two sends: the gateway cannot dedupe for us. A
+   * The claim is the only thing stopping two sends: the gateway
+   * cannot dedupe for us. A
    * timed-out send is therefore never re-issued — the row goes to
    * `unknown`, where pollProcessing re-queries it by provider_ref,
    * and a row with no reference at all waits for a human (see

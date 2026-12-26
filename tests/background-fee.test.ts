@@ -54,7 +54,7 @@ test('GH₵100 requested: the customer pays GH₵103, the merchant is credited G
     primemarketpayFeeMinor: fees.primemarketpayMinor,
     gatewayFeeMinor: fees.gatewayMinor,
     reserveMinor: fees.reserveMinor,
-    providerKey: 'yebeck',
+    providerKey: 'paystack',
   });
   assert.equal(entry.idempotencyKey, 'collection_succeeded:chg_fee1');
   const payable = entry.postings.filter((p) => p.account.code === 'merchant_payable');
@@ -129,7 +129,7 @@ const PAYMENT_ROW: Record<string, string | null> = {
   amount: '10000',
   currency: 'GHS',
   status: 'succeeded',
-  settled_provider_key: 'yebeck',
+  settled_provider_key: 'paystack',
   created_at: '2026-11-27T09:00:00.000Z',
   reference: 'order-fee-1',
   method: 'mobile_money',
@@ -154,7 +154,7 @@ async function withMeApi(fn: (base: string, seen: { queries: string[] }) => Prom
     identity: {} as never,
     payments: {} as never,
     providers: new Map(),
-    defaultProviderKey: 'yebeck',
+    defaultProviderKey: 'paystack',
     callbackBaseUrl: 'https://hooks.test',
     meDeps: {
       sessions,
