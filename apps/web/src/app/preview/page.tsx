@@ -323,6 +323,22 @@ export default function PreviewPage() {
           </Link>
           .
         </p>
+        <div className="mt-4 flex flex-wrap gap-2.5">
+          <a
+            href="/primemarket-pay-integration-guide.pdf"
+            download
+            className="inline-flex h-11 items-center rounded-full bg-[#D92D20] px-5 text-[0.9rem] font-bold text-white transition hover:bg-[#b42318] active:scale-[0.98]"
+          >
+            Download integration guide (PDF)
+          </a>
+          <a
+            href="/primemarket-pay-integration-guide.md"
+            download
+            className="inline-flex h-11 items-center rounded-full border border-[#052E22]/25 bg-white px-5 text-[0.9rem] font-bold text-[#052E22] transition hover:border-[#052E22] active:scale-[0.98]"
+          >
+            Download as Markdown
+          </a>
+        </div>
 
         <section className="mt-6 rounded-2xl bg-white p-5 shadow-[0_10px_36px_-18px_rgba(5,46,34,0.35)] sm:p-6">
           <h2 className="text-[1.05rem] font-bold text-[#052E22]">1 · Your merchant key</h2>

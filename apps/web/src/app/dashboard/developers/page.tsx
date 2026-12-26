@@ -342,6 +342,12 @@ export default function Developers() {
               Read the documentation
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </a>
+            <a href="/primemarket-pay-integration-guide.pdf" download className={`${BTN_GHOST} !h-11 w-full`}>
+              Download integration guide (PDF)
+            </a>
+            <a href="/primemarket-pay-integration-guide.md" download className={`${BTN_GHOST} !h-11 w-full`}>
+              Integration guide (.md)
+            </a>
             <a href="/docs/primemarketpay-api-reference.md" download className={`${BTN_GHOST} !h-11 w-full`}>
               API reference (.md)
             </a>

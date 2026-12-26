@@ -98,6 +98,20 @@ export default function DocsIntro() {
             >
               Get your API keys
             </Link>
+            <a
+              href="/primemarket-pay-integration-guide.pdf"
+              download
+              className="inline-flex items-center gap-2 rounded-full border border-white/30 px-5 py-3 text-[0.92rem] font-bold text-white transition hover:border-white/70 hover:bg-white/10 active:scale-[0.98]"
+            >
+              Download integration guide (PDF)
+            </a>
+            <a
+              href="/primemarket-pay-integration-guide.md"
+              download
+              className="inline-flex items-center gap-2 rounded-full border border-white/30 px-5 py-3 text-[0.92rem] font-bold text-white transition hover:border-white/70 hover:bg-white/10 active:scale-[0.98]"
+            >
+              Markdown
+            </a>
           </div>
           <dl className="mt-9 grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-white/12 ring-1 ring-white/12 sm:grid-cols-4">
             {[

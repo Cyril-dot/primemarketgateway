@@ -140,6 +140,30 @@ export default function Integration() {
         the step most integrations miss.
       </Lead>
 
+      <div className="my-6 flex flex-wrap gap-3">
+        <a
+          href="/primemarket-pay-integration-guide.pdf"
+          download
+          className="inline-flex items-center gap-2 rounded-full bg-[#D92D20] px-5 py-3 text-[0.92rem] font-bold text-white transition hover:bg-[#b42318] active:scale-[0.98]"
+        >
+          Download integration guide (PDF)
+        </a>
+        <a
+          href="/primemarket-pay-integration-guide.md"
+          download
+          className="inline-flex items-center gap-2 rounded-full border border-[#052E22]/25 px-5 py-3 text-[0.92rem] font-bold text-[#052E22] transition hover:border-[#052E22] active:scale-[0.98]"
+        >
+          Download as Markdown
+        </a>
+        <a
+          href="/docs/primemarketpay-postman-collection.json"
+          download
+          className="inline-flex items-center gap-2 rounded-full border border-[#052E22]/25 px-5 py-3 text-[0.92rem] font-bold text-[#052E22] transition hover:border-[#052E22] active:scale-[0.98]"
+        >
+          Postman collection
+        </a>
+      </div>
+
       <Note tone="info" title="Try it live first">
         The <Link href="/preview" className="font-semibold underline">live preview</Link>{" "}
         runs this exact flow in your browser: paste your merchant key, test the
