@@ -74,6 +74,7 @@ export interface RecheckableCharge {
   readonly createdAt: Date;
   /** Null when the charge has never been polled — due at once. */
   readonly lastPolledAt: Date | null;
+  readonly actionStartedAt?: Date | null;
 }
 
 export interface CheckoutRecheckDeps {
@@ -108,14 +109,16 @@ export function makeCheckoutRechecker(deps: CheckoutRecheckDeps): (chargePublicI
     try {
       const charge = await deps.findCharge(chargePublicId);
       // Terminal, 'created', or unknown: nothing to re-query.
-      if (!charge) return 'skipped';
+      if (!charge) { log('info', `[PM-CONFIRM] recheck skipped charge=${chargePublicId} reason=not_settleable_or_no_attempt`); return 'skipped'; }
       if (!deps.hasProvider(charge.providerKey)) {
-        log('debug', 'checkout re-check skipped: no adapter', { chargeId: chargePublicId, providerKey: charge.providerKey });
+        log('warn', `[PM-CONFIRM] recheck skipped charge=${chargePublicId} reason=no_adapter provider=${charge.providerKey}`, { chargeId: chargePublicId, providerKey: charge.providerKey });
         return 'skipped';
       }
       if (charge.lastPolledAt != null && now() - charge.lastPolledAt.getTime() < minQuietMs) {
+        log('info', `[PM-CONFIRM] recheck throttled charge=${chargePublicId} stored=${charge.status}`);
         return 'skipped';
       }
+      log('info', `[PM-CONFIRM] recheck querying charge=${chargePublicId} stored=${charge.status} ref=${charge.providerRef}`);
       const outcome = (await deps.pollOne(charge)) as { kind?: string } | null;
       return outcome != null && typeof outcome === 'object' && outcome.kind === 'resolved' ? 'settled' : 'still_pending';
     } catch (err) {

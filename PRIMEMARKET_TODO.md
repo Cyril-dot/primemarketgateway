@@ -334,3 +334,26 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   real test per method + one small ready-money payout, then live
   keys. Rotate the removed gateway's portal password (git history)
   and any keys pasted in chat.
+
+## v16 — confirmation stuck fix (26 Dec 2026)
+- Live GH₵1.03 payment-link test: confirmation kept waiting.
+  Weak links fixed end to end: wrong whsec_ (WHK_ URL code) no
+  longer blocks valid legacy x-paystack-signature webhook;
+  paid charge left 'created' bridges via processing in poller +
+  callback worker and checkout GET re-checks created charges;
+  checkout GET always re-reads fresh status after re-check;
+  OTP accept moves to processing for any post-OTP state and
+  returns real status; abandoned grace runs from prompt attempt
+  time (not intent creation), in-window poll wait capped 15s;
+  frontend poll hold lifts on form unmount, polls log every
+  status, direct poll stays 5s through the action window.
+- [PM-CONFIRM] logs: checkout_poll, recheck querying/throttled/
+  skipped, verify reported, resolved/credit, webhook accepted/
+  received/rejected/unknown_ref/settled. [PM-CHECKOUT] poll
+  lines every poll + poll_http_error.
+- Verified: suite 652 (649 pass, 3 skipped, 0 fail) incl. new
+  confirm-flow 7/7, backend tsc, web tsc, next build pass,
+  success receipt shots primemarket-confirm-v16-success-*
+  desktop/360/320 overflow 0 (stubbed processing→succeeded).
+- Redeploy Render backend first, then Vercel web; fresh GH₵1.03
+  payment-link attempt, SMS code, PIN prompt, receipt.

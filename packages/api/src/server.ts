@@ -576,9 +576,16 @@ async function route(
     const result = await (provider as any).validateOtp(resolved.providerRef, body.otp, providerCtx, inputKind);
     if (!result.ok) return sendError(res, 402, 'otp_invalid', result.error.message);
     log('info', '[PM-CHECKOUT] otp answered', { intentId: resolved.intentId, status: result.value.status, nextAction: result.value.nextAction?.type ?? null });
-    if (result.value.nextAction?.type === 'await_prompt') {
+    // Move to processing on ANY post-OTP state except a repeat
+    // OTP ask: submit_otp can answer pay_offline (await_prompt),
+    // pending, or even success — all mean the prompt/settlement
+    // is in flight and the confirmation poll must own it. Leaving
+    // requires_action + a stale submit_otp next_action bounced
+    // the page back to the code box / waiting forever.
+    if (result.value.nextAction?.type !== 'submit_otp') {
       await cfg.payments.updateChargeStatus(resolved.chargeId, 'processing').catch(() => {});
     }
+    log('info', `[PM-CONFIRM] otp_accepted intent=${resolved.intentId} providerStatus=${result.value.status} nextAction=${result.value.nextAction?.type ?? 'none'}`);
 
     // If validation returns a DIFFERENT providerRef than the one
     // captured at initiation, persist it — otherwise the status
@@ -604,9 +611,13 @@ async function route(
     }
 
     if (result.value.nextAction) {
-      cfg.payments.updateIntentNextAction(resolved.intentId, result.value.nextAction).catch(() => {});
+      await cfg.payments.updateIntentNextAction(resolved.intentId, result.value.nextAction).catch(() => {});
     }
-    return send(res, 200, { status: 'requires_action', next_action: result.value.nextAction });
+    return send(res, 200, {
+      status: result.value.nextAction?.type === 'submit_otp' ? 'requires_action' : 'processing',
+      provider_status: result.value.status,
+      next_action: result.value.nextAction,
+    });
   }
 
   // Public MoMo verify route — authenticated by client_secret, not API key
@@ -2314,12 +2325,14 @@ async function getCheckoutIntent(req: IncomingMessage, res: ServerResponse, cfg:
   // without provider truth, never double-credits, and never fails
   // this read — any error leaves the stored status standing.
   let status = charge.status;
-  if (cfg.recheckCharge && (status === 'unknown' || status === 'processing' || status === 'requires_action')) {
+  if (cfg.recheckCharge && (status === 'created' || status === 'unknown' || status === 'processing' || status === 'requires_action')) {
     const outcome = await cfg.recheckCharge(charge.publicId).catch(() => 'skipped' as const);
-    if (outcome === 'settled' || outcome === 'still_pending') {
-      const fresh = await cfg.payments.findChargeByPublicId(publicId.replace(/^pi_/, 'chg_')).catch(() => null);
-      if (fresh) status = fresh.status;
-    }
+    // Always re-read: a webhook may have settled the charge while
+    // this poll was throttled/skipped — answering the stale
+    // pre-read status is how confirmation spun on a paid charge.
+    const fresh = await cfg.payments.findChargeByPublicId(publicId.replace(/^pi_/, 'chg_')).catch(() => null);
+    if (fresh) status = fresh.status;
+    cfg.log?.('info', `[PM-CONFIRM] checkout_poll intent=${publicId} charge=${charge.publicId} outcome=${outcome} status=${status}`);
   }
 
   // Fetch full intent + merchant name

@@ -600,9 +600,15 @@ export class PaystackProviderV1 implements PaymentProvider {
         return { ok: false, reason: 'Paystack-Signature timestamp outside 300s tolerance', alert: true };
       }
       const expected = hmacSha512Hex(this.creds.webhookSecret, `${t}.${raw.body}`);
-      return secureCompare(expected, v1)
-        ? { ok: true, method: 'hmac' }
-        : { ok: false, reason: 'Paystack-Signature HMAC mismatch', alert: true };
+      if (secureCompare(expected, v1)) return { ok: true, method: 'hmac' };
+      // A wrong whsec_ in Admin Settings (e.g. the WHK_ webhook-URL
+      // code pasted as the secret, live 2026-12-26) must not kill
+      // charge.success when Paystack also sent the legacy
+      // secret-key signature — fall through and try that before
+      // rejecting. Still fail-closed: one of the two must verify.
+      if (!headers['x-paystack-signature']) {
+        return { ok: false, reason: 'Paystack-Signature HMAC mismatch', alert: true };
+      }
     }
     const legacy = headers['x-paystack-signature'];
     if (legacy) {

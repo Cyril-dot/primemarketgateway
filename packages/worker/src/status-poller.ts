@@ -77,6 +77,10 @@ export interface PollableCharge extends ChargeRow {
   providerRef: string | null;
   pollAttempts: number;
   createdAt: Date;
+  /** When the latest provider attempt (prompt/OTP) started. The
+   * abandoned-grace window runs from HERE, not charge creation —
+   * a payer may sit on a payment link long before confirming. */
+  actionStartedAt?: Date | null;
 }
 
 export interface PollerDeps {
@@ -232,6 +236,8 @@ export class StatusPoller {
     }
 
     const reported = result.value.status;
+    const actionAge = Date.now() - (charge.actionStartedAt?.getTime() ?? charge.createdAt.getTime());
+    this.log('info', `[PM-CONFIRM] verify charge=${charge.publicId} stored=${charge.status} reported=${reported} ref=${charge.providerRef} actionAgeS=${Math.round(actionAge / 1000)} attempts=${charge.pollAttempts}`, { chargeId: charge.publicId, stored: charge.status, reported });
 
     // Paystack verify reports 'abandoned' (canonical 'expired') for a
     // charge still waiting on the customer — send_otp code not yet
@@ -240,10 +246,13 @@ export class StatusPoller {
     // SMS code arrived, page flipped to failed, no PIN prompt).
     // Inside the action window it is still pending; only an old
     // abandoned charge is written off.
-    if (reported === 'expired' && age < ACTION_GRACE_MS) {
-      const wait = nextBackoffSeconds(charge.pollAttempts);
+    if (reported === 'expired' && actionAge < ACTION_GRACE_MS) {
+      // Cap the wait inside the action window: checkout re-checks
+      // inflate pollAttempts every ~3s, and an uncapped backoff
+      // would push the worker sweep hours out if the page closes.
+      const wait = Math.min(nextBackoffSeconds(charge.pollAttempts), 15);
       await this.deps.payments.schedulePoll(charge.id, wait, charge.pollAttempts + 1);
-      this.log('info', `charge ${charge.publicId} verify=abandoned inside action window — still pending, not failed`, { chargeId: charge.publicId, ageSeconds: Math.round(age/1000) });
+      this.log('info', `[PM-CONFIRM] charge ${charge.publicId} verify=abandoned inside action window — still pending, not failed`, { chargeId: charge.publicId, actionAgeSeconds: Math.round(actionAge/1000) });
       return { kind: 'still_pending', nextPollInSeconds: wait };
     }
 
@@ -292,14 +301,16 @@ export class StatusPoller {
         return { kind: 'escalated', reason: 'ambiguous_timeout' };
       }
 
-      const wait = nextBackoffSeconds(charge.pollAttempts);
+      const wait = actionAge < ACTION_GRACE_MS
+        ? Math.min(nextBackoffSeconds(charge.pollAttempts), 15)
+        : nextBackoffSeconds(charge.pollAttempts);
       await this.deps.payments.schedulePoll(charge.id, wait, charge.pollAttempts + 1);
 
       // Record the ambiguity the first time we see it, so `unknown_since` is
       // accurate for the escalation clock. A manual_review charge stays
       // manual_review — manual_review → unknown is an illegal
       // transition, and the re-drive must never throw on it.
-      if (reported === 'unknown' && charge.status !== 'unknown' && charge.status !== 'manual_review') {
+      if (reported === 'unknown' && (charge.status === 'processing' || charge.status === 'requires_action')) {
         await this.deps.payments.updateChargeStatus(charge.id, 'unknown');
       }
       return { kind: 'still_pending', nextPollInSeconds: wait };
@@ -379,6 +390,14 @@ export class StatusPoller {
 
     let resolutionChanged = false;
     try {
+      // A charge left 'created' (prompt sent, status move lost)
+      // can never settle directly — created → succeeded is
+      // illegal, so confirmation spun forever on a paid charge.
+      // Bridge through processing, the legal middle state.
+      if (charge.status === 'created' && reported === 'succeeded') {
+        await this.deps.payments.updateChargeStatus(charge.id, 'processing');
+        this.log('warn', `[PM-CONFIRM] charge ${charge.publicId} was still created at settlement — bridged via processing`, { chargeId: charge.publicId });
+      }
       const resolution = await this.deps.payments.updateChargeStatus(charge.id, reported === 'succeeded' ? 'succeeded' : 'failed', {
         settledProviderKey: charge.providerKey ?? undefined,
         fees: reported === 'succeeded' ? fees : undefined,
@@ -471,7 +490,7 @@ export class StatusPoller {
 
     await this.deps.payments.schedulePoll(charge.id, null, charge.pollAttempts + 1);
 
-    this.log('info', 'poller resolved a charge', {
+    this.log('info', `[PM-CONFIRM] resolved charge=${charge.publicId} status=${reported} ledgerWritten=${ledgerWritten} changed=${resolutionChanged}`, {
       chargeId: charge.publicId,
       status: reported,
       afterAttempts: charge.pollAttempts + 1,

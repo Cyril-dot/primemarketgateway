@@ -142,7 +142,7 @@ async function handle(
   const expectedToken = cfg.callbackTokens[providerKey];
   if (!expectedToken) {
     stats.rejectedUnknownProvider++;
-    log('warn', 'callback for unconfigured provider', { providerKey, ip: clientIp(req) });
+    log('warn', '[PM-CONFIRM] webhook_rejected unconfigured_provider', { providerKey, ip: clientIp(req) });
     return send(res, 404, { error: 'not_found' });
   }
 
@@ -150,7 +150,7 @@ async function handle(
     stats.rejectedToken++;
     // Log the attempt but not the supplied token — it goes into log aggregation
     // and a near-miss is still sensitive.
-    log('warn', 'callback token mismatch', { providerKey, ip: clientIp(req) });
+    log('warn', '[PM-CONFIRM] webhook_rejected token_mismatch', { providerKey, ip: clientIp(req) });
     // 404 rather than 403: no confirmation that this path exists.
     return send(res, 404, { error: 'not_found' });
   }
@@ -203,7 +203,7 @@ async function handle(
   if (!enqueued) stats.duplicates++;
   else stats.accepted++;
 
-  log('info', 'callback accepted', {
+  log('info', '[PM-CONFIRM] webhook_accepted', {
     providerKey,
     duplicate: !enqueued,
     bytes: body.length,

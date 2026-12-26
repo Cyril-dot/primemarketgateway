@@ -412,6 +412,7 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
       findCharge: (chargePublicId) => recheckPayments.findPollableChargeByPublicId(chargePublicId),
       hasProvider: (key) => built.providers.has(key),
       pollOne: (charge) => recheckPoller.pollOne(charge),
+      log: (level, msg, fields) => console.log(JSON.stringify({ level, msg, ...fields })),
     });
     recheckEnabled = true;
     console.log('checkout re-check: ENABLED (GET /v1/checkout/:id re-queries the gateway for open charges)');

@@ -205,8 +205,11 @@ test('a still-ambiguous charge is rescheduled, not resolved', async () => {
   const out = await p.pollOne(charge({ providerRef: 'MOCK-order-timeout-3', pollAttempts: 2 }));
 
   assert.equal(out.kind, 'still_pending');
-  // Restored 2026-11-27: BACKOFF[2] is 60 again (front-loaded).
-  if (out.kind === 'still_pending') assert.equal(out.nextPollInSeconds, 60);
+  // Inside the 15-minute action window the wait caps at 15s
+  // (2026-12-26 confirmation fix): checkout re-checks inflate
+  // pollAttempts, and BACKOFF[2]=60 would push the sweep out
+  // while the payer is still approving.
+  if (out.kind === 'still_pending') assert.equal(out.nextPollInSeconds, 15);
   assert.equal(state.ledgerEntries.length, 0);
   assert.equal(state.schedules.at(-1)?.attempts, 3);
 });

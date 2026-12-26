@@ -148,7 +148,7 @@ export class CallbackWorker {
       // Ingress already checked the path token, so a failure here means either
       // a header signature mismatch or something genuinely odd. Record and stop
       // — do not retry a callback we cannot trust.
-      this.log('error', 'callback verification FAILED', { providerKey: p.providerKey, reason: verification.reason, sourceIp: p.sourceIp });
+      this.log('error', '[PM-CONFIRM] webhook_rejected verification_failed', { providerKey: p.providerKey, reason: verification.reason, sourceIp: p.sourceIp });
       await this.deps.payments.markCallbackProcessed(rawCallbackId, null, `verification failed: ${verification.reason}`);
       return { kind: 'failed', reason: verification.reason, retryable: false };
     }
@@ -160,6 +160,7 @@ export class CallbackWorker {
       return { kind: 'failed', reason: parsed.error.message, retryable: false };
     }
     const event = parsed.value;
+    this.log('info', `[PM-CONFIRM] webhook_received provider=${p.providerKey} kind=${event.kind} status=${event.status} ref=${event.providerRef}`, { providerKey: p.providerKey, kind: event.kind, status: event.status, providerRef: event.providerRef });
 
     // Non-collection events (Paystack transfer.*/refund.* and any
     // unrecognised event): recorded above, never treated as a
@@ -183,7 +184,7 @@ export class CallbackWorker {
       // reconciliation exception, not a dropped message — leave it recorded and
       // let the daily run surface it. Guessing the merchant is how you pay the
       // wrong person.
-      this.log('warn', 'callback for unknown provider_ref — reconciliation exception', {
+      this.log('warn', '[PM-CONFIRM] webhook_unknown_ref — reconciliation exception', {
         providerKey: p.providerKey,
         providerRef: event.providerRef,
       });
@@ -238,7 +239,7 @@ export class CallbackWorker {
           reported: reported.toString(),
           diff: diff.toString(),
         });
-        await this.deps.payments.updateChargeStatus(charge.id, 'manual_review');
+        await this.moveToManualReview(charge);
         await this.deps.payments.markCallbackProcessed(rawCallbackId, charge.id, 'amount mismatch');
         return { kind: 'processed', chargeId: charge.id, status: 'manual_review', ledgerWritten: false };
       }
@@ -337,6 +338,10 @@ export class CallbackWorker {
     // 6. Move the status. The database refuses illegal transitions.
     let changed = false;
     try {
+      if (charge.status === 'created' && finalStatus === 'succeeded') {
+        await this.deps.payments.updateChargeStatus(charge.id, 'processing');
+        this.log('warn', `[PM-CONFIRM] webhook charge ${charge.publicId} was still created — bridged via processing`, { chargeId: charge.publicId });
+      }
       const result = await this.deps.payments.updateChargeStatus(charge.id, finalStatus, {
         settledProviderKey: p.providerKey,
         fees: finalStatus === 'succeeded' ? fees : undefined,
@@ -378,7 +383,7 @@ export class CallbackWorker {
       const written = await this.deps.ledger.writeEntry(entry);
       ledgerWritten = written.written;
 
-      this.log('info', 'collection settled', {
+      this.log('info', `[PM-CONFIRM] webhook_settled charge=${charge.publicId} ledgerWritten=${ledgerWritten} changed=${changed}`, {
         chargeId: charge.publicId,
         merchantId: charge.merchantId,
         grossMinor: charge.amountMinor.toString(),

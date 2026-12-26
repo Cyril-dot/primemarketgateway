@@ -316,7 +316,9 @@ function canStartNew(data: Checkout): boolean {
 function directPollDelay(submittedAt: number): number {
   const age = Date.now() - submittedAt;
   if (age < 60_000) return 2_000;
-  if (age < 150_000) return 5_000;
+  // Stay at 5s through the whole prompt/OTP window — dropping to
+  // 15s made a late approval feel like confirmation never lands.
+  if (age < 900_000) return 5_000;
   return 15_000;
 }
 
@@ -416,6 +418,7 @@ export function CheckoutFlow({
         return null;
       }
       if (!r.ok) {
+        pmLog("poll_http_error", { http: r.status, message: body?.error?.message ?? "unknown" });
         if (isReturn) {
           setReturnPending(true);
           return null;
@@ -425,10 +428,10 @@ export function CheckoutFlow({
       }
       setDemo(false);
       setReturnPending(false);
-      setData((prev) => {
-        if (prev?.status !== body.status) pmLog("status", { status: body.status, method: body.method, ref: body.reference });
-        return body;
-      });
+      // Every poll logs — a stuck confirmation must be visible
+      // in the console as repeated poll lines, not silence.
+      pmLog("poll", { status: body.status, method: body.method, ref: body.reference, next_action: body.next_action?.type ?? "none" });
+      setData(body);
       return body as Checkout;
     } catch {
       if (isReturn) {
@@ -1306,6 +1309,10 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
   // step leaves consent (or loading ends).
   useEffect(() => {
     onHoldPollChange(step === "consent" || step === "otp" || loading);
+    // Unmount must lift the hold: Body swapping to the OTP /
+    // waiting card while this form held the poller froze
+    // confirmation polling forever (stuck spinner, no requests).
+    return () => onHoldPollChange(false);
   }, [step, loading, onHoldPollChange]);
 
   // Auto-pick the network from the number's prefix until the payer

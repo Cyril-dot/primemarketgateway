@@ -867,7 +867,7 @@ export class PaymentsRepo {
    */
   async findPollableChargeByPublicId(
     publicId: string,
-  ): Promise<(ChargeRow & { providerKey: string; providerRef: string; pollAttempts: number; createdAt: Date; lastPolledAt: Date | null }) | null> {
+  ): Promise<(ChargeRow & { providerKey: string; providerRef: string; pollAttempts: number; createdAt: Date; actionStartedAt: Date | null; lastPolledAt: Date | null }) | null> {
     const rows = (await this.sql`
       SELECT c.id, c.public_id, c.intent_id, c.merchant_id, c.mode,
              c.amount_minor::text AS amount, c.currency, c.status, c.settled_provider_key,
@@ -875,18 +875,18 @@ export class PaymentsRepo {
              (to_jsonb(c) ->> 'collection_fee_bps_pinned')::int AS collection_fee_bps_pinned,
              c.poll_attempts, c.created_at, c.last_polled_at,
              i.public_id AS intent_public_id, i.reference,
-             pa.provider_key, pa.provider_ref
+             pa.provider_key, pa.provider_ref, pa.started_at AS action_started_at
       FROM charges c
       JOIN payment_intents i ON i.id = c.intent_id
       JOIN LATERAL (
-        SELECT provider_key, provider_ref
+        SELECT provider_key, provider_ref, started_at
         FROM provider_attempts
         WHERE charge_id = c.id AND provider_ref IS NOT NULL
         ORDER BY attempt_number DESC
         LIMIT 1
       ) pa ON true
       WHERE c.public_id = ${publicId}
-        AND c.status IN ('unknown', 'processing', 'requires_action')
+        AND c.status IN ('created', 'unknown', 'processing', 'requires_action')
       LIMIT 1
     `) as unknown as Array<Record<string, string | number | null>>;
     if (rows.length === 0) return null;
@@ -897,6 +897,7 @@ export class PaymentsRepo {
       providerRef: r.provider_ref as string,
       pollAttempts: Number(r.poll_attempts ?? 0),
       createdAt: new Date(r.created_at as string),
+      actionStartedAt: r.action_started_at != null ? new Date(r.action_started_at as string) : null,
       lastPolledAt: r.last_polled_at != null ? new Date(r.last_polled_at as string) : null,
     };
   }
