@@ -39,13 +39,13 @@ export default function Webhooks() {
       <Pre label="What arrives">{`POST https://yourshop.com/hooks/primemarketpay
 x-primemarketpay-signature: t=1754049600,v1=5f3c9a...
 x-primemarketpay-event-type: payment_intent.succeeded
-x-primemarketpay-delivery-id: dlv_01HXYZ
+x-primemarketpay-delivery-id: 9f2c1a77-...
 Content-Type: application/json
 
 {
   "id": "evt_01HXYZ",
   "type": "payment_intent.succeeded",
-  "sequence": 3,
+  "sequence": 1,
   "created_at": "2026-08-02T12:44:12Z",
   "data": {
     "intent_id": "pi_01HXYZ",
@@ -147,8 +147,7 @@ def verify(raw_body: bytes, header: str, secret: str) -> bool:
       <H2 id="idempotent">Be idempotent</H2>
       <P>
         Delivery is at-least-once. You <em>will</em> receive the same event twice: on our retry, on a
-        network blip, on your own 500 that actually succeeded. Key on <Code>event.id</Code> and
-        no-op if you have seen it.
+        network blip, on your own 500 that actually succeeded. Key on <Code>event.id</Code> + <Code>event.type</Code> together (the id is deterministic per charge, so id alone can suppress a later different terminal event) and no-op if you have seen that pair.
       </P>
 
       <Pre>{`if (await seen(event.id)) return res.sendStatus(200);
@@ -157,9 +156,8 @@ await fulfilOrder(event.data.reference);`}</Pre>
 
       <H3>Ordering is not guaranteed</H3>
       <P>
-        Each event carries a <Code>sequence</Code> that increases per intent. If you receive a lower
-        sequence than one you have already processed, discard it. Otherwise a retried delivery can
-        re-run work you already completed.
+        Do not order by <Code>sequence</Code> — it is currently always 1. Dedupe on
+        id + type, and treat a terminal status you already recorded as final.
       </P>
 
       <H2 id="retries">Retries</H2>

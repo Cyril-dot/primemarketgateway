@@ -83,18 +83,17 @@ on the pending screen, so test keys cannot be created meanwhile and do not
 "work while you wait".
 
 ```
-sk_test_...  →  test mode — the mock rail, fake money
+sk_test_...  →  test mode — test keys exist before approval; live keys need an active merchant
 sk_live_...  →  real customers, real GHS
 ```
 
 A test key cannot read or write live data. This is enforced at the database level, not by convention, so there is no configuration mistake that can cross the boundary.
 
-Honest caveat: the mock rail only loads when an API server boots in test
-mode (`PRIMEMARKETPAY_MODE` unset) — local development only. The production
-API at `https://primemarketgateway.onrender.com` boots live, so there is no mock behaviour on the live URL:
-run a local server in test mode for mock testing (see
-[Testing scenarios](https://primemarketgateway-murex.vercel.app/docs/testing)), and verify
-production with a real GH₵1 payment. There is no sandbox.
+Honest caveat: there is no sandbox and no mock rail on the live API. The
+production API boots live and Paystack is the only gateway, so verify
+production with a real small payment (GH₵5 through the live preview:
+https://primemarketgateway-murex.vercel.app/preview). Never assume a test
+key means fake money on the live base URL.
 
 ---
 
@@ -400,14 +399,14 @@ Register an HTTPS endpoint in the dashboard. You get a signing secret (`whsec_..
 POST https://yourshop.com/hooks/primemarketpay
 x-primemarketpay-signature: t=1754049600,v1=5f3c9a...
 x-primemarketpay-event-type: payment_intent.succeeded
-x-primemarketpay-delivery-id: dlv_01HXYZ
+x-primemarketpay-delivery-id: 9f2c1a77-...
 ```
 
 ```json
 {
   "id": "evt_01HXYZ",
   "type": "payment_intent.succeeded",
-  "sequence": 3,
+  "sequence": 1,
   "data": {
     "intent_id": "pi_01HXYZ",
     "amount": 5000,
@@ -455,7 +454,7 @@ Three things that are easy to get wrong here:
 
 Delivery is at-least-once. You *will* receive the same event twice — on our retry, on a network blip, on your own 500. Key on `event.id` and no-op if you have seen it.
 
-Ordering is not guaranteed either. Each event carries a `sequence` that increases per intent; if you receive a lower sequence than you have already processed, discard it.
+Ordering is not guaranteed. Dedupe on `event.id` + `event.type` together — the id is deterministic per charge, so id alone can suppress a later different terminal event. Do not order by `sequence`; it is currently always 1.
 
 ### Retries
 

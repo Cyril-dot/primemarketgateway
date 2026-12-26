@@ -118,8 +118,8 @@ app.post(
     res.sendStatus(200); // acknowledge fast, then do the work
 
     // At-least-once delivery: the same event WILL arrive twice.
-    if (await seenEvent(event.id)) return;
-    await markEventSeen(event.id);
+    if (await seenEvent(event.id + ":" + event.type)) return;
+    await markEventSeen(event.id + ":" + event.type);
 
     if (event.type === "payment_intent.succeeded") {
       // event.data.amount is merchant_amount (your requested
@@ -316,7 +316,7 @@ export default function Integration() {
         <Code>x-primemarketpay-signature: t=…,v1=…</Code> header (HMAC-SHA256 over{" "}
         <Code>t.rawBody</Code>). Verify on the raw bytes, reject timestamps older
         than 5 minutes, compare in constant time, return 200 fast, and dedupe on{" "}
-        <Code>event.id</Code> — delivery is at-least-once and duplicates are
+        <Code>event.id</Code> + <Code>event.type</Code> — delivery is at-least-once and duplicates are
         normal. <Code>event.data.amount</Code> is your{" "}
         <Code>merchant_amount</Code>, never the grossed total. Full scheme on the{" "}
         <Link href="/docs/webhooks" className="font-semibold underline">Webhooks page</Link>.

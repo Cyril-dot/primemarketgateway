@@ -80,18 +80,17 @@ on the pending screen, so test keys cannot be created meanwhile and do not
 "work while you wait".
 
 ```
-sk_test_...  →  test mode — mock payments, fake money
+sk_test_...  →  test mode — test keys exist before approval; live keys need an active merchant
 sk_live_...  →  real customers, real GHS
 ```
 
 A test key cannot read or write live data. This is enforced at the database level, not by convention, so there is no configuration mistake that can cross the boundary.
 
-Honest caveat: mock test mode only loads when an API server boots in test
-mode (`PRIMEMARKETPAY_MODE` unset) — local development only. The production
-API at `https://primemarketgateway.onrender.com` boots live, so there is no mock behaviour on the live URL:
-run a local server in test mode for mock testing (see
-[Testing scenarios](https://primemarketgateway-murex.vercel.app/docs/testing)), and verify
-production with a real GH₵1 payment. There is no sandbox.
+Honest caveat: there is no sandbox and no mock rail on the live API. The
+production API boots live and Paystack is the only gateway, so verify
+production with a real small payment (GH₵5 through the live preview:
+https://primemarketgateway-murex.vercel.app/preview). Never assume a test
+key means fake money on the live base URL.
 
 ---
 
@@ -336,14 +335,14 @@ Register an HTTPS endpoint in the dashboard. You get a signing secret (`whsec_..
 POST https://yourshop.com/hooks/primemarketpay
 x-primemarketpay-signature: t=1754049600,v1=5f3c9a...
 x-primemarketpay-event-type: payment_intent.succeeded
-x-primemarketpay-delivery-id: dlv_01HXYZ
+x-primemarketpay-delivery-id: 9f2c1a77-...
 ```
 
 ```json
 {
   "id": "evt_01HXYZ",
   "type": "payment_intent.succeeded",
-  "sequence": 3,
+  "sequence": 1,
   "data": {
     "intent_id": "pi_01HXYZ",
     "amount": 5000,
@@ -391,7 +390,7 @@ Three things that are easy to get wrong here:
 
 Delivery is at-least-once. You *will* receive the same event twice — on our retry, on a network blip, on your own 500. Key on `event.id` and no-op if you have seen it.
 
-Ordering is not guaranteed either. Each event carries a `sequence` that increases per intent; if you receive a lower sequence than you have already processed, discard it.
+Ordering is not guaranteed. Dedupe on `event.id` + `event.type` together — the id is deterministic per charge, so id alone can suppress a later different terminal event. Do not order by `sequence`; it is currently always 1.
 
 ### Retries
 
@@ -484,75 +483,59 @@ manual-move commission only, so the platform fee is never mixed into it.
 
 ---
 
-## Withdrawals
+## Withdrawals — next day, admin authorized
 
-Withdrawals are automatic. Move money from your balance into your payout account, then send
-it from there:
+Payouts are **next day** and an **admin authorizes every payout** before
+any transfer sends. Money collected today opens tomorrow (Africa/Accra).
 
-1. `POST /v1/me/payout-account/move` — moves an amount into the payout account. The
-   withdrawal commission is taken here (default 5%; rates are admin-set and a
-   per-merchant override can apply — `GET /v1/rates`).
-2. `POST /v1/me/payout-account/disburse` — creates a disbursement from the payout account
-   with `amount_minor`, `account`, `account_name` and `network`. The typed
-   `account_name` is advisory — a resolved name overrides the typed one; mismatch never refuses.
+1. `POST /v1/me/payout-account/move` — moves an amount into the payout
+   account (immediate, including today's collections). The withdrawal
+   commission is taken here (default 5%; admin-set, per-merchant override
+   can apply — `GET /v1/rates`).
+2. `POST /v1/me/payout-account/disburse` — creates a payout request from
+   the payout account with `amount_minor`, `account`, `network`
+   (MTN/TELECEL/AIRTELTIGO; Ghana MoMo only) and optional `account_name`
+   (advisory — a resolved name overrides the typed one, mismatch never
+   refuses). The request is created `awaiting_authorization` with an
+   `eligible_at` date and the amount reserved — **nothing is sent** until
+   an admin authorizes it on/after eligibility. Authorizing early answers
+   `409 not_yet_eligible`; reject releases the reservation.
 
-A disbursement is a Paystack transfer to a Ghana MoMo number or bank
-account, sent at any amount the ready balance covers — no approval lock,
-no admin involved. Pending or unsettled collections never pay out.
-
-A legacy `pending` withdrawal still shows as `pending` everywhere —
-dashboard, admin queue, and `GET /v1/me/payouts` — never "awaiting approval".
-Check status with `GET /v1/me/payouts`.
-
-One withdrawal is at most **GH₵10,000** by default (`400 amount_too_large`;
-the cap is admin-set in platform settings). A successful disburse returns
-`201` with `{ id, status, currency, amount_minor, commission_minor: 0,
-commission_percent: 0, platform_fee_minor: 0, platform_fee_percent: 0,
-provider_fee_minor, provider, net_minor, message }` — `provider` is
-`paystack`, and `net_minor` is what lands with the recipient: the entered
-amount less any send fee shown in `provider_fee_minor`. No commission is taken at the send; it was taken at
-the move.
+Check status with `GET /v1/me/payouts` (amounts are strings;
+`eligibleAt`/`authorizedAt`/`rejectedAt` on each row). `GET /v1/me`
+returns `payoutEligibility` (available / opens tomorrow / processing).
+One withdrawal is capped (default GH₵10,000, admin-configurable;
+`400 amount_too_large`). A successful request returns `201` with
+`{ id, status: "awaiting_authorization", eligible_at, currency,
+amount_minor, commission_minor: 0, provider_fee_minor: 0, provider,
+net_minor, message }` — `net_minor` equals the entered amount; commission
+was taken at the move. Automatic withdrawals also wait for admin
+authorization. There is no idempotency key on move/disburse — a duplicate
+disburse creates a duplicate reservation, so guard retries in your UI.
 
 **There is no public payouts API.** Withdrawals are dashboard operations,
-authenticated by your signed-in session — not by a secret key. There are no
-`POST /v1/payouts` or `POST /v1/disbursements` endpoints on PrimeMarket Pay; do not
-build against them.
+authenticated by your signed-in session — not by a secret key. There are
+no `POST /v1/payouts` or `POST /v1/disbursements` endpoints; do not build
+against them. `POST /v1/me/payouts` is retired and answers
+`410 withdrawals_replaced`. There is no payout webhook event.
 
-`POST /v1/me/payouts` is retired and answers `410 withdrawals_replaced` — use the
-payout-account endpoints above.
+### Admin payout — authorize before send
 
-### Admin payout — ready money only
-
-Admin-only — no API key. The admin console can disburse through Paystack
-transfer to Ghana MoMo or bank, but the payout only opens when a merchant's
-money is ready for disbursement (the payout-account balance after amounts
-reserved by open payouts). Pending collections never pay out.
+Admin-only — no API key, finance/owner roles. Creating an admin payout
+only queues it `awaiting_authorization`; sending happens only through
+authorize, on/after `eligible_at`, re-checking ready/next-day cover.
 
 ```http
-GET /v1/admin/payouts/readiness?merchant_id={merchant_id}
-POST /v1/admin/payouts/paystack
-Idempotency-Key: 9f2c1a77-...
-Content-Type: application/json
-
-{
-  "merchant_id": "mch_...",
-  "amount_minor": 500000,
-  "destination_kind": "mobile_money",
-  "account": "0248774213",
-  "account_name": "Danny",
-  "network": "MTN"
-}
+GET  /v1/admin/payouts/readiness?merchant_id={merchant_id}
+POST /v1/admin/payouts/paystack            (create, awaiting authorization)
+POST /v1/admin/payouts/{id}/authorize      (send via Paystack transfer)
+POST /v1/admin/payouts/{id}/reject         (release reservation)
 ```
 
-The readiness read returns the ready, pending and settled amounts, the
-Paystack balance, and whether the gate is open (with the reason when it is
-closed). The send re-checks readiness itself and rejects plainly when funds
-are not ready, when the Paystack balance cannot cover the amount, or when
-payouts are switched off. Send `Idempotency-Key`: a retry with the same key
-never pays twice. If Paystack transfer approvals are on, a transfer can wait
-for OTP confirmation and expire if not finalized in time; the payout stays
-processing until Paystack verifies a final state. Finance and owner roles
-only.
+If Paystack transfer approvals are on, an authorized transfer can wait
+for OTP confirmation and expire if not finalized in time; the payout
+stays processing until Paystack verifies a final state, and is never
+blind-resent.
 
 ## Refunds
 

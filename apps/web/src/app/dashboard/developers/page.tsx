@@ -313,7 +313,7 @@ export default function Developers() {
           <div className="flex flex-wrap items-center gap-3 px-5 py-4 sm:px-6">
             <CopyButton text={SNIPPETS[snippet].code} label="Copy snippet" className="!border-white/25 !bg-transparent text-white hover:!border-white" />
             <p className="min-w-[200px] flex-1 text-[0.8rem] leading-relaxed text-white/60">
-              Swap in your secret key, run it against the live API, approve the MoMo prompt — then watch it land on Payments.
+              Swap in your secret key and run it: create returns checkout_url — open it (or call the checkout prompt endpoint), handle the SMS OTP on first payment, approve the PIN prompt, then watch it land on Payments. Or use the live preview above.
             </p>
           </div>
         </motion.section>
@@ -322,8 +322,7 @@ export default function Developers() {
           <p className="pm-label">Documentation</p>
           <h2 className="mt-1 text-[1.05rem] font-bold text-[#0C1210]">Take the docs with you</h2>
           <p className="mt-1.5 text-[0.86rem] leading-relaxed text-[#5B6B61]">
-            The complete API reference as a download — every endpoint, field, error code and the
-            webhook signature scheme — plus a Postman collection that mirrors it.
+            The API reference as a download, the ordered integration guide with the first-time OTP flow, a live preview to test your key, and a Postman collection.
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <code className="type-mono break-all rounded-full border border-[#DCE5DF] bg-[#F7FAF8] px-3.5 py-2 text-[0.78rem] text-[#0C1210]">
