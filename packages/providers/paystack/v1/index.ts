@@ -103,6 +103,8 @@ export interface PaystackCredentials {
   publicKey?: string;
   /** whsec_ webhook signing secret, when the business generated one. */
   webhookSecret?: string;
+  /** Live sample-email pool for charges with no customer email. */
+  fallbackEmails?: string[];
   /** Test seam only — production registration never sets this. */
   fetchImpl?: typeof fetch;
 }
@@ -110,6 +112,38 @@ export interface PaystackCredentials {
 function maskPhone(local: string | null): string {
   if (!local || local.length < 7) return '***';
   return `${local.slice(0, 4)}***${local.slice(-3)}`;
+}
+
+/** Owner-supplied live sample mails (2026-12-26), used only when
+ * the customer gave no email. Override via credentials/env. */
+export const DEFAULT_SAMPLE_EMAILS = [
+  'omegasite313@gmail.com',
+  'royalgolld@gmail.com',
+  'gabrieltuguu@gmail.com',
+  'megasupport3@gmail.com',
+] as const;
+
+const RESERVED_EMAIL_DOMAIN = /(^|\.)(example|test|localhost|invalid|sample|placeholder|demo)(\.|$)/i;
+
+/** Format Paystack accepts: real domain, no sample/test/localhost. */
+export function isUsableEmail(email: string): boolean {
+  if (!/^[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(email)) return false;
+  const domain = email.slice(email.lastIndexOf('@') + 1);
+  return !RESERVED_EMAIL_DOMAIN.test(domain);
+}
+
+function hashRef(reference: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < reference.length; i++) {
+    h ^= reference.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+function maskEmail(email: string): string {
+  const at = email.lastIndexOf('@');
+  return at > 1 ? `${email[0]}***@${email.slice(at + 1)}` : '***';
 }
 
 export class PaystackProviderV1 implements PaymentProvider {
@@ -173,16 +207,22 @@ export class PaystackProviderV1 implements PaymentProvider {
   }
 
   /**
-   * Paystack requires an email on every charge/initialize. Use the
-   * customer's when we have it; otherwise a clearly-labelled
-   * placeholder derived from the reference — never a real-looking
-   * address we invented for a person. The checkout UI collects a
-   * real email for card/bank; MoMo payers may skip it.
+   * Paystack requires an email on every charge/initialize and
+   * rejects sample/placeholder domains ("Invalid Email Address
+   * Passed" live, 2026-12-26 — the old checkout+<ref>@primemarketpay.com
+   * fallback). Real customer email always wins. MoMo payers may
+   * skip email, so fall back to the owner's live sample-mail pool
+   * (admin/env-configurable), rotated deterministically by
+   * reference hash: retries of one intent keep the same email,
+   * transactions spread across the pool. Paystack receipts for
+   * email-less charges land in these inboxes.
    */
   private emailFor(req: CollectionRequest, reference: string): string {
-    const email = req.customer.email?.trim();
-    if (email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return email;
-    return `checkout+${reference.toLowerCase()}@primemarketpay.com`;
+    const email = req.customer.email?.trim().toLowerCase();
+    if (email && isUsableEmail(email)) return email;
+    const pool = (this.creds.fallbackEmails ?? []).map((e) => e.trim().toLowerCase()).filter(isUsableEmail);
+    const list = pool.length ? pool : [...DEFAULT_SAMPLE_EMAILS];
+    return list[hashRef(reference) % list.length]!;
   }
 
   async initiateCollection(req: CollectionRequest, ctx: ProviderContext): Promise<ProviderResult<CollectionAck>> {
@@ -212,9 +252,10 @@ export class PaystackProviderV1 implements PaymentProvider {
     const local = req.customer.msisdn ? toLocalMsisdn(req.customer.msisdn) : null;
     if (!local) return Err(this.fail('INVALID_NUMBER', 'A valid Ghana MoMo number is required.'));
     const provider = toPaystackChargeProvider(req.network);
+    const email = this.emailFor(req, reference);
     ctx.log('info', '[PM-PAYSTACK] direct MoMo charge sending', {
       reference, amountMinor: req.amount.amount.toString(), network: req.network,
-      phone: maskPhone(local), mode: this.mode,
+      phone: maskPhone(local), mode: this.mode, email: maskEmail(email),
     });
     const res = await this.http.send({
       method: 'POST',
@@ -222,7 +263,7 @@ export class PaystackProviderV1 implements PaymentProvider {
       headers: this.headers(),
       json: {
         amount: Number(req.amount.amount),
-        email: this.emailFor(req, reference),
+        email,
         currency: 'GHS',
         reference,
         mobile_money: { phone: local, provider },
@@ -258,8 +299,9 @@ export class PaystackProviderV1 implements PaymentProvider {
   /** Hosted checkout for card / bank_transfer: POST /transaction/initialize. */
   private async initializeHosted(req: CollectionRequest, ctx: ProviderContext, reference: string): Promise<ProviderResult<CollectionAck>> {
     const channel = req.method === 'card' ? 'card' : 'bank_transfer';
+    const email = this.emailFor(req, reference);
     ctx.log('info', '[PM-PAYSTACK] hosted checkout initialize sending', {
-      reference, amountMinor: req.amount.amount.toString(), channel, mode: this.mode,
+      reference, amountMinor: req.amount.amount.toString(), channel, mode: this.mode, email: maskEmail(email),
     });
     const res = await this.http.send({
       method: 'POST',
@@ -267,7 +309,7 @@ export class PaystackProviderV1 implements PaymentProvider {
       headers: this.headers(),
       json: {
         amount: Number(req.amount.amount),
-        email: this.emailFor(req, reference),
+        email,
         currency: 'GHS',
         reference,
         channels: [channel],

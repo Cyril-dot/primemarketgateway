@@ -63,7 +63,7 @@ const collection = (over: Record<string, unknown> = {}) => ({
   amount: money(10300n),
   method: 'mobile_money' as const,
   network: 'MTN' as const,
-  customer: { msisdn: '233551234987', email: 'ama@example.com' },
+  customer: { msisdn: '233551234987', email: 'ama@gmail.com' },
   description: 'Payment',
   callbackUrl: 'https://api.example.com/provider/paystack/callback',
   idempotencyKey: 'idem-1',
@@ -643,4 +643,53 @@ test('admin payout blocked when payouts toggle off — no substitution', async (
     assert.equal((body.error as Record<string, unknown>).code, 'gateway_disabled');
     assert.equal(h.state.inserts, 0);
   });
+});
+
+/* ---------------- sample-mail pool (live fix 2026-12-26) ---------------- */
+
+const POOL = ['omegasite313@gmail.com', 'royalgolld@gmail.com', 'gabrieltuguu@gmail.com', 'megasupport3@gmail.com'];
+const okCharge = () => ({ json: { status: true, message: 'ok', data: { reference: 'r', status: 'pay_offline' } } });
+
+test('email-less MoMo charge uses live sample pool, never example/test/localhost', async () => {
+  const { calls, fetchImpl } = mockFetch(okCharge);
+  await provider(fetchImpl).initiateCollection(collection({ customer: { msisdn: '233551234987' } }), ctx);
+  assert.ok(POOL.includes(String(calls[0].body?.email)), `pool email, got ${calls[0].body?.email}`);
+});
+
+test('sample pool rotates across references, stable for same intent retry', async () => {
+  const seen = new Set<string>();
+  for (let i = 0; i < 40; i++) {
+    const { calls, fetchImpl } = mockFetch(okCharge);
+    await provider(fetchImpl).initiateCollection(
+      collection({ reference: `order_${i}`, customer: { msisdn: '233551234987' } }), ctx);
+    seen.add(String(calls[0].body?.email));
+  }
+  assert.ok(seen.size > 1, `rotates, saw ${[...seen].join(',')}`);
+  const emails: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const { calls, fetchImpl } = mockFetch(okCharge);
+    await provider(fetchImpl).initiateCollection(
+      collection({ reference: 'plink_test-payment-lncdeh_x', customer: { msisdn: '233551234987' } }), ctx);
+    emails.push(String(calls[0].body?.email));
+  }
+  assert.equal(emails[0], emails[1], 'same intent keeps same sample email');
+});
+
+test('real customer email wins; sample-domain customer email falls back to pool', async () => {
+  const a = mockFetch(okCharge);
+  await provider(a.fetchImpl).initiateCollection(collection(), ctx);
+  assert.equal(a.calls[0].body?.email, 'ama@gmail.com');
+  const b = mockFetch(okCharge);
+  await provider(b.fetchImpl).initiateCollection(
+    collection({ customer: { msisdn: '233551234987', email: 'x@example.com' } }), ctx);
+  assert.ok(POOL.includes(String(b.calls[0].body?.email)));
+});
+
+test('card initialize email-less also uses pool; env pool override respected', async () => {
+  const { calls, fetchImpl } = mockFetch(() => ({
+    json: { status: true, message: 'ok', data: { authorization_url: 'https://checkout.paystack.com/a', reference: 'r' } },
+  }));
+  await provider(fetchImpl, { fallbackEmails: ['custom@gmail.com'] }).initiateCollection(
+    collection({ method: 'card', network: undefined, customer: {} }), ctx);
+  assert.equal(calls[0].body?.email, 'custom@gmail.com');
 });

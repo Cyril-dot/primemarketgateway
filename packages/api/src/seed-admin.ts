@@ -53,7 +53,7 @@ export async function seedAdmin(): Promise<void> {
   const name = process.argv[4] ?? 'Owner';
 
   if (!email || !email.includes('@')) {
-    console.error('Usage: npm run seed:admin -- you@example.com "Your Name"');
+    console.error('Usage: npm run seed:admin -- you@gmail.com "Your Name"');
     process.exit(1);
   }
 

@@ -1703,7 +1703,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
             type="email"
             inputMode="email"
             autoComplete="email"
-            placeholder="you@example.com"
+            placeholder="you@gmail.com"
             value={email}
             onChange={(e) => { setEmail(e.target.value); setErr(null); }}
             className="w-full min-h-[50px] rounded-xl border border-[#D5E0D9] bg-[#FBFDFC] px-3.5 py-3 text-[1rem] text-[#0C1210] placeholder:text-[#8A978F] outline-none transition-all hover:border-[#B9CFC2] focus:border-[#0A7C42] focus:bg-white focus:ring-4 focus:ring-[#0A7C42]/15"
@@ -2144,7 +2144,7 @@ export function CardBankForm({ method, amountLabel, merchantName, reference, ena
           type="email"
           inputMode="email"
           autoComplete="email"
-          placeholder="you@example.com"
+          placeholder="you@gmail.com"
           className={inputCls("hostedEmail")}
           value={hostedEmail}
           onChange={(e) => { setHostedEmail(e.target.value); setHostedError(null); }}

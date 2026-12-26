@@ -141,7 +141,11 @@ export async function ensurePaystackProvider(
       publicKey: publicKey ?? "",
       webhookSecret: webhookSecret ?? "",
       callbackToken: callbackToken!,
-    } as Record<string, string>,
+      // Live sample-mail pool for email-less MoMo charges; owner
+      // defaults live in the adapter, env overrides the pool.
+      fallbackEmails: (env.PRIMEMARKETPAY_CHECKOUT_EMAILS ?? "")
+        .split(",").map((e) => e.trim()).filter(Boolean),
+    } as unknown as Record<string, string>,
   };
   built.providers.set("paystack", new PaystackProviderV1(row));
   built.summary = built.summary.filter((s) => s.key !== "paystack");

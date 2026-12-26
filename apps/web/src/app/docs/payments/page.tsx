@@ -92,7 +92,7 @@ Content-Type: application/json
   "currency": "GHS",
   "method": "mobile_money",
   "network": "MTN",
-  "customer": { "phone": "0244123456", "email": "ama@example.com" },
+  "customer": { "phone": "0244123456", "email": "ama@gmail.com" },
   "reference": "order-4471",
   "description": "Order #4471",
   "metadata": { "cart_id": "c_9912" }
@@ -237,7 +237,7 @@ Content-Type: application/json
       <Pre label="Request">{`{
   "phone": "0244123456",
   "network": "MTN",
-  "email": "customer@example.com"
+  "email": "customer@gmail.com"
 }`}</Pre>
       <P>
         <Code>201</Code> means the direct prompt is out, normally{" "}
@@ -256,7 +256,7 @@ Content-Type: application/json
       <Endpoint method="POST" path="/v1/checkout/{id}/paystack?cs={client_secret}" auth="Client secret" />
       <Pre label="Request">{`{
   "method": "card",
-  "email": "customer@example.com"
+  "email": "customer@gmail.com"
 }`}</Pre>
       <P>
         Use <Code>method: &quot;card&quot;</Code> or <Code>method: &quot;bank&quot;</Code>.
