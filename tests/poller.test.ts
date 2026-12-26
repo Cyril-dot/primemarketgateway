@@ -350,3 +350,18 @@ test('a sweep scoped to test mode never sees a live charge', async () => {
   assert.equal(state.ledgerEntries.length, 0);
   assert.equal(state.statusUpdates.length, 0);
 });
+
+test('verify abandoned inside OTP/prompt window is still pending, never failed', async () => {
+  const { p, state } = poller({ provider: stubProvider({ ok: true, value: { status: 'expired', providerRef: 'r' } }) });
+  const out = await p.pollOne(charge({ status: 'requires_action', createdAt: new Date(Date.now() - 60_000) }));
+  assert.equal(out.kind, 'still_pending');
+  assert.equal(state.statusUpdates.length, 0);
+  assert.equal(state.ledgerEntries.length, 0);
+});
+
+test('verify abandoned after action window resolves failed', async () => {
+  const { p, state } = poller({ provider: stubProvider({ ok: true, value: { status: 'expired', providerRef: 'r' } }) });
+  const out = await p.pollOne(charge({ status: 'processing', createdAt: new Date(Date.now() - 2 * 3_600_000) }));
+  assert.equal(out.kind, 'resolved');
+  assert.equal(state.statusUpdates.at(-1)?.status, 'failed');
+});

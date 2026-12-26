@@ -963,6 +963,7 @@ function OtpCard({ data, cs, hint, onRefresh, onDone }: {
 
   const submit = async () => {
     if (!canSubmit) return;
+    pmLog("otp_submitted", {});
     setBusy(true);
     setError(null);
     try {
@@ -985,6 +986,7 @@ function OtpCard({ data, cs, hint, onRefresh, onDone }: {
         window.location.assign(body.next_action.url);
         return;
       }
+      pmLog("otp_answered", { status: body.status ?? "unknown", next_action: body.next_action?.type ?? "none" });
       onDone?.();
       onRefresh();
     } catch {
@@ -999,9 +1001,9 @@ function OtpCard({ data, cs, hint, onRefresh, onDone }: {
       <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[#052E22] text-[#6CE9A6]">
         <Lock size={22} weight="bold" aria-hidden="true" />
       </span>
-      <h1 className="type-display text-[1.3rem] text-[#0C1210] mt-4">Enter the code sent to you</h1>
+      <h1 className="type-display text-[1.3rem] text-[#0C1210] mt-4">Enter the SMS code</h1>
       <p className="text-[0.95rem] text-[#55645C] leading-relaxed mt-1.5">
-        {hint || data.next_action?.message || "Your payment provider asked for a one-time code to continue this payment."}
+        {hint || data.next_action?.hint || data.next_action?.message || "Enter the one-time code sent to your phone by SMS. This is not your MoMo PIN — after this code, approve the PIN prompt on your phone."}
       </p>
       <p className="mt-3 text-[0.92rem] font-semibold text-[#052E22]">
         {amountString(data.amount_minor, data.currency)} to {data.merchant_name}
@@ -1409,7 +1411,9 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
         setSubmitErr(message || "The prompt couldn't be sent. Check the number and try again — nothing has been taken.");
         return;
       }
+      pmLog("momo_charge_answered", { status: body.status ?? "unknown", next_action: body.next_action?.type ?? "none" });
       if (body.next_action?.type === "submit_otp") {
+        pmLog("otp_shown", {});
         setOtpHint(body.next_action.message ?? body.next_action.hint ?? null);
         setStep("otp");
         return;

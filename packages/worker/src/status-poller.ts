@@ -57,6 +57,9 @@ const ESCALATE_AFTER_MS = 24 * 60 * 60 * 1000;
 /** An unpaid charge this old will never be paid; the prompt expired long ago. */
 const EXPIRE_REQUIRES_ACTION_AFTER_MS = 60 * 60 * 1000;
 
+/** OTP entry + PIN prompt window: verify 'abandoned' inside this age is still in flight. */
+const ACTION_GRACE_MS = 15 * 60 * 1000;
+
 export function nextBackoffSeconds(attempt: number): number {
   return BACKOFF_SECONDS[attempt] ?? TERMINAL_BACKOFF_SECONDS;
 }
@@ -229,6 +232,20 @@ export class StatusPoller {
     }
 
     const reported = result.value.status;
+
+    // Paystack verify reports 'abandoned' (canonical 'expired') for a
+    // charge still waiting on the customer — send_otp code not yet
+    // entered, or MoMo prompt not yet approved. Treating that as
+    // final killed live OTP charges within one sweep (26 Dec 2026:
+    // SMS code arrived, page flipped to failed, no PIN prompt).
+    // Inside the action window it is still pending; only an old
+    // abandoned charge is written off.
+    if (reported === 'expired' && age < ACTION_GRACE_MS) {
+      const wait = nextBackoffSeconds(charge.pollAttempts);
+      await this.deps.payments.schedulePoll(charge.id, wait, charge.pollAttempts + 1);
+      this.log('info', `charge ${charge.publicId} verify=abandoned inside action window — still pending, not failed`, { chargeId: charge.publicId, ageSeconds: Math.round(age/1000) });
+      return { kind: 'still_pending', nextPollInSeconds: wait };
+    }
 
     if (reported === 'unknown' || reported === 'processing' || reported === 'requires_action') {
       // The gateway has been ASKED and the charge is still not resolved.

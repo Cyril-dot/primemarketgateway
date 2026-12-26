@@ -568,6 +568,30 @@ export async function handleMeRoutes(
     });
   }
 
+  /* ---------------- payout alerts (dashboard toasts) ---------------- */
+  if (req.method === "GET" && path === "/v1/me/alerts") {
+    const rows = (await deps.sql`
+      SELECT public_id, amount_minor::text AS amount, currency, status,
+             requested_at, completed_at, failure_reason
+      FROM payouts WHERE merchant_id = ${merchantId}::uuid
+        AND status IN ('paid', 'failed')
+      ORDER BY COALESCE(completed_at, requested_at) DESC LIMIT 20
+    `) as Array<Record<string, string | null>>;
+    return send(res, 200, {
+      data: rows.map((r) => {
+        const failed = r.status === 'failed';
+        return {
+          id: `payout_${r.public_id}_${r.status}`,
+          kind: failed ? 'payout_failed' : 'payout_succeeded',
+          title: failed ? 'Payout failed' : 'Payout sent',
+          body: failed ? (r.failure_reason ?? 'The payout did not go through.') : `${r.currency} ${(Number(r.amount) / 100).toFixed(2)} payout completed.`,
+          created_at: r.completed_at ?? r.requested_at,
+          read: false,
+        };
+      }),
+    });
+  }
+
   /* ---------------- withdrawals ---------------- */
   if (req.method === "GET" && path === "/v1/me/payouts") {
     const rows = (await deps.sql`

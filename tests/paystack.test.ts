@@ -114,6 +114,25 @@ test('send_otp is handled defensively and validateOtp submits to /charge/submit_
   assert.deepEqual(calls[1].body, { otp: '123456', reference: 'order-123' });
 });
 
+test('charge action statuses map to checkout steps; wrong OTP surfaces verbatim', async () => {
+  for (const [ps, type, input] of [['send_phone','submit_otp','phone'],['send_birthday','submit_otp','birthday'],['pending','none',undefined]] as const) {
+    const m = mockFetch(() => ({ json: { status: true, message: 'ok', data: { reference: 'r', status: ps, display_text: 'hint' } } }));
+    const ack = await provider(m.fetchImpl).initiateCollection(collection(), ctx);
+    assert.equal(ack.ok && ack.value.nextAction.type, type, ps);
+    if (ack.ok && ack.value.nextAction.type === 'submit_otp') assert.equal(ack.value.nextAction.input, input);
+  }
+  const ou = mockFetch(() => ({ json: { status: true, message: 'ok', data: { reference: 'r', status: 'open_url', url: 'https://paystack.example/act' } } }));
+  const ack2 = await provider(ou.fetchImpl).initiateCollection(collection(), ctx);
+  assert.deepEqual(ack2.ok && ack2.value.nextAction, { type: 'redirect', url: 'https://paystack.example/act' });
+  const wrong = mockFetch(() => ({ status: 400, json: { status: false, message: 'Invalid OTP' } }));
+  const bad = await provider(wrong.fetchImpl).validateOtp('r', '000000', ctx);
+  assert.equal(bad.ok, false);
+  if (!bad.ok) assert.equal(bad.error.message, 'Invalid OTP');
+  const again = mockFetch(() => ({ json: { status: true, message: 'ok', data: { reference: 'r', status: 'send_otp', display_text: 'again' } } }));
+  const re = await provider(again.fetchImpl).validateOtp('r', '123456', ctx);
+  assert.equal(re.ok && re.value.nextAction.type, 'submit_otp');
+});
+
 test('card hosted checkout: initialize pinned to card channel, redirect next action', async () => {
   const { calls, fetchImpl } = mockFetch(() => ({
     json: { status: true, message: 'Authorization URL created', data: { authorization_url: 'https://checkout.paystack.com/abc', access_code: 'abc', reference: 'order-123' } },

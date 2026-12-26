@@ -146,6 +146,23 @@ function maskEmail(email: string): string {
   return at > 1 ? `${email[0]}***@${email.slice(at + 1)}` : '***';
 }
 
+
+/** Map a Paystack charge-action status to the checkout next step. */
+function chargeNextAction(data: Record<string, unknown>, status: string): NextAction {
+  if (status !== 'requires_action') return { type: 'none' };
+  const hint = str(data.display_text);
+  switch (str(data.status)) {
+    case 'send_otp': return { type: 'submit_otp', input: 'otp', hint: hint ?? 'Enter the code sent to your phone by SMS. Never your MoMo PIN.' };
+    case 'send_phone': return { type: 'submit_otp', input: 'phone', hint: hint ?? 'Enter the phone number linked to this payment.' };
+    case 'send_birthday': return { type: 'submit_otp', input: 'birthday', hint: hint ?? 'Enter your date of birth to approve this payment.' };
+    case 'open_url': {
+      const url = str(data.url) ?? str(data.authorization_url);
+      return url ? { type: 'redirect', url } : { type: 'await_prompt', expiresAt: new Date(Date.now() + PROMPT_TTL_MS).toISOString() };
+    }
+    default: return { type: 'await_prompt', expiresAt: new Date(Date.now() + PROMPT_TTL_MS).toISOString() };
+  }
+}
+
 export class PaystackProviderV1 implements PaymentProvider {
   readonly key = KEY;
   readonly version = VERSION;
@@ -279,12 +296,7 @@ export class PaystackProviderV1 implements PaymentProvider {
     }
     const status = chargeStatusToCanonical(env.data.status);
     const displayText = str(env.data.display_text);
-    const nextAction: NextAction =
-      status === 'requires_action' && env.data.status === 'send_otp'
-        ? { type: 'submit_otp', hint: displayText ?? 'Enter the OTP sent to your phone.' }
-        : status === 'requires_action'
-          ? { type: 'await_prompt', expiresAt: new Date(Date.now() + PROMPT_TTL_MS).toISOString() }
-          : { type: 'none' };
+    const nextAction = chargeNextAction(env.data, status);
     ctx.log('info', '[PM-PAYSTACK] direct MoMo charge answered', {
       reference, paystackStatus: str(env.data.status), status, message: env.message,
     });
@@ -339,14 +351,14 @@ export class PaystackProviderV1 implements PaymentProvider {
    * documented as pay_offline with no OTP, but if Paystack ever
    * answers send_otp the checkout OTP box lands here.
    */
-  async validateOtp(providerRef: string, otp: string, ctx: ProviderContext): Promise<ProviderResult<CollectionAck>> {
+  async validateOtp(providerRef: string, otp: string, ctx: ProviderContext, input: 'otp' | 'phone' | 'birthday' = 'otp'): Promise<ProviderResult<CollectionAck>> {
     ctx.log('info', '[PM-PAYSTACK] charge OTP submitting', { reference: providerRef });
     try {
       const res = await this.http.send({
         method: 'POST',
-        url: `${this.baseUrl}/charge/submit_otp`,
+        url: `${this.baseUrl}/charge/submit_${input}`,
         headers: this.headers(),
-        json: { otp, reference: providerRef },
+        json: input === 'otp' ? { otp, reference: providerRef } : input === 'phone' ? { phone: otp, reference: providerRef } : { birthday: otp, reference: providerRef },
         operation: 'paystack.v1.submitOtp',
       }, ctx);
       const env = envelope(res.json);
@@ -358,9 +370,7 @@ export class PaystackProviderV1 implements PaymentProvider {
       return Ok({
         providerRef: str(env.data.reference) ?? providerRef,
         status,
-        nextAction: status === 'requires_action'
-          ? { type: 'await_prompt', expiresAt: new Date(Date.now() + PROMPT_TTL_MS).toISOString() }
-          : { type: 'none' },
+        nextAction: chargeNextAction(env.data, status),
         raw: { message: env.message, paystack_status: str(env.data.status) },
       });
     } catch (err) {

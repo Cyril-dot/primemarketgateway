@@ -127,7 +127,7 @@ export interface CollectionRequest {
  */
 export type NextAction =
   | { readonly type: 'await_prompt'; readonly expiresAt: string; readonly ussdFallback?: string }
-  | { readonly type: 'submit_otp'; readonly hint: string }
+  | { readonly type: 'submit_otp'; readonly hint: string; readonly input?: 'otp' | 'phone' | 'birthday' }
   | { readonly type: 'submit_pin' }
   | { readonly type: 'redirect'; readonly url: string; readonly expiresAt?: string }
   | {

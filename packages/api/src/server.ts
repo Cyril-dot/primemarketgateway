@@ -570,8 +570,15 @@ async function route(
       log,
       recordAttempt: () => {},
     };
-    const result = await (provider as any).validateOtp(resolved.providerRef, body.otp, providerCtx);
+    const otpInput = (resolved.nextAction as { input?: string } | null)?.input;
+    const inputKind = otpInput === 'phone' || otpInput === 'birthday' ? otpInput : 'otp';
+    log('info', '[PM-CHECKOUT] otp submitted', { intentId: resolved.intentId, input: inputKind });
+    const result = await (provider as any).validateOtp(resolved.providerRef, body.otp, providerCtx, inputKind);
     if (!result.ok) return sendError(res, 402, 'otp_invalid', result.error.message);
+    log('info', '[PM-CHECKOUT] otp answered', { intentId: resolved.intentId, status: result.value.status, nextAction: result.value.nextAction?.type ?? null });
+    if (result.value.nextAction?.type === 'await_prompt') {
+      await cfg.payments.updateChargeStatus(resolved.chargeId, 'processing').catch(() => {});
+    }
 
     // If validation returns a DIFFERENT providerRef than the one
     // captured at initiation, persist it — otherwise the status
@@ -1065,13 +1072,14 @@ async function route(
     // Non-fatal on failure: a terminal-dead retry ('failed')
     // cannot move at all, and the prompt is already live.
     try {
-      await cfg.payments.updateChargeStatus(charge.id, 'processing');
+      await cfg.payments.updateChargeStatus(charge.id, result.value.nextAction?.type === 'submit_otp' ? 'requires_action' : 'processing');
     } catch (err) {
       log('warn', 'failed to move charge to processing after prompt sent (non-fatal)', {
         chargeId: charge.publicId, error: String(err),
       });
     }
 
+    log('info', '[PM-CHECKOUT] momo charge answered', { intentId: momoPublicId, status: result.value.status, nextAction: result.value.nextAction?.type ?? null });
     res.setHeader('Access-Control-Allow-Origin', '*');
     return send(res, 201, {
       status:      result.value.status,
