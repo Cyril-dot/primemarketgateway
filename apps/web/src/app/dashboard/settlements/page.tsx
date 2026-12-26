@@ -10,11 +10,15 @@ import {
 import { NetworkLogo } from "@/components/dashboard/NetworkLogo";
 import { demoPayouts, demoMoves } from "@/lib/demo";
 import { api, formatMoney, ApiError } from "@/lib/api";
+import {
+  PAYOUT_RULE, eligibleAtOf, fmtAccraDate, isAwaitingAuthorization, normalizeEligibility,
+} from "@/lib/payout";
 
 interface Payout {
   id: string; amountMinor: string; commissionMinor: string; netMinor: string;
   currency: string; status: string; destination: string;
   requestedAt: string; completedAt: string | null; failureReason: string | null;
+  eligibleAt?: string | null; eligible_at?: string | null;
 }
 
 interface Move {
@@ -26,26 +30,27 @@ const SETTLED = ["completed", "paid", "succeeded", "disbursed"];
 
 
 /**
- * Settlements — the payout-account flow (2026-10-14, fee model
- * updated 2026-10-15, approval lock removed 2026-11-27;
- * Paystack is the only gateway).
+ * Settlements — the payout-account flow (Paystack is the only
+ * gateway). Next-day rule (owner order, 26 Dec 2026): today's
+ * collections open tomorrow (Africa/Accra) and an admin
+ * authorizes every payout before any Paystack transfer.
  *
  * Two accounts, both read from the ledger via /v1/me:
  *   main    (merchant_payable) — collections land here, net of the
  *           deposit fees taken when each payment settles.
  *   payout  (merchant_payout)  — the merchant moves money here;
  *           the withdrawal commission comes off the MOVE, so
- *           everything in this account can be sent in full.
- *           A send goes out through Paystack transfer at any
- *           amount the ready balance covers — no payout waits on
- *           an admin. The account name typed here is the name the
+ *           everything in this account can be requested in full
+ *           once it is available (next day). A request waits as
+ *           awaiting_authorization until an admin authorizes it.
+ *           The account name typed here is the name the
  *           transfer is sent to, so it must match the account.
  *
  * Layout (2026-11-27): the money reads as a FLOW, not two account
  * cards — Main → Payout account → In flight, one strip with
  * arrows. The actions are a two-step journey in the same order the
  * money moves: FIRST fund the payout account (the deep-green lead
- * panel), THEN send it out. The history is ONE combined activity
+ * panel), THEN request a payout. The history is ONE combined activity
  * list on the right, newest first, instead of two separate tables
  * stacked below.
  */
@@ -82,6 +87,11 @@ export default function Settlements() {
   const main = mainMinor ?? "0";
   const payoutBal = payoutMinorState ?? "0";
   const canTransact = me?.merchant?.status === "active" && !paused;
+  // Next-day eligibility from /me; an older payload without it
+  // falls back to the payout-account balance as available.
+  const eligibility = normalizeEligibility(me, payoutBal);
+  const availableMinor = eligibility.availableMinor;
+  const opensDate = fmtAccraDate(eligibility.opensAt);
 
   // ── Reference data ───────────────────────────────────────────────────────
   useEffect(() => {
@@ -147,7 +157,7 @@ export default function Settlements() {
         ...(prev ?? []),
       ]);
       setMoveNote({ tone: "ok", text: `${formatMoney(moveNet, "GHS")} is now in your payout account.` });
-      toast("Moved to payout account", `${formatMoney(moveNet, "GHS")} ready to send.`);
+      toast("Moved to payout account", `${formatMoney(moveNet, "GHS")} is in your payout account.`);
       setMoveCedis("");
       return;
     }
@@ -164,7 +174,7 @@ export default function Settlements() {
         tone: "ok",
         text: `${formatMoney(r.net_minor, "GHS")} is now in your payout account.`,
       });
-      toast("Moved to payout account", `${formatMoney(r.net_minor, "GHS")} ready to send.`);
+      toast("Moved to payout account", `${formatMoney(r.net_minor, "GHS")} is in your payout account.`);
       setMoveCedis("");
       loadHistory();
     } catch (err) {
@@ -206,8 +216,8 @@ export default function Settlements() {
     // The typed account name rides with the Paystack transfer; the
     // API refuses a send with no name rather than guessing one.
     if (demo) {
-      if (sendMinor > Number(payoutBal)) {
-        setSendNote({ tone: "warn", text: "More than your payout balance." });
+      if (sendMinor > Number(availableMinor)) {
+        setSendNote({ tone: "warn", text: "More than the amount available for payout." });
         return;
       }
       const label = network === "MTN" ? "MTN MoMo" : network === "TELECEL" ? "Telecel Cash" : "AT Money";
@@ -216,20 +226,21 @@ export default function Settlements() {
       setPayouts((prev) => [
         {
           id: `payout_demo_${Date.now()}`, amountMinor: String(sendMinor), commissionMinor: "0",
-          netMinor: String(sendNet), currency: "GHS", status: "processing",
+          netMinor: String(sendNet), currency: "GHS", status: "awaiting_authorization",
           destination: dest, requestedAt: new Date().toISOString(), completedAt: null, failureReason: null,
+          eligibleAt: eligibility.opensAt,
         },
         ...(prev ?? []),
       ]);
-      setSendNote({ tone: "ok", text: `${formatMoney(sendNet, "GHS")} is on its way to ${dest}.` });
-      toast("Payout sent", `${formatMoney(sendNet, "GHS")} is on its way.`);
+      setSendNote({ tone: "ok", text: `Request received — awaiting admin authorization.${opensDate ? ` Eligible ${opensDate}.` : ""}` });
+      toast("Payout requested", "Awaiting admin authorization.");
       setSendCedis("");
       return;
     }
     setSendBusy(true);
     setSendNote(null);
     try {
-      const r = await api<{ id: string; message: string; status?: string }>("/me/payout-account/disburse", {
+      const r = await api<{ id: string; message?: string; status?: string; eligible_at?: string | null; eligibleAt?: string | null }>("/me/payout-account/disburse", {
         method: "POST",
         body: JSON.stringify(
           useLast
@@ -237,13 +248,18 @@ export default function Settlements() {
             : { amount_minor: sendMinor, account: msisdn.trim(), account_name: accountName.trim(), network },
         ),
       });
-      // No approval lock (owner order, 2026-11-27): every send goes
-      // straight through at any amount — the API never returns
-      // 'pending' for a new send any more, so there is no waiting
-      // branch here. A legacy `pending` row still shows as pending
-      // in the history until it resolves.
-      setSendNote({ tone: "ok", text: `${r.id}: ${r.message}` });
-      toast("Payout sent", r.message);
+      // Next-day rule: the request is created awaiting admin
+      // authorization (legacy 'pending' reads the same). Show the
+      // eligible date; the server message rides along verbatim.
+      const eligibleDate = fmtAccraDate(eligibleAtOf(r) ?? eligibility.opensAt);
+      const awaiting = !r.status || isAwaitingAuthorization(r.status);
+      setSendNote({
+        tone: "ok",
+        text: awaiting
+          ? `Request received — awaiting admin authorization.${eligibleDate ? ` Eligible ${eligibleDate}.` : ""}${r.message ? ` ${r.message}` : ""}`
+          : `${r.id}: ${r.message ?? r.status}`,
+      });
+      toast(awaiting ? "Payout requested" : "Payout update", awaiting ? "Awaiting admin authorization." : (r.message ?? r.status ?? ""));
       // The request reserves its amount against the payout account
       // while it waits for confirmation; refresh history so the new
       // row (and its live status) shows.
@@ -251,7 +267,7 @@ export default function Settlements() {
       setTimeout(loadHistory, 4000);
       setSendCedis("");
     } catch (err) {
-      setSendNote({ tone: "warn", text: err instanceof ApiError ? err.message : "Could not send." });
+      setSendNote({ tone: "warn", text: err instanceof ApiError ? err.message : "Could not request the payout." });
     } finally {
       setSendBusy(false);
     }
@@ -285,25 +301,36 @@ export default function Settlements() {
       amountMinor: p.netMinor, currency: p.currency,
       detail: `to ${p.destination}`,
       status: p.status,
-      note:
-        p.status === "pending"
-          ? "Pending — waiting to be sent. Nothing for you to do."
-          : p.status === "sending"
-          ? "Sending — if the payout wallet is short, this completes on its own once it is funded. Nothing for you to do."
-          : p.failureReason && (p.status === "failed" || p.status === "unknown" || p.status === "rejected")
-            ? p.failureReason
-            : null,
+      note: isAwaitingAuthorization(p.status)
+        ? `Awaiting admin authorization.${fmtAccraDate(eligibleAtOf(p)) ? ` Eligible ${fmtAccraDate(eligibleAtOf(p))}.` : ""}`
+        : p.status === "rejected"
+          ? `Rejected by admin.${p.failureReason ? ` ${p.failureReason}` : ""}`
+          : p.status === "failed"
+            ? `Failed.${p.failureReason ? ` ${p.failureReason}` : ""}`
+            : p.status === "sending" || p.status === "processing" || p.status === "approved"
+              ? "Processing — authorized and being sent. Nothing for you to do."
+              : p.failureReason && p.status === "unknown"
+                ? p.failureReason
+                : null,
     })),
   ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
 
   const visibleActivity = activity?.filter((a) => historyFilter === "all" || a.kind === historyFilter) ?? null;
-  const settlementDays = me?.merchant?.settlementDays ?? 1;
+  const nothingAvailable = Number(availableMinor) <= 0;
+  const overAvailable = sendMinor > Number(availableMinor);
+  const requestBlockedReason = nothingAvailable
+    ? Number(eligibility.pendingOpensTomorrowMinor) > 0
+      ? `Nothing available yet — today's collections open tomorrow${opensDate ? `, ${opensDate}` : ""}.`
+      : "Nothing available for payout yet."
+    : overAvailable
+      ? `More than the ${formatMoney(availableMinor, "GHS")} available for payout.`
+      : null;
 
   return (
     <div className="grid grid-cols-1 gap-5 sm:gap-6 min-w-0">
       <PageHead
         eyebrow="Payouts" title="Settlements" demo={demo}
-        sub="Collections land in your main balance. Move money to your payout account, then send it to MoMo instantly."
+        sub="Collections land in your main balance. Move money to your payout account, then request a payout to MoMo."
       />
 
       {paused && (
@@ -317,56 +344,39 @@ export default function Settlements() {
         <div aria-hidden="true" className="absolute inset-0 bg-[radial-gradient(560px_280px_at_88%_-20%,rgba(10,124,66,0.55),transparent_65%),radial-gradient(420px_240px_at_-10%_120%,rgba(217,45,32,0.28),transparent_60%)]" />
         <div aria-hidden="true" className="absolute -right-16 -top-16 h-56 w-56 rounded-full border border-white/10" />
         <div aria-hidden="true" className="absolute -right-6 -top-6 h-36 w-36 rounded-full border border-white/10" />
-        <div className="relative grid gap-6 p-5 sm:p-7 lg:grid-cols-[1fr_320px] lg:gap-8">
-          <div className="min-w-0">
-            <p className="type-mono flex items-center gap-2 text-[0.62rem] uppercase tracking-[0.16em] text-white/55">
-              <span aria-hidden="true" className="h-[3px] w-7 rounded-full bg-[#D92D20]" />
-              Payout account · ready to send
-            </p>
-            <p className="pm-num mt-3 whitespace-nowrap text-[1.95rem] font-extrabold leading-none tracking-[-0.02em] min-[420px]:text-[2.9rem] sm:text-[3.4rem]">
-              {formatMoney(payoutBal, "GHS")}
-            </p>
-            <p className="mt-3 max-w-[46ch] text-[0.86rem] leading-relaxed text-white/65">
-              Send this in full to any MoMo number — the {feePercent}% commission already came off
-              when you moved it here, so nothing more is taken.
-            </p>
-            <div className="mt-6 flex flex-wrap items-center gap-2 text-[0.8rem] font-medium">
-              <span className="inline-flex w-full items-center justify-between gap-2 rounded-full border border-white/20 bg-white/10 px-3.5 py-2 min-[560px]:w-auto min-[560px]:justify-start">
-                Main balance <span className="pm-num font-bold">{formatMoney(main, "GHS")}</span>
-              </span>
-              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" className="hidden min-[560px]:block"><path d="M2 8h11M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="text-white/50" /></svg>
-              <span className="inline-flex w-full items-center justify-between gap-2 rounded-full border border-white/20 bg-white/10 px-3.5 py-2 min-[560px]:w-auto min-[560px]:justify-start">
-                Payout account <span className="pm-num font-bold">{formatMoney(payoutBal, "GHS")}</span>
-              </span>
-              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" className="hidden min-[560px]:block"><path d="M2 8h11M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="text-white/50" /></svg>
-              <span className="inline-flex w-full items-center justify-between gap-2 rounded-full border border-white/20 bg-white/10 px-3.5 py-2 min-[560px]:w-auto min-[560px]:justify-start">
-                In flight <span className="pm-num font-bold">{awaiting}</span>
-              </span>
+        <div className="relative p-5 sm:p-7">
+          <p className="type-mono flex items-center gap-2 text-[0.62rem] uppercase tracking-[0.16em] text-white/55">
+            <span aria-hidden="true" className="h-[3px] w-7 rounded-full bg-[#D92D20]" />
+            Available for payout
+          </p>
+          <p className="pm-num mt-3 break-words text-[1.95rem] font-extrabold leading-none tracking-[-0.02em] min-[420px]:text-[2.9rem] sm:text-[3.4rem]">
+            {formatMoney(availableMinor, "GHS")}
+          </p>
+          <p className="mt-3 text-[0.9rem] font-medium leading-relaxed text-white/80">{eligibility.rule || PAYOUT_RULE}</p>
+          <dl className="mt-6 grid grid-cols-1 gap-4 border-t border-white/10 pt-5 min-[560px]:grid-cols-3">
+            <div className="min-w-0">
+              <dt className="type-mono text-[0.58rem] uppercase tracking-[0.14em] text-white/50">Available for payout</dt>
+              <dd className="pm-num mt-1.5 break-words text-[1.15rem] font-extrabold">{formatMoney(availableMinor, "GHS")}</dd>
+              <dd className="mt-1 text-[0.78rem] leading-relaxed text-white/60">Request it below; an admin authorizes before it is sent.</dd>
             </div>
-          </div>
-          <dl className="w-full self-start divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-1.5 backdrop-blur-sm sm:px-5">
-            <div className="flex items-center justify-between gap-4 py-3.5">
-              <dt className="type-mono text-[0.58rem] uppercase tracking-[0.14em] text-white/50">Main balance</dt>
-              <dd className="pm-num shrink-0 whitespace-nowrap text-[1rem] font-bold">{formatMoney(main, "GHS")}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-4 py-3.5">
-              <dt className="type-mono text-[0.58rem] uppercase tracking-[0.14em] text-white/50">Reserve held</dt>
-              <dd className="pm-num shrink-0 whitespace-nowrap text-[1rem] font-bold">{formatMoney(me?.balances.reserveMinor ?? "0", "GHS")}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-4 py-3.5">
-              <dt className="type-mono text-[0.58rem] uppercase tracking-[0.14em] text-white/50">Settlement</dt>
-              <dd className="pm-num shrink-0 whitespace-nowrap text-[1rem] font-bold">
-                T+{settlementDays}
-                <span className="ml-1.5 hidden text-[0.72rem] font-medium text-white/55 sm:inline">
-                  {settlementDays === 0 ? "same day" : settlementDays === 1 ? "next day" : `${settlementDays} days`}
-                </span>
+            <div className="min-w-0">
+              <dt className="type-mono text-[0.58rem] uppercase tracking-[0.14em] text-white/50">Pending, opens tomorrow</dt>
+              <dd className="pm-num mt-1.5 break-words text-[1.15rem] font-extrabold">{formatMoney(eligibility.pendingOpensTomorrowMinor, "GHS")}</dd>
+              <dd className="mt-1 text-[0.78rem] leading-relaxed text-white/60">
+                Today&apos;s collections{opensDate ? <> open <span className="font-semibold text-white/85">{opensDate}</span></> : " open tomorrow"}.
               </dd>
             </div>
-            <div className="flex items-center justify-between gap-4 py-3.5">
-              <dt className="type-mono text-[0.58rem] uppercase tracking-[0.14em] text-white/50">In flight</dt>
-              <dd className="pm-num shrink-0 whitespace-nowrap text-[1rem] font-bold">{awaiting} payout{awaiting === 1 ? "" : "s"}</dd>
+            <div className="min-w-0">
+              <dt className="type-mono text-[0.58rem] uppercase tracking-[0.14em] text-white/50">Processing</dt>
+              <dd className="pm-num mt-1.5 break-words text-[1.15rem] font-extrabold">{formatMoney(eligibility.processingMinor, "GHS")}</dd>
+              <dd className="mt-1 text-[0.78rem] leading-relaxed text-white/60">Awaiting authorization or being sent.</dd>
             </div>
           </dl>
+          <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[0.8rem] text-white/65">
+            <span>Main balance <span className="pm-num font-bold text-white">{formatMoney(main, "GHS")}</span></span>
+            <span>Payout account <span className="pm-num font-bold text-white">{formatMoney(payoutBal, "GHS")}</span></span>
+            <span>Reserve held <span className="pm-num font-bold text-white">{formatMoney(me?.balances.reserveMinor ?? "0", "GHS")}</span></span>
+          </div>
         </div>
       </section>
 
@@ -382,7 +392,7 @@ export default function Settlements() {
                 <p className="pm-label">Step 1 · Fund</p>
                 <h2 className="mt-1 text-[1.05rem] font-bold text-[#0C1210]">Move to payout account</h2>
                 <p className="mt-1 text-[0.84rem] leading-relaxed text-[#5B6B61]">
-                  The {feePercent}% withdrawal commission comes off this move — what lands is yours to send in full.
+                  The {feePercent}% withdrawal commission comes off this move — what lands is yours to request in full once available.
                 </p>
               </div>
             </div>
@@ -432,11 +442,10 @@ export default function Settlements() {
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21 3 10.5 13.5M21 3l-6.8 18-3.7-7.5L3 9.8 21 3Z" /></svg>
               </span>
               <div className="min-w-0">
-                <p className="pm-label">Step 2 · Send</p>
-                <h2 className="mt-1 text-[1.05rem] font-bold text-[#0C1210]">Send a payout</h2>
+                <p className="pm-label">Step 2 · Request</p>
+                <h2 className="mt-1 text-[1.05rem] font-bold text-[#0C1210]">Request a payout</h2>
                 <p className="mt-1 text-[0.84rem] leading-relaxed text-[#5B6B61]">
-                  Straight to a mobile money number, instantly, at any amount — no approval lock.
-                  We verify the wallet name before sending.
+                  To a mobile money number. {PAYOUT_RULE} We verify the wallet name before sending.
                 </p>
               </div>
             </div>
@@ -456,7 +465,7 @@ export default function Settlements() {
               <div className="mt-4">
                 <Banner tone="info">
                   Bank payouts aren&apos;t wired yet — payouts currently go to MoMo only.
-                  Switch back to MoMo to send now; nothing has been charged.
+                  Switch back to MoMo to request a payout; nothing has been charged.
                 </Banner>
               </div>
             ) : (
@@ -475,16 +484,16 @@ export default function Settlements() {
                       GH₵ {v}
                     </button>
                   ))}
-                  <button type="button" onClick={() => setSendCedis((Number(payoutBal) / 100).toFixed(2))}
+                  <button type="button" onClick={() => setSendCedis((Number(availableMinor) / 100).toFixed(2))}
                     className="rounded-full border border-[#D92D20]/35 bg-[#D92D20]/[0.06] px-3 py-1 type-mono text-[0.7rem] font-semibold text-[#B42318] transition hover:border-[#D92D20] cursor-pointer">
-                    All {formatMoney(payoutBal, "GHS")}
+                    All {formatMoney(availableMinor, "GHS")}
                   </button>
-                  <span className="ml-auto text-[0.76rem] text-[#7A8A80]">Payout account: {formatMoney(payoutBal, "GHS")}</span>
+                  <span className="ml-auto text-[0.76rem] text-[#7A8A80]">Available: {formatMoney(availableMinor, "GHS")}</span>
                 </div>
               </div>
               {sendMinor > 0 && (
                 <dl className="grid gap-2 rounded-2xl bg-[#F7FAF8] px-4 py-3.5 text-[0.88rem]">
-                  <div className="flex justify-between gap-3"><dt className="text-[#5B6B61]">From payout account</dt><dd><Money minor={sendMinor} currency="GHS" className="font-semibold text-[#0C1210]" /></dd></div>
+                  <div className="flex justify-between gap-3"><dt className="text-[#5B6B61]">From available balance</dt><dd><Money minor={sendMinor} currency="GHS" className="font-semibold text-[#0C1210]" /></dd></div>
                   {sendFee > 0 && (
                     <div className="flex justify-between gap-3"><dt className="text-[#5B6B61]">Send fee ({(sendFeeBps / 100).toFixed(sendFeeBps % 100 === 0 ? 0 : 2)}%)</dt><dd><Money minor={sendFee} currency="GHS" className="text-[#B42318]" /></dd></div>
                   )}
@@ -494,7 +503,7 @@ export default function Settlements() {
               {lastDestination && (
                 <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-[#DCE5DF] bg-[#F7FAF8] px-4 py-3 text-[0.88rem] font-medium text-[#0C1210]">
                   <input type="checkbox" checked={useLast} onChange={(e) => setUseLast(e.target.checked)} className="h-4 w-4 shrink-0 accent-[#0A7C42]" />
-                  <span className="min-w-0 break-words">Send to my last number <span className="text-[#5B6B61]">({lastDestination.destination})</span></span>
+                  <span className="min-w-0 break-words">Use my last number <span className="text-[#5B6B61]">({lastDestination.destination})</span></span>
                 </label>
               )}
               {!useLast && (
@@ -510,9 +519,9 @@ export default function Settlements() {
                         const selected = network === value;
                         return (
                           <button key={value} type="button" onClick={() => setNetwork(value)} aria-pressed={selected}
-                            className={`flex min-w-0 items-center justify-center gap-1.5 rounded-2xl border px-2 py-3 transition cursor-pointer ${selected ? "border-[#0A7C42] bg-[#EAF4EE] shadow-[inset_0_0_0_1px_#0A7C42]" : "border-[#DCE5DF] bg-white hover:border-[#0A7C42]"}`}>
+                            className={`flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl border px-1 py-3 transition cursor-pointer min-[420px]:flex-row min-[420px]:px-2 ${selected ? "border-[#0A7C42] bg-[#EAF4EE] shadow-[inset_0_0_0_1px_#0A7C42]" : "border-[#DCE5DF] bg-white hover:border-[#0A7C42]"}`}>
                             <NetworkLogo network={value} className="h-4 w-auto shrink-0" />
-                            <span className="truncate text-[0.82rem] font-semibold text-[#0C1210]">{label}</span>
+                            <span className="whitespace-nowrap text-center text-[0.74rem] font-semibold leading-tight text-[#0C1210] min-[420px]:text-[0.82rem]">{label}</span>
                           </button>
                         );
                       })}
@@ -536,9 +545,12 @@ export default function Settlements() {
                   </p>
                 </>
               )}
-              <button type="submit" disabled={!canTransact || sendBusy} className={`${BTN_PRIMARY} w-full sm:w-auto`}>
-                {sendBusy ? "Sending…" : "Send payout"}
+              <button type="submit" disabled={!canTransact || sendBusy || nothingAvailable || overAvailable} className={`${BTN_PRIMARY} w-full sm:w-auto`}>
+                {sendBusy ? "Requesting…" : "Request payout"}
               </button>
+              {requestBlockedReason && (
+                <p className="text-[0.84rem] leading-relaxed text-[#7A5510]">{requestBlockedReason}</p>
+              )}
               {sendNote && <Banner tone={sendNote.tone === "ok" ? "ok" : "warn"}>{sendNote.text}</Banner>}
             </form>
             )}
@@ -556,22 +568,20 @@ export default function Settlements() {
                   color: "#0A7C42",
                 },
                 {
-                  title: `Settlement T+${settlementDays}`,
-                  body: settlementDays === 0
-                    ? "Collections are available in your main balance the same day."
-                    : `Collections become available ${settlementDays === 1 ? "the next day" : `${settlementDays} days later`} in your main balance.`,
+                  title: "Next-day availability",
+                  body: `Today's collections open tomorrow${opensDate ? ` (${opensDate})` : ""}, Africa/Accra time.`,
                   color: "#052E22",
                 },
                 {
                   title: `Move to payout account — ${feePercent}% commission`,
-                  body: `The ${feePercent}% withdrawal commission comes off the move, once. Everything in the payout account can then be sent in full.`,
+                  body: `The ${feePercent}% withdrawal commission comes off the move, once. Available money can then be requested in full.`,
                   color: "#D92D20",
                 },
                 {
-                  title: sendFeeBps > 0 ? `Send to MoMo — ${(sendFeeBps / 100).toFixed(sendFeeBps % 100 === 0 ? 0 : 2)}% send fee` : "Send to MoMo — no extra fee",
+                  title: sendFeeBps > 0 ? `Request payout — ${(sendFeeBps / 100).toFixed(sendFeeBps % 100 === 0 ? 0 : 2)}% send fee` : "Request payout — no extra fee",
                   body: sendFeeBps > 0
-                    ? "A send fee is deducted from the amount you enter; the breakdown above shows the exact figure before you send."
-                    : "The full amount you enter lands in the recipient's wallet via Paystack transfer.",
+                    ? `A send fee is deducted from the amount you enter; the breakdown above shows the exact figure. ${PAYOUT_RULE}`
+                    : `The full amount you enter lands in the recipient's wallet via Paystack transfer once authorized. ${PAYOUT_RULE}`,
                   color: "#0A7C42",
                 },
               ].map((step, i, arr) => (
@@ -617,56 +627,42 @@ export default function Settlements() {
             <div className="px-5 pb-6 sm:px-6"><Rows /></div>
           ) : visibleActivity.length === 0 && !historyError ? (
             <div className="px-5 pb-6 sm:px-6">
-              <Empty title="Nothing yet" body="Move money from your main balance, or send a payout, and it will show here." />
+              <Empty title="Nothing yet" body="Move money from your main balance, or request a payout, and it will show here." />
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[430px] border-collapse text-left">
-                <caption className="sr-only">Settlement history</caption>
-                <thead>
-                  <tr className="border-y border-[#DCE5DF] bg-[#F7FAF8]">
-                    <th scope="col" className="pm-label px-4 py-3 font-medium sm:px-5">Activity</th>
-                    <th scope="col" className="pm-label px-3 py-3 font-medium">Status</th>
-                    <th scope="col" className="pm-label px-4 py-3 text-right font-medium sm:px-5">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EEF3F0]">
-                  {visibleActivity.map((a) => (
-                    <tr key={a.key} className="pm-row-hover align-top">
-                      <td className="min-w-0 px-4 py-3.5 sm:px-5">
-                        <span className="flex flex-wrap items-center gap-2">
-                          <span className={`type-mono rounded-full border px-2 py-0.5 text-[0.62rem] uppercase tracking-[0.08em] ${
-                            a.kind === "move"
-                              ? "border-[#052E22]/25 bg-[#052E22]/[0.06] text-[#052E22]"
-                              : "border-[#D92D20]/30 bg-[#D92D20]/[0.06] text-[#B42318]"
-                          }`}>
-                            {a.kind}
-                          </span>
-                          <span className="type-mono text-[0.68rem] text-[#7A8A80]">
-                            {new Date(a.at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
-                          </span>
-                        </span>
-                        <span className="mt-1.5 block break-words text-[0.82rem] leading-relaxed text-[#33413A]">{a.detail}</span>
-                        {a.note && (
-                          <span className={`mt-1 block text-[0.78rem] leading-relaxed ${a.status === "sending" || a.status === "pending" ? "text-[#7A5510]" : "text-[#B42318]"}`}>
-                            {a.note}
-                          </span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3.5">
-                        {a.status ? <Pill status={a.status} /> : <span className="type-mono text-[0.72rem] text-[#9DB0A4]">—</span>}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3.5 text-right sm:px-5">
-                        <Money minor={a.amountMinor} currency={a.currency} className="text-[0.92rem] font-bold text-[#0C1210]" />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="divide-y divide-[#EEF3F0] border-y border-[#EEF3F0]" aria-label="Settlement history">
+              {visibleActivity.map((a) => (
+                <li key={a.key} className="pm-row-hover px-4 py-3.5 sm:px-5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                    <span className={`type-mono rounded-full border px-2 py-0.5 text-[0.62rem] uppercase tracking-[0.08em] ${
+                      a.kind === "move"
+                        ? "border-[#052E22]/25 bg-[#052E22]/[0.06] text-[#052E22]"
+                        : "border-[#D92D20]/30 bg-[#D92D20]/[0.06] text-[#B42318]"
+                    }`}>
+                      {a.kind}
+                    </span>
+                    <span className="type-mono text-[0.68rem] text-[#7A8A80]">
+                      {new Date(a.at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                    <span className="ml-auto">
+                      <Money minor={a.amountMinor} currency={a.currency} className="text-[0.92rem] font-bold text-[#0C1210]" />
+                    </span>
+                  </div>
+                  <p className="mt-1.5 break-words text-[0.82rem] leading-relaxed text-[#33413A]">{a.detail}</p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    {a.status && <Pill status={a.status} />}
+                    {a.note && (
+                      <span className={`min-w-0 break-words text-[0.78rem] leading-relaxed ${a.status === "failed" || a.status === "rejected" || a.status === "unknown" ? "text-[#B42318]" : "text-[#7A5510]"}`}>
+                        {a.note}
+                      </span>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
           <p className="border-t border-[#EEF3F0] px-5 py-3.5 type-mono text-[0.66rem] leading-relaxed text-[#7A8A80] sm:px-6">
-            Payouts in flight refresh automatically until they land{demo ? " · demo data" : ""}.
+            Payouts awaiting authorization or processing refresh automatically until they land{demo ? " · demo data" : ""}.
           </p>
         </section>
       </div>

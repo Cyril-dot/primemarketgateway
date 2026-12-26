@@ -69,8 +69,8 @@ Notes:
 the hosting files). Worker claims are atomic and payout dispatch is
 lease-guarded, but job sweeps assume a single scheduler — do not scale
 replicas without a leader lock. Note the worker toggles stop the
-sweeps; instant in-request paths (payout dispatch on creation,
-checkout re-check) still run — to stop payouts entirely use the
+sweeps; in-request paths (checkout re-check) still run. Payouts
+are next-day + admin-authorized: creation never dispatches — to stop payouts entirely use the
 admin payouts pause, not `WORKER_ENABLED=false`.
 
 ## Railway

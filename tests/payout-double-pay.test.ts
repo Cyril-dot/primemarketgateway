@@ -393,7 +393,7 @@ test('the sweep never re-dispatches a processing row', async () => {
   assert.equal(calls.initiate.length, 0, 'a processing row is not due, so the sweep must not touch the gateway');
 });
 
-test('a parked requested row dispatches through the claim (migration 040)', async () => {
+test('a parked requested row is refused — awaiting admin authorization never dispatches', async () => {
   const h = fakePayouts();
   h.repo.seed({ id: 'po-uuid-1', publicId: 'po_test1', status: 'requested' });
   const ledger = fakeLedger();
@@ -404,10 +404,9 @@ test('a parked requested row dispatches through the claim (migration 040)', asyn
 
   const out = await d.dispatchOne(payout({ status: 'requested' }));
 
-  assert.equal(out.kind, 'sent');
-  assert.equal(calls.initiate.length, 1);
-  assert.equal(h.rows.get('po-uuid-1')?.status, 'processing');
-  assert.equal(h.rows.get('po-uuid-1')?.providerRef, 'PS-1');
+  assert.equal(out.kind, 'skipped');
+  assert.equal(calls.initiate.length, 0, 'no provider call before admin authorization');
+  assert.equal(h.rows.get('po-uuid-1')?.status, 'requested');
 });
 
 /* ------------------------------------------------------------------ *

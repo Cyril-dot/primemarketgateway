@@ -672,6 +672,7 @@ export class AdminRepo {
              p.provider_key,
              p.destination_kind, p.destination_account, p.destination_name, p.destination_network,
              p.requested_at, p.failure_reason, p.source, p.scheduled_for,
+             p.eligible_at, p.authorized_at, p.rejected_at,
              m.public_id AS merchant_public_id, m.legal_name,
              (SELECT mu.email FROM merchant_users mu
                WHERE mu.merchant_id = m.id
@@ -729,6 +730,9 @@ export class AdminRepo {
       // admin details view shows the full record, not a summary.
       source: (r.source as string) ?? "merchant_requested",
       scheduledFor: (r.scheduled_for as string) ?? null,
+      eligibleAt: (r.eligible_at as string) ?? null,
+      authorizedAt: (r.authorized_at as string) ?? null,
+      rejectedAt: (r.rejected_at as string) ?? null,
       // Null on admin direct withdrawals: no merchant is involved.
       merchantPublicId: (r.merchant_public_id as string) ?? null,
       merchantName: (r.legal_name as string) ?? null,

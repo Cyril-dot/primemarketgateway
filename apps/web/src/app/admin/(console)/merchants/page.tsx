@@ -753,10 +753,10 @@ function MerchantDetail({
   const money: Array<{ label: string; value: string; hint: string; strong?: boolean }> = [
     { label: "Owed to merchant", value: ghs(m.payableMinor), hint: "Payable balance on the ledger", strong: true },
     ...(extra?.readyMinor !== null && extra?.readyMinor !== undefined
-      ? [{ label: "Ready for disbursement", value: ghs(extra.readyMinor), hint: "Can pay out via Paystack now" }]
+      ? [{ label: "Available for payout", value: ghs(extra.readyMinor), hint: "Next-day eligible; admin authorizes each payout" }]
       : []),
     ...(extra?.pendingMinor !== null && extra?.pendingMinor !== undefined
-      ? [{ label: "Pending settlement", value: ghs(extra.pendingMinor), hint: "Not ready to pay out yet" }]
+      ? [{ label: "Pending, opens tomorrow", value: ghs(extra.pendingMinor), hint: "Today's collections open tomorrow" }]
       : []),
     { label: "Live charges", value: m.liveCharges.toLocaleString("en-GB"), hint: "All time, live mode" },
   ];

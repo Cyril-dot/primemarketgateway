@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { demoSettings } from "@/components/admin/demo";
+import { PAYOUT_RULE, eligibleAtOf, fmtAccraDate, payoutStatusLabel } from "@/lib/payout";
 import {
   BTN_GHOST, BTN_PRIMARY, DemoBanner, DemoTag, ErrorState, IconAlert,
   IconBank, IconCard, IconCheck, IconPhone, IconRefresh, IconSend, Notice, PageHeader,
@@ -50,6 +51,9 @@ interface PayoutReadiness {
   mode: string;
   ready_minor: number;
   pending_minor: number;
+  pending_tomorrow_minor?: number;
+  opens_at?: string | null;
+  processing_minor?: number;
   settled_minor: number;
   payout_account_minor: number;
   reserved_minor: number;
@@ -111,8 +115,9 @@ const routingValue = (v: string | null | undefined): "paystack" | null =>
  * panel holds the keys (masked, never round-tripped: an empty
  * secret field on save keeps the stored one), the per-method
  * switches, Test connection, the webhook URL to paste into
- * Paystack, and the ready-for-disbursement payout gate — pending
- * money never pays out. Fees and platform toggles sit below.
+ * Paystack, and the next-day payout gate — today's collections
+ * open tomorrow and every payout needs admin authorization.
+ * Fees and platform toggles sit below.
  *
  * Defensive against older backend payloads: missing fields read
  * as not configured / off, and a legacy routing value reads as
@@ -376,7 +381,7 @@ export default function SettingsPage() {
     setPayoutBusy(true);
     setPayoutResult(null);
     try {
-      const r = await api<{ id: string; status: string; message: string; readiness?: PayoutReadiness }>(
+      const r = await api<{ id: string; status: string; message: string; eligible_at?: string | null; eligibleAt?: string | null; readiness?: PayoutReadiness }>(
         "/admin/payouts/paystack",
         {
           method: "POST",
@@ -393,7 +398,13 @@ export default function SettingsPage() {
         },
       );
       if (r.readiness) setReadiness(r.readiness);
-      setPayoutResult({ ok: r.status !== "failed", text: `${r.message} (${r.id} · ${r.status})` });
+      const eligibleDate = fmtAccraDate(eligibleAtOf(r));
+      setPayoutResult({
+        ok: r.status !== "failed",
+        text: r.status === "awaiting_authorization" || r.status === "pending"
+          ? `Created — awaiting admin authorization${eligibleDate ? `, eligible ${eligibleDate}` : ""}. ${r.message} (${r.id})`
+          : `${r.message} (${r.id} · ${payoutStatusLabel(r.status)})`,
+      });
     } catch (e) {
       setPayoutResult({ ok: false, text: (e as Error).message });
       void checkReadiness();
@@ -420,8 +431,8 @@ export default function SettingsPage() {
               ? "Withdrawals are open — merchants can request payouts again."
               : "Withdrawals paused — merchants can no longer request new payouts."
             : next
-              ? "Payout sending is open — approved Paystack payouts will go out again."
-              : "Payout sending paused — approved Paystack payouts will wait until it reopens.",
+              ? "Payout sending is open — authorized Paystack payouts will go out again."
+              : "Payout sending paused — authorized Paystack payouts will wait until it reopens.",
       });
     } catch (e) {
       setNote({ tone: "error", text: (e as Error).message });
@@ -773,19 +784,20 @@ export default function SettingsPage() {
                   <li><span className="type-mono text-[#6CE9A6]">5</span> Small test payment + payout, then swap to live keys.</li>
                 </ol>
                 <p className="text-[0.8rem] text-white/60 leading-relaxed mt-3">
-                  Payout OTP: if Paystack transfer approvals are on (Dashboard → Developers → Transfer
+                  Payout OTP: after admin authorization, if Paystack transfer approvals are on (Dashboard → Developers → Transfer
                   approvals → “Confirm transfers before sending”), each transfer waits for the business OTP
-                  and expires after 30 minutes. Turn it off for automatic payouts, or finalize with the OTP.
+                  and expires after 30 minutes. Finalize with the OTP.
                 </p>
               </div>
 
-              {/* Admin payout — opens only when money is ready */}
+              {/* Admin payout — next-day eligible money only; the
+                  created payout awaits admin authorization. */}
               <div className="mt-5 rounded-2xl border border-[#0A7C42]/35 bg-[#EAF4EE]/50 px-4 py-4 sm:px-5">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div>
-                    <p className="font-semibold text-[0.96rem] text-[#052E22]">Pay out via Paystack</p>
+                    <p className="font-semibold text-[0.96rem] text-[#052E22]">Create a payout</p>
                     <p className="text-[0.82rem] text-[#5B6B61] leading-relaxed mt-0.5">
-                      Opens only when the money is ready for disbursement. Pending collections never pay out.
+                      {PAYOUT_RULE} Today&apos;s collections open tomorrow; the created payout awaits authorization.
                     </p>
                   </div>
                   <Pill tone={readiness?.open ? "mint" : "warn"} dot>
@@ -810,9 +822,9 @@ export default function SettingsPage() {
                   <>
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 mt-4">
                       {[
-                        ["Ready to pay out", readiness.ready_minor, "text-[#0A7C42]"],
-                        ["Pending settlement", readiness.pending_minor, "text-[#7A5510]"],
-                        ["Settled, not moved", readiness.settled_minor, "text-[#33413A]"],
+                        ["Available for payout", readiness.ready_minor, "text-[#0A7C42]"],
+                        [`Pending, opens tomorrow${fmtAccraDate(readiness.opens_at) ? ` · ${fmtAccraDate(readiness.opens_at)}` : ""}`, readiness.pending_tomorrow_minor ?? readiness.pending_minor, "text-[#7A5510]"],
+                        ["Processing", readiness.processing_minor ?? 0, "text-[#33413A]"],
                         ["Paystack balance", readiness.paystack_balance_minor ?? 0, "text-[#33413A]"],
                       ].map(([label, minor, tone]) => (
                         <div key={label as string} className="rounded-2xl bg-white border border-[#DCE5DF] px-3 py-3 min-w-0 sm:px-3.5">
@@ -870,12 +882,12 @@ export default function SettingsPage() {
                       className={`${BTN_PRIMARY} mt-4`}
                     >
                       {payoutBusy
-                        ? "Sending…"
+                        ? "Creating…"
                         : !readiness.open
                           ? "Payout closed — money not ready"
                           : payoutAmountMinor > readiness.ready_minor
                             ? `Above ready amount (GH₵${(readiness.ready_minor / 100).toLocaleString("en-GH", { minimumFractionDigits: 2 })})`
-                            : "Send payout via Paystack"}
+                            : "Create payout request"}
                     </button>
                     {payoutResult && (
                       <p role="status" className={`text-[0.87rem] leading-relaxed rounded-2xl px-4 py-3 border mt-4 ${payoutResult.ok ? "bg-[#EAF4EE] border-[#0A7C42]/35 text-[#14532D]" : "bg-[#FDECEC] border-[#D92D20]/40 text-[#8F1D14]"}`}>
@@ -1004,7 +1016,7 @@ export default function SettingsPage() {
                   busy={platformBusy === "withdrawals_enabled"}
                   disabled={demo}
                   onToggle={(next) => void togglePlatform("withdrawals_enabled", next)}
-                  body="Merchants can request withdrawals and automated withdrawals queue. Pausing stops new requests; the existing queue is governed by payout sending."
+                  body="Merchants can request withdrawals; every request awaits admin authorization. Pausing stops new requests; sending is governed by the payout sending switch."
                 />
                 <ToggleRow
                   title="Payout sending"
@@ -1012,7 +1024,7 @@ export default function SettingsPage() {
                   busy={platformBusy === "payouts_enabled"}
                   disabled={demo}
                   onToggle={(next) => void togglePlatform("payouts_enabled", next)}
-                  body="Approved Paystack payouts go out on instant dispatch. Pausing holds them safely — nothing is failed or lost."
+                  body="Authorized Paystack payouts are sent by transfer. Pausing holds them safely — nothing is failed or lost."
                 />
               </div>
               {demo && (

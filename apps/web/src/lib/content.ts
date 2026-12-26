@@ -142,7 +142,7 @@ export const FAQ = [
   },
   {
     q: "When do I get my money?",
-    a: "Payments land in your PrimeMarket Pay balance the moment they succeed. From there, move money to your payout account and send it to mobile money instantly — whenever you like.",
+    a: "Payments land in your PrimeMarket Pay balance the moment they succeed. Payouts are next day and need admin authorization: today's collections open tomorrow, then you request a payout to mobile money from your payout account.",
   },
   {
     q: "Which payment methods can my customers use?",

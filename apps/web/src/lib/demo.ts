@@ -23,6 +23,7 @@ export interface DemoPayout {
   id: string; amountMinor: string; commissionMinor: string; netMinor: string;
   currency: string; status: string; destination: string;
   requestedAt: string; completedAt: string | null; failureReason: string | null;
+  eligibleAt?: string | null;
 }
 
 export const DEMO_ME: Me = {
@@ -42,6 +43,11 @@ export const DEMO_ME: Me = {
   user: { email: "demo@primemarketpay.com", fullName: "Ama Serwaa", phone: "0244128821", role: "merchant" },
   application: null,
   balances: { payableMinor: "482350", reserveMinor: "0", payoutMinor: "120000" },
+  payoutEligibility: {
+    availableMinor: "75000", pendingOpensTomorrowMinor: "45000", processingMinor: "45000",
+    opensAt: new Date(Date.now() + 86_400_000).toISOString(),
+    rule: "Payouts are next day and need admin authorization.",
+  },
   counts: { succeeded: 128, failed: 6, unresolved: 0, total: 134 },
 };
 
@@ -193,7 +199,7 @@ export function demoPayouts(): DemoPayout[] {
     },
     {
       id: "payout_demo_2", amountMinor: "45000", commissionMinor: "450", netMinor: "44550",
-      currency: "GHS", status: "pending", destination: "Telecel Cash · 020 555 0193",
+      currency: "GHS", status: "awaiting_authorization", destination: "Telecel Cash · 020 555 0193", eligibleAt: new Date(Date.now() + 86_400_000).toISOString(),
       requestedAt: new Date(Date.now() - 6 * 60 * 60_000).toISOString(),
       completedAt: null, failureReason: null,
     },

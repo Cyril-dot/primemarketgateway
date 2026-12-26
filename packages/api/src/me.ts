@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readCookie, hashToken, MERCHANT_COOKIE, mintApiKey } from "@primemarketpay/identity";
 import type { SessionRepo, IdentityRepo, Vault, DispatchablePayout } from "@primemarketpay/db";
-import { calculatePayoutSplit, resolveWithdrawalCommissionBps, getCommissionRates, LedgerRepo, presentPayoutStatus, getPaystackToggles } from "@primemarketpay/db";
+import { calculatePayoutSplit, resolveWithdrawalCommissionBps, getCommissionRates, LedgerRepo, presentPayoutStatus, getPaystackToggles, payoutBuckets, payoutEligibleAt, todayCollectedMinor } from "@primemarketpay/db";
 import { payoutAccountMove } from "@primemarketpay/ledger";
 import { handleWebhookEndpointRoutes } from "./me-webhooks.js";
 import { handlePaymentLinkMeRoutes } from "./me-payment-links.js";
@@ -174,11 +174,29 @@ export async function handleMeRoutes(
     // existing merchant and every dashboard screen assumes it exists.
     byCurrency.GHS ??= { payableMinor: "0", reserveMinor: "0", payoutMinor: "0" };
 
-    // No withdrawal maturity is reported any more (owner decision,
-    // 2026-10-14): payouts are instant, so the whole balance is
-    // movable the moment it settles — there is no "available to
-    // withdraw" subset and nothing unlocks tomorrow. The T+1 maths
-    // (maturity.ts) was removed with the gate it described.
+    // Next-day payout rule (owner order, 2026-12-26): today's
+    // collections open tomorrow (Accra), and every payout needs
+    // admin authorization. Buckets separate what can be paid now
+    // from what opens tomorrow and what is already processing.
+    const now = new Date();
+    const [todayCollected, payoutSums] = await Promise.all([
+      todayCollectedMinor(deps.sql, merchantId!, resolveMode(), "GHS", now),
+      deps.sql`
+        SELECT
+          COALESCE(SUM(amount_minor) FILTER (WHERE status IN ('awaiting_code'::payout_status, 'requested'::payout_status, 'pending_approval'::payout_status, 'approved'::payout_status)), 0)::text AS reserved,
+          COALESCE(SUM(amount_minor) FILTER (WHERE status IN ('approved'::payout_status, 'processing'::payout_status, 'unknown'::payout_status)), 0)::text AS processing
+        FROM payouts
+        WHERE merchant_id = ${merchantId}::uuid AND mode = ${resolveMode()}::api_mode
+      ` as Promise<Array<{ reserved: string; processing: string }>>,
+    ]);
+    const buckets = payoutBuckets({
+      payableMinor: BigInt(byCurrency.GHS.payableMinor),
+      payoutMinor: BigInt(byCurrency.GHS.payoutMinor),
+      todayCollectedMinor: todayCollected,
+      reservedMinor: BigInt(payoutSums[0]?.reserved ?? "0"),
+      processingMinor: BigInt(payoutSums[0]?.processing ?? "0"),
+      now,
+    });
 
     const [counts] = (await deps.sql`
       SELECT
@@ -215,6 +233,13 @@ export async function handleMeRoutes(
         payoutMinor: byCurrency.GHS.payoutMinor,
       },
       balancesByCurrency: byCurrency,
+      payoutEligibility: {
+        availableMinor: buckets.availableMinor.toString(),
+        pendingOpensTomorrowMinor: buckets.pendingOpensTomorrowMinor.toString(),
+        processingMinor: buckets.processingMinor.toString(),
+        opensAt: buckets.opensAt.toISOString(),
+        rule: "Payouts are next day and need admin authorization.",
+      },
       counts: {
         succeeded: Number(counts.succeeded),
         failed: Number(counts.failed),
@@ -599,7 +624,7 @@ export async function handleMeRoutes(
              COALESCE(commission_minor, 0)::text AS commission,
              COALESCE(net_minor, amount_minor)::text AS net,
              destination_kind, destination_account, destination_name,
-             provider_key, requested_at, completed_at, failure_reason
+             provider_key, requested_at, completed_at, failure_reason, eligible_at, authorized_at, rejected_at
       FROM payouts WHERE merchant_id = ${merchantId}::uuid
       ORDER BY requested_at DESC LIMIT 50
     `) as Array<Record<string, string | null>>;
@@ -620,6 +645,9 @@ export async function handleMeRoutes(
         requestedAt: r.requested_at,
         completedAt: r.completed_at,
         failureReason: r.failure_reason,
+        eligibleAt: r.eligible_at ?? null,
+        authorizedAt: r.authorized_at ?? null,
+        rejectedAt: r.rejected_at ?? null,
       })),
     });
   }
@@ -976,75 +1004,42 @@ export async function handleMeRoutes(
     const id = randomUUID();
     const publicId = `po_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 
-    // A disbursement is created `approved` at ANY amount and sent
-    // at once by the in-request instant dispatch below — no admin
-    // involved, no pending state. The dispatcher debits
-    // merchant_payout (payoutAccountDisbursed) the moment Paystack
-    // accepts, and a failure reverses it in full. If the hook is
-    // not wired, the worker's sweep picks the `approved` row up
-    // within the minute.
+    // Next-day + admin authorization (owner order, 2026-12-26):
+    // the request reserves the money and waits. If the amount is
+    // covered by yesterday-and-before money it is eligible now;
+    // if it needs today's collections it opens tomorrow (Accra).
+    // Nothing sends until an admin authorizes on/after that day.
+    const now = new Date();
+    const buckets = payoutBuckets({
+      payableMinor: await ledgerBalanceMinor("merchant_payable", currency),
+      payoutMinor: payoutBalance,
+      todayCollectedMinor: await todayCollectedMinor(deps.sql, merchantId!, resolveMode(), currency, now),
+      reservedMinor: reserved,
+      processingMinor: 0n,
+      now,
+    });
+    const eligibleAt = amount <= buckets.availableMinor ? now : payoutEligibleAt(now);
+
     await deps.sql`
       INSERT INTO payouts (id, public_id, merchant_id, mode, amount_minor, currency, status, source,
                            destination_kind, destination_account, destination_name, destination_network,
-                           requested_by, commission_minor, net_minor, provider_key)
+                           requested_by, commission_minor, net_minor, provider_key, eligible_at, scheduled_for)
       VALUES (${id}::uuid, ${publicId}, ${merchantId}::uuid, ${resolveMode()}::api_mode,
-              ${amount.toString()}::bigint, ${currency}, 'approved'::payout_status, 'payout_account',
+              ${amount.toString()}::bigint, ${currency}, 'requested'::payout_status, 'payout_account',
               'mobile_money', ${account}, ${destinationName}, ${network},
-              ${subject.userId}::uuid, ${commissionMinor.toString()}::bigint, ${netMinor.toString()}::bigint, ${effectiveProviderKey})
+              ${subject.userId}::uuid, ${commissionMinor.toString()}::bigint, ${netMinor.toString()}::bigint, ${effectiveProviderKey},
+              ${eligibleAt.toISOString()}::timestamptz, ${eligibleAt.toISOString()}::timestamptz)
     `;
 
-    let status = "approved";
-    let failureReason: string | null = null;
-    if (deps.dispatchPayoutNow) {
-      try {
-        await deps.dispatchPayoutNow({
-          id,
-          publicId,
-          merchantId: merchantId!,
-          mode: resolveMode(),
-          amountMinor: amount,
-          netMinor,
-          currency,
-          source: "payout_account",
-          status: "approved",
-          providerRef: null,
-          destination: {
-            kind: "mobile_money",
-            accountNumber: account,
-            accountName: destinationName,
-            bankCode: null,
-            network,
-          },
-          providerKey: effectiveProviderKey,
-          providerFeeMinor: null,
-          dispatchAttempts: 0,
-        });
-        const [row] = (await deps.sql`
-          SELECT status, failure_reason FROM payouts WHERE id = ${id}::uuid
-        `) as Array<{ status: string; failure_reason: string | null }>;
-        if (row?.status) {
-          status = row.status;
-          if (row.failure_reason) failureReason = row.failure_reason;
-        }
-      } catch (err) {
-        // Never fail the request because the instant attempt could
-        // not complete — the row stands at 'approved' and the
-        // worker sweep retries it.
-        deps.log("error", "instant payout dispatch failed; the sweep will retry", { merchantId, publicId, error: String(err) });
-      }
-    }
-
-    deps.log("info", "payout sent from payout account via the gateway API", {
-      merchantId, publicId, grossMinor: amount.toString(), netMinor: netMinor.toString(), sendFeeMinor: sendFeeMinor.toString(), status,
+    const status = "requested";
+    deps.log("info", "payout requested, awaiting admin authorization", {
+      merchantId, publicId, grossMinor: amount.toString(), eligibleAt: eligibleAt.toISOString(),
     });
 
     return send(res, 201, {
       id: publicId,
-      // The response carries the live row status after the instant
-      // dispatch — a legacy `requested` / `pending_approval` row
-      // still shows as 'pending' wherever it is listed (owner
-      // order, 2026-11-27) — never "awaiting approval".
       status: presentPayoutStatus(status),
+      eligible_at: eligibleAt.toISOString(),
       currency,
       amount_minor: Number(amount),
       commission_minor: 0,
@@ -1062,11 +1057,9 @@ export async function handleMeRoutes(
       // plainly, with the reason, and that no money left the account.
       // An `unknown` payout is still in flight as far as the merchant
       // is told — it is being checked, not failed.
-      message: status === "paid" || status === "succeeded"
-        ? `Sent. ${fmt(landedMinor, currency)} has been paid to the MoMo number.`
-        : status === "failed"
-          ? `Could not be sent${failureReason ? ` — ${failureReason}` : ""}. No money left your payout account; check the destination and try again.`
-          : `Sending. ${fmt(landedMinor, currency)} is on its way to the MoMo number — it usually lands within a minute.`,
+      message: eligibleAt.getTime() > now.getTime()
+        ? `Requested. ${fmt(landedMinor, currency)} opens for payout on ${eligibleAt.toISOString().slice(0, 10)} and needs admin authorization before it sends.`
+        : `Requested. ${fmt(landedMinor, currency)} is awaiting admin authorization before it sends.`,
     });
   }
 

@@ -313,13 +313,13 @@ function repoHarness(opts: { throwOnWithFee?: boolean } = {}) {
   return { repo, seenQueries };
 }
 
-test('findDueForDispatch: never returns a manual row — approved gateway + unpinned rows only, plus legacy pending-approval rows', async () => {
+test('findDueForDispatch: never returns a manual row — authorized approved rows only', async () => {
   const h = repoHarness();
   const due = await h.repo.findDueForDispatch('live');
   assert.deepEqual(
     due.map((p) => p.publicId),
-    ['po_legacy_pend', 'po_legacy_req', 'po_auto1', 'po_unpinned'],
-    'the approved manual row is excluded; the requested manual row and the future-scheduled row never qualified; legacy requested/pending_approval gateway rows ARE picked up (approval-lock re-drive)',
+    ['po_auto1', 'po_unpinned'],
+    'manual excluded; requested/pending_approval rows wait for admin authorization and are never due',
   );
   assert.ok(
     h.seenQueries.some((q) => q.includes("provider_key IS DISTINCT FROM 'manual'")),
@@ -329,18 +329,16 @@ test('findDueForDispatch: never returns a manual row — approved gateway + unpi
   assert.equal(manual, undefined);
 });
 
-test('findDueForDispatch: a GH₵1,400 payout parked by the removed approval lock is re-driven', async () => {
+test('findDueForDispatch: a GH₵1,400 payout awaiting authorization is NOT due', async () => {
   // Owner order, 2026-11-27: the 20:57:49 "waits for admin approval"
   // payout (most plausibly the GH₵1,400 one) must be dispatched by
   // the worker sweep once the lock is gone — never left pending.
   const h = repoHarness();
   const due = await h.repo.findDueForDispatch('live');
   const legacy = due.find((p) => p.publicId === 'po_legacy_req');
-  assert.ok(legacy, 'the legacy requested GH₵1,400 gateway row is due for dispatch');
-  assert.equal(legacy!.amountMinor, 140000n);
-  assert.equal(legacy!.providerKey, 'paystack');
+  assert.equal(legacy, undefined, 'requested GH₵1,400 waits for admin authorization');
   const pend = due.find((p) => p.publicId === 'po_legacy_pend');
-  assert.ok(pend, 'the legacy pending_approval row is due for dispatch too');
+  assert.equal(pend, undefined, 'pending_approval waits too');
   const manualReq = due.find((p) => p.publicId === 'po_manual_req');
   assert.equal(manualReq, undefined, 'the requested MANUAL row still never qualifies — only gateway rows are re-driven');
 });
@@ -350,8 +348,8 @@ test('findDueForDispatch: the pre-migration fallback select excludes manual rows
   const due = await h.repo.findDueForDispatch('live');
   assert.deepEqual(
     due.map((p) => p.publicId),
-    ['po_legacy_pend', 'po_legacy_req', 'po_auto1', 'po_unpinned'],
-    'the fallback select applies the same exclusion as the with-fee select — and the same legacy re-drive',
+    ['po_auto1', 'po_unpinned'],
+    'the fallback select applies the same exclusions as the with-fee select',
   );
   assert.equal(h.seenQueries.length, 2, 'the with-fee select threw and the fallback ran');
   assert.ok(
@@ -471,7 +469,7 @@ test('admin payouts list carries providerKey on each row', async () => {
     const body = (await res.json()) as { data: Array<{ providerKey: string | null; status: string }> };
     assert.equal(body.data.length, 1);
     assert.equal(body.data[0]!.providerKey, 'manual', 'the console tags manual rows from this field');
-    assert.equal(body.data[0]!.status, 'pending', 'a requested row presents as pending');
+    assert.equal(body.data[0]!.status, 'awaiting_authorization', 'a requested row presents as awaiting authorization');
   });
 });
 

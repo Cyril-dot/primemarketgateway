@@ -8,6 +8,7 @@ import { LiveMark } from "@/components/dashboard/bits";
 import { CediAvatar, useCediAvatar } from "@/components/dashboard/CediAvatar";
 import { PageTransition } from "@/components/PageTransition";
 import { api, ApiError } from "@/lib/api";
+import type { PayoutEligibility } from "@/lib/payout";
 
 export interface Me {
   merchant: {
@@ -20,6 +21,8 @@ export interface Me {
   user?: { email: string; fullName: string | null; phone: string | null; role: string } | null;
   application?: { public_id: string; status: string; review_due_at: string | null; more_info_request?: string | null; decision_note?: string | null } | null;
   balances: { payableMinor: string; reserveMinor: string; payoutMinor?: string };
+  /** Next-day payout eligibility (26 Dec rule); absent on older API payloads. */
+  payoutEligibility?: PayoutEligibility | null;
   balancesByCurrency?: Record<string, { payableMinor: string; reserveMinor: string; payoutMinor?: string }>;
   counts: { succeeded: number; failed: number; unresolved: number; total: number };
 }
@@ -168,7 +171,7 @@ const SEARCH_ITEMS = [
     ),
   },
   {
-    label: "Send a payout",
+    label: "Request a payout",
     href: "/dashboard/settlements",
     keywords: "payout withdraw send money",
     icon: (

@@ -563,12 +563,11 @@ export class PayoutDispatcher {
       });
       return { kind: 'skipped', reason: 'already_dispatched' };
     }
-    if (
-      payout.status !== undefined &&
-      payout.status !== 'approved' &&
-      payout.status !== 'requested' &&
-      payout.status !== 'pending_approval'
-    ) {
+    // Only an admin-authorized payout ('approved') ever sends
+    // (owner order 2026-12-26). Awaiting-authorization rows
+    // ('requested' / 'pending_approval') are refused here even if
+    // a caller hands one over directly.
+    if (payout.status !== undefined && payout.status !== 'approved') {
       this.log('error', 'payout dispatch refused — row is not dispatchable, never re-sent without verifying first', {
         payoutId: payout.publicId, status: payout.status,
       });

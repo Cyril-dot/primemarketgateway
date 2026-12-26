@@ -146,7 +146,7 @@ const fmtCedi = (amount: number) =>
 const FAQS: [string, string][] = [
   ["How do I start collecting?", "Create an account and complete the short merchant application. Once it is approved, your dashboard and API keys open — share a payment link or integrate the API, and live collections switch on."],
   ["Which payment methods can my customers use?", "Mobile Money (MTN, Telecel, AT), cards and bank transfer from one hosted checkout. Every method runs through Paystack — MoMo direct push, card and bank hosted checkout — and is enabled per merchant, so your checkout only ever shows methods that can actually take money."],
-  ["When do I get my money?", "Successful collections land in your PrimeMarket Pay balance. You withdraw to mobile money or bank from the dashboard whenever you choose — there is no waiting for a weekly settlement run."],
+  ["When do I get my money?", "Successful collections land in your PrimeMarket Pay balance. Payouts are next day and need admin authorization: today's collections open tomorrow, then you request a payout to mobile money or bank from the dashboard."],
   ["What does it cost?", "__COST_ANSWER__"],
   ["Do I need a website?", "No. Payment links and QR codes work on their own — in chat, on social media, or printed at your counter. If you do have a site or app, the API and hosted checkout plug straight in."],
   ["How do I know a payment really succeeded?", "Every payment carries a status in your dashboard, and signed webhooks tell your system the moment money lands. You never have to trust a customer's screenshot again."],

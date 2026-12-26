@@ -11,6 +11,10 @@ import {
   type PillTone,
 } from "@/components/admin/ui";
 import { NetworkLogo } from "@/components/dashboard/NetworkLogo";
+import {
+  PAYOUT_RULE, eligibleAtOf, fmtAccraDate, isAwaitingAuthorization, maskAccount,
+  notYetEligible, payoutStatusLabel,
+} from "@/lib/payout";
 
 interface PayoutDecision { adminName: string; decision: string; note: string | null; at: string }
 
@@ -22,6 +26,7 @@ interface Payout {
   requestedAt: string; merchantName: string; merchantPublicId: string;
   approvals: number; failureReason: string | null;
   source?: string; scheduledFor?: string | null; merchantEmail?: string | null;
+  eligibleAt?: string | null; eligible_at?: string | null;
   decisions?: PayoutDecision[];
 }
 
@@ -41,6 +46,7 @@ const STATUS_TONE: Record<string, PillTone> = {
   paid: "green",
   approved: "mint",
   processing: "indigo",
+  awaiting_authorization: "warn",
   pending: "warn",
   rejected: "red",
   failed: "red",
@@ -48,15 +54,14 @@ const STATUS_TONE: Record<string, PillTone> = {
 };
 
 /**
- * The withdrawal queue (v7).
+ * The withdrawal queue.
  *
- * No approval lock (owner order, 2026-11-27 — the ≥ GH₵1,000
- * approval tier is REMOVED): payouts are created approved and
- * sent straight through at any amount, so this page is a record
- * of what went out, not a gate. Payouts parked as `pending` by
- * the old lock are re-driven by the worker. Rows that
- * still show `pending` are legacy rows mid-drain — they need no
- * decision, only the worker.
+ * Next-day rule (owner order, 26 Dec 2026): today's collections
+ * open tomorrow (Africa/Accra) and an admin authorizes every
+ * payout before any Paystack transfer. The authorization queue
+ * leads the page; legacy `pending` rows are the same state as
+ * `awaiting_authorization`. A failed payout is retried with
+ * Re-authorize (the same authorize endpoint).
  *
  * finance and owner only — see CAPABILITIES.
  */
@@ -81,7 +86,9 @@ export default function PayoutsPage() {
     // useSearchParams, so no Suspense boundary is needed.
     try {
       const wanted = new URLSearchParams(window.location.search).get("status") ?? "";
-      if (["pending", "approved", "processing", "paid", "failed", "rejected", "unknown"].includes(wanted)) setStatus(wanted);
+      if (["awaiting_authorization", "pending", "approved", "processing", "paid", "failed", "rejected", "unknown"].includes(wanted)) {
+        setStatus(wanted === "pending" ? "awaiting_authorization" : wanted);
+      }
     } catch { /* ignore */ }
   }, []);
   const toggleHideFinished = () => {
@@ -92,23 +99,22 @@ export default function PayoutsPage() {
   };
 
   const load = useCallback(() => {
-    const q = new URLSearchParams();
-    if (status) q.set("status", status);
-    api<{ data: Payout[] }>(`/admin/payouts?${q}`)
-      .then((r) => { setRows(r.data); setDemo(false); setLoadError(null); })
+    // Always load the full list: the authorization queue must be
+    // complete whatever status filter the record list is showing.
+    api<{ data: Payout[] }>("/admin/payouts")
+      .then((r) => { setRows(Array.isArray(r.data) ? r.data : []); setDemo(false); setLoadError(null); })
       .catch((e) => {
         const c = classifyAdminError(e);
         setLoadError(c);
         if (c.kind === "unreachable") {
-          const all = demoPayouts();
-          setRows(status ? all.filter((p) => p.status === status) : all);
+          setRows(demoPayouts());
           setDemo(true);
         } else {
           setRows([]);
           setDemo(false);
         }
       });
-  }, [status]);
+  }, []);
 
   useEffect(() => { load(); }, [load]);
 
@@ -181,8 +187,8 @@ export default function PayoutsPage() {
       setNote({
         tone: "ok",
         text: next
-          ? "Payout sending is open — approved Paystack payouts will go out again."
-          : "Payout sending paused — approved Paystack payouts will wait until it reopens.",
+          ? "Payout sending is open — authorized Paystack payouts will go out again."
+          : "Payout sending paused — authorized Paystack payouts will wait until it reopens.",
       });
     } catch (e) {
       setNote({ tone: "error", text: (e as Error).message });
@@ -198,23 +204,59 @@ export default function PayoutsPage() {
     else void doTogglePayouts(true);
   }
 
-  const waiting = (rows ?? []).filter((p) => p.status === "pending").length;
+  /* ── Authorization actions ────────────────────────────────────
+     Authorize / Reject a queued payout, or Re-authorize a failed
+     one (same endpoint — a retry). Plain confirm first, server
+     error verbatim, list refreshed after every action. */
+  const [confirmAction, setConfirmAction] = useState<{ payout: Payout; action: "authorize" | "reject" } | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+
+  async function doPayoutAction() {
+    if (!confirmAction || demo) return;
+    const { payout, action } = confirmAction;
+    setActionBusy(payout.publicId);
+    try {
+      const r = await api<{ message?: string; status?: string }>(
+        `/admin/payouts/${encodeURIComponent(payout.publicId)}/${action}`,
+        { method: "POST", body: JSON.stringify({}) },
+      );
+      setConfirmAction(null);
+      setNote({
+        tone: "ok",
+        text: r.message ?? (action === "authorize"
+          ? `Payout ${payout.publicId} authorized.`
+          : `Payout ${payout.publicId} rejected.`),
+      });
+      load();
+    } catch (e) {
+      setConfirmAction(null);
+      setNote({ tone: "error", text: (e as Error).message });
+      load();
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  const queue = (rows ?? []).filter((p) => isAwaitingAuthorization(p.status));
+  const waiting = queue.length;
   const hasManual = (rows ?? []).some((p) => p.providerKey === "manual");
   const visibleRows = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return (rows ?? []).filter((p) =>
+      (!status || (status === "awaiting_authorization" ? isAwaitingAuthorization(p.status) : p.status === status)) &&
       (!hideFinished || !FINISHED.includes(p.status)) &&
       (!needle ||
         `${p.merchantName} ${p.destination.name} ${p.destination.account} ${p.publicId} ${p.merchantPublicId}`
           .toLowerCase()
           .includes(needle)),
     );
-  }, [rows, hideFinished, search]);
+  }, [rows, hideFinished, search, status]);
 
   const summary = useMemo(() => {
     const list = rows ?? [];
     const count = (s: string) => list.filter((p) => p.status === s).length;
     return {
+      awaiting: list.filter((p) => isAwaitingAuthorization(p.status)).length,
       processing: count("processing") + count("approved"),
       failed: count("failed"),
       unknown: count("unknown"),
@@ -243,8 +285,8 @@ export default function PayoutsPage() {
           </>
         }
       >
-        Payouts send straight through at any amount — no approval lock.
-        {waiting > 0 ? ` ${waiting} legacy pending row(s) draining via the worker.` : ""}
+        {PAYOUT_RULE}
+        {waiting > 0 ? ` ${waiting} payout${waiting === 1 ? "" : "s"} awaiting authorization.` : ""}
       </PageHeader>
 
       {demo && loadError && <DemoBanner detail={loadError.message} onRetry={load} />}
@@ -263,6 +305,75 @@ export default function PayoutsPage() {
         />
       ) : (
         <>
+          {note && <Notice tone={note.tone}>{note.text}</Notice>}
+
+          {/* ── Authorization queue ─────────────────────────────── */}
+          <section aria-label="Authorization queue" className="min-w-0">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h2 className="type-display text-[1.15rem] text-[#0C1210]">Authorization queue</h2>
+              <span className="type-mono text-[0.78rem] text-[#5B6B61]">
+                {rows === null ? "loading…" : `${queue.length} awaiting authorization`}
+              </span>
+              {demo && <DemoTag />}
+            </div>
+            <p className="mt-1 text-[0.84rem] leading-relaxed text-[#5B6B61]">{PAYOUT_RULE}</p>
+            {rows !== null && queue.length === 0 && (
+              <p className="mt-3 text-[0.88rem] text-[#5B6B61]">Nothing awaiting authorization.</p>
+            )}
+            {queue.length > 0 && (
+              <ul className="mt-2 divide-y divide-[#E3EBE5]">
+                {queue.map((p) => {
+                  const eligibleAt = eligibleAtOf(p);
+                  const eligibleDate = fmtAccraDate(eligibleAt);
+                  const tooEarly = notYetEligible(eligibleAt);
+                  const busy = actionBusy === p.publicId;
+                  return (
+                    <li key={p.id} className="py-4">
+                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                        <span className="pm-num break-words text-[1.35rem] font-extrabold leading-none text-[#0C1210]">
+                          {ghs(p.netMinor ?? p.amountMinor)}
+                        </span>
+                        <span className="min-w-0 break-words font-semibold text-[0.95rem] text-[#0C1210]">{p.merchantName}</span>
+                        <Pill tone="warn" dot>awaiting authorization</Pill>
+                      </div>
+                      <p className="mt-1.5 break-words text-[0.86rem] leading-relaxed text-[#33413A]">
+                        {p.destination.name} · {maskAccount(p.destination.account)}
+                        {p.destination.network ? ` · ${p.destination.network}` : ""} · {kindLabel(p.destination.kind)}
+                      </p>
+                      <p className="type-mono mt-1 break-words text-[0.74rem] leading-relaxed text-[#5B6B61]">
+                        requested {fmtDT(p.requestedAt)}
+                        {eligibleDate ? ` · eligible ${eligibleDate}` : ""}
+                        {p.netMinor !== undefined ? ` · requested ${ghs(p.amountMinor)} · commission ${ghs(p.commissionMinor ?? "0")}` : ""}
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={demo || busy || tooEarly}
+                          onClick={() => setConfirmAction({ payout: p, action: "authorize" })}
+                          className="type-label inline-flex min-h-10 items-center rounded-full bg-[#052E22] px-5 py-2 text-[0.86rem] font-semibold text-white transition hover:bg-[#0A7C42] active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {busy ? "Working…" : "Authorize"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={demo || busy}
+                          onClick={() => setConfirmAction({ payout: p, action: "reject" })}
+                          className="type-label inline-flex min-h-10 items-center rounded-full border border-[#D92D20]/50 bg-white px-5 py-2 text-[0.86rem] font-semibold text-[#B42318] transition hover:bg-[#FDECEC] active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          Reject
+                        </button>
+                        {tooEarly && eligibleDate && (
+                          <span className="text-[0.82rem] text-[#7A5510]">Eligible {eligibleDate} — authorize from then.</span>
+                        )}
+                        {demo && <span className="text-[0.82rem] text-[#7A5510]">Demo preview — actions disabled.</span>}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
           {(wdShown !== null || poShown !== null) && (
             <div className="grid lg:grid-cols-2 gap-3 sm:gap-4">
               {wdShown !== null && (
@@ -275,8 +386,8 @@ export default function PayoutsPage() {
                   label={wdShown ? "Pause withdrawals" : "Reopen withdrawals"}
                   body={
                     wdShown
-                      ? "Merchants can request withdrawals and automated withdrawals queue as normal."
-                      : "Paused: merchants cannot request new withdrawals and automated withdrawals have stopped queueing. Requests already in the queue below can still be approved — whether they send is controlled by the payout sending switch."
+                      ? "Merchants can request withdrawals. Every request waits for admin authorization."
+                      : "Paused: merchants cannot request new withdrawals. Requests already awaiting authorization can still be authorized — whether they send is controlled by the payout sending switch."
                   }
                 />
               )}
@@ -290,8 +401,8 @@ export default function PayoutsPage() {
                   label={poShown ? "Pause payout sending" : "Reopen payout sending"}
                   body={
                     poShown
-                      ? "Approved Paystack payouts go out on instant dispatch as normal. Manual payouts never do — pay them outside PrimeMarket Pay, then mark them paid."
-                      : "Paused: approved Paystack payouts will wait — instant dispatch sends nothing — until this reopens. Independent of the withdrawal requests switch."
+                      ? "Authorized Paystack payouts are sent by transfer. Manual payouts never are — pay them outside PrimeMarket Pay, then mark them paid."
+                      : "Paused: authorized Paystack payouts will wait until this reopens. Independent of the withdrawal requests switch."
                   }
                 />
               )}
@@ -299,9 +410,10 @@ export default function PayoutsPage() {
           )}
 
           {rows !== null && rows.length > 0 && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-              <MiniStat label="In flight" value={String(summary.processing)} sub="Approved or processing" />
-              <MiniStat label="Failed" value={String(summary.failed)} sub="Provider refused — re-drive by hand" danger={summary.failed > 0} />
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+              <MiniStat label="Awaiting authorization" value={String(summary.awaiting)} sub="In the queue above" danger={summary.awaiting > 0} />
+              <MiniStat label="In flight" value={String(summary.processing)} sub="Authorized or processing" />
+              <MiniStat label="Failed" value={String(summary.failed)} sub="Re-authorize to retry" danger={summary.failed > 0} />
               <MiniStat label="Needing checks" value={String(summary.unknown)} sub="Paystack never confirmed" danger={summary.unknown > 0} />
               <MiniStat label="Paid in this view" value={ghs(summary.paidNet.toString())} sub="Net sent to merchants" />
             </div>
@@ -310,15 +422,23 @@ export default function PayoutsPage() {
           <div className="flex gap-3 flex-wrap items-center">
             <FilterChips
               ariaLabel="Status filter"
-              options={["", "pending", "approved", "processing", "paid", "failed", "rejected", "unknown"]
-                .map((s) => ({ value: s, label: (s || "all").replace(/_/g, " ") }))}
+              options={[
+                { value: "", label: "all" },
+                { value: "awaiting_authorization", label: "awaiting authorization" },
+                { value: "approved", label: "authorized" },
+                { value: "processing", label: "processing" },
+                { value: "paid", label: "paid" },
+                { value: "failed", label: "failed" },
+                { value: "rejected", label: "rejected" },
+                { value: "unknown", label: "unknown" },
+              ]}
               value={status}
               onChange={setStatus}
             />
             <SearchInput
               value={search}
               onChange={setSearch}
-              placeholder="Search merchant, destination or reference"
+              placeholder="Search merchant or reference"
               label="Search withdrawals"
               className="w-full sm:w-[320px] sm:ml-auto"
             />
@@ -341,8 +461,6 @@ export default function PayoutsPage() {
             </span>
           </div>
 
-          {note && <Notice tone={note.tone}>{note.text}</Notice>}
-
           {rows !== null && hasManual && (
             <p className="text-[0.84rem] leading-relaxed text-[#5B6B61] bg-white border border-[#DCE5DF] rounded-2xl px-4 py-3">
               Manual withdrawals (tagged “Manual”) are paid outside PrimeMarket Pay — pay the merchant
@@ -356,7 +474,7 @@ export default function PayoutsPage() {
               <EmptyState
                 icon={<IconSend size={26} />}
                 title="No withdrawals match"
-                body="Merchants request these from their dashboard. When one lands, it sends straight through — no approval lock."
+                body="Merchants request these from their dashboard. Each request waits here for admin authorization."
               />
             )}
             {rows !== null && rows.length > 0 && visibleRows.length === 0 && (
@@ -402,14 +520,14 @@ export default function PayoutsPage() {
                           <span className={`pm-num text-[1.55rem] font-extrabold leading-none ${paid ? "text-white" : "text-[#0C1210]"}`}>
                             {ghs(shownMinor)}
                           </span>
-                          <Pill tone={STATUS_TONE[p.status] ?? "neutral"} dot>{p.status.replace(/_/g, " ")}</Pill>
+                          <Pill tone={STATUS_TONE[p.status] ?? "neutral"} dot>{payoutStatusLabel(p.status)}</Pill>
                           {p.providerKey === "manual" && <Pill tone={paid ? "dark" : "neutral"}>Manual</Pill>}
                           {demo && <DemoTag />}
                         </div>
                         <p className={`font-semibold text-[0.95rem] mt-2 ${paid ? "text-white" : "text-[#0C1210]"}`}>
                           {p.merchantName}
                         </p>
-                        <p className={`type-mono text-[0.74rem] mt-0.5 break-all ${paid ? "text-white/70" : "text-[#5B6B61]"}`}>
+                        <p className={`type-mono text-[0.74rem] mt-0.5 break-words ${paid ? "text-white/70" : "text-[#5B6B61]"}`}>
                           {p.destination.name} · {p.destination.account}
                           {p.destination.network && (
                             <> · <NetworkLogo network={p.destination.network} className="inline h-3.5 w-auto align-[-2px]" /> {p.destination.network}</>
@@ -417,12 +535,13 @@ export default function PayoutsPage() {
                         </p>
                         <p className={`type-mono text-[0.72rem] mt-0.5 ${paid ? "text-white/50" : "text-[#7A8A80]"}`}>
                           requested {fmtDT(p.requestedAt)}
+                          {fmtAccraDate(eligibleAtOf(p)) ? ` · eligible ${fmtAccraDate(eligibleAtOf(p))}` : ""}
                           {p.source === "auto_withdrawal" ? " · automatic nightly withdrawal" : ""}
                         </p>
                       </div>
 
                       {p.netMinor !== undefined && (
-                        <div className="text-right shrink-0 ml-auto">
+                        <div className="min-w-0 basis-full min-[480px]:basis-auto min-[480px]:shrink-0 min-[480px]:ml-auto min-[480px]:text-right">
                           <p className={`pm-label ${paid ? "!text-white/45" : ""}`}>Requested</p>
                           <p className={`pm-num text-[1.05rem] font-bold mt-1 ${paid ? "text-white" : "text-[#0C1210]"}`}>
                             {ghs(p.amountMinor)}
@@ -446,6 +565,16 @@ export default function PayoutsPage() {
                     )}
 
                     <div className={`relative flex gap-2 flex-wrap mt-4 pt-4 border-t ${paid ? "border-white/15" : "border-[#E3EBE5]"}`}>
+                      {p.status === "failed" && (
+                        <button
+                          type="button"
+                          disabled={demo || actionBusy === p.publicId}
+                          onClick={() => setConfirmAction({ payout: p, action: "authorize" })}
+                          className="type-label inline-flex min-h-10 items-center rounded-full bg-[#052E22] px-5 py-2 text-[0.86rem] font-semibold text-white transition hover:bg-[#0A7C42] active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {actionBusy === p.publicId ? "Working…" : "Re-authorize"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setDetails(p)}
@@ -474,11 +603,49 @@ export default function PayoutsPage() {
 
       <PayoutDetail payout={details} demo={demo} onClose={() => setDetails(null)} />
 
+      <Dialog
+        open={confirmAction !== null}
+        onClose={() => setConfirmAction(null)}
+        title={confirmAction?.action === "reject"
+          ? "Reject this payout?"
+          : confirmAction?.payout.status === "failed"
+            ? "Re-authorize this payout?"
+            : "Authorize this payout?"}
+      >
+        {confirmAction && (
+          <p className="text-[0.9rem] text-[#5B6B61] leading-relaxed break-words">
+            {ghs(confirmAction.payout.netMinor ?? confirmAction.payout.amountMinor)} to{" "}
+            {confirmAction.payout.merchantName} · {confirmAction.payout.destination.name} ·{" "}
+            {maskAccount(confirmAction.payout.destination.account)}
+            {confirmAction.payout.destination.network ? ` · ${confirmAction.payout.destination.network}` : ""}.
+            {confirmAction.action === "reject"
+              ? " It will not be sent."
+              : " It will be sent by Paystack transfer."}
+          </p>
+        )}
+        <DialogActions>
+          <DialogButton onClick={() => setConfirmAction(null)}>Cancel</DialogButton>
+          <DialogButton
+            tone={confirmAction?.action === "reject" ? "stop" : "go"}
+            busy={actionBusy !== null}
+            onClick={() => void doPayoutAction()}
+          >
+            {actionBusy !== null
+              ? "Working…"
+              : confirmAction?.action === "reject"
+                ? "Reject payout"
+                : confirmAction?.payout.status === "failed"
+                  ? "Re-authorize payout"
+                  : "Authorize payout"}
+          </DialogButton>
+        </DialogActions>
+      </Dialog>
+
       <Dialog open={wdConfirm} onClose={() => setWdConfirm(false)} title="Pause withdrawals?">
         <p className="text-[0.9rem] text-[#5B6B61] leading-relaxed">
-          Merchants will no longer be able to request new withdrawals, and automated
-          withdrawals will stop queueing. Requests already in the queue can still be
-          approved; whether they send depends on the payout sending switch.
+          Merchants will no longer be able to request new withdrawals.
+          Requests already awaiting authorization can still be authorized;
+          whether they send depends on the payout sending switch.
           You can reopen withdrawals here at any time.
         </p>
         <DialogActions>
@@ -491,8 +658,8 @@ export default function PayoutsPage() {
 
       <Dialog open={poConfirm} onClose={() => setPoConfirm(false)} title="Pause payout sending?">
         <p className="text-[0.9rem] text-[#5B6B61] leading-relaxed">
-          Approved Paystack payouts will wait — instant dispatch will
-          send nothing — until payout sending reopens. Manual payouts are never sent
+          Authorized Paystack payouts will wait until payout sending
+          reopens. Manual payouts are never sent
           by the worker anyway. Nothing is failed or
           lost: the queue resumes on its own when you reopen it. Withdrawal
           requests are unaffected; use the switch above for those.
@@ -547,9 +714,8 @@ function MiniStat({ label, value, sub, danger }: { label: string; value: string;
 /**
  * The full withdrawal record — everything an admin needs before
  * money moves: who it is for, exactly where it goes, the complete
- * amount split, where the request came from, and every decision
- * recorded so far (legacy rows only — no new payout waits on a
- * decision any more).
+ * amount split, where the request came from, its eligible date,
+ * and every decision recorded so far.
  */
 function PayoutDetail({
   payout: p, demo, onClose,
@@ -565,7 +731,7 @@ function PayoutDetail({
   const rate = gross > 0n ? (Number(commission) / Number(gross)) * 100 : 0;
   const netPct = gross > 0n ? Number((net * 10000n) / gross) / 100 : 100;
   const rows: Array<[string, React.ReactNode]> = [
-    ["Status", p.status.replace(/_/g, " ")],
+    ["Status", payoutStatusLabel(p.status)],
     ["Gateway", p.providerKey === "manual"
       ? "Manual — paid outside PrimeMarket Pay, then marked paid"
       : p.providerKey
@@ -586,6 +752,7 @@ function PayoutDetail({
     ["Account number", p.destination.account],
     ["Account name", p.destination.name],
     ["Requested at", fmtDT(p.requestedAt)],
+    ...(fmtAccraDate(eligibleAtOf(p)) ? [["Eligible", fmtAccraDate(eligibleAtOf(p))] as [string, React.ReactNode]] : []),
     ["Source", p.source === "auto_withdrawal" ? "Automatic nightly withdrawal" : "Merchant request"],
     ...(p.scheduledFor ? [["Scheduled for", fmtDT(p.scheduledFor)] as [string, string]] : []),
     ...(p.failureReason ? [["Failure reason", p.failureReason] as [string, string]] : []),
@@ -624,7 +791,7 @@ function PayoutDetail({
           <ul className="grid gap-2">
             {p.decisions.map((d, i) => (
               <li key={i} className="text-[0.86rem] text-[#5B6B61]">
-                <span className="font-semibold text-[#0C1210]">{d.adminName}</span> — {d.decision === "approve" ? "approved" : "rejected"} · {fmtDT(d.at)}
+                <span className="font-semibold text-[#0C1210]">{d.adminName}</span> — {d.decision === "approve" || d.decision === "authorize" ? "authorized" : "rejected"} · {fmtDT(d.at)}
                 {d.note && <span className="block text-[0.82rem] italic mt-0.5">“{d.note}”</span>}
               </li>
             ))}

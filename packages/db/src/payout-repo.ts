@@ -6,12 +6,11 @@
  *   1. queueAutoWithdrawal() — called right after a collection's ledger
  *      entry is written (see status-poller.ts and callback-worker.ts). Turns
  *      "this charge just succeeded" into a payout row, immediately, for a
- *      merchant who has opted in. The row is `approved` on arrival — nobody
- *      has to click anything — and `scheduled_for` holds it only until
- *      the next nightly cutoff (the T+1 maturity hold was removed
- *      2026-10-14 when payouts became instant), so "queued instantly,
- *      paid out at the next cutoff" is really just: insert now,
- *      dispatch shortly after.
+ *      merchant who has opted in. The row is `requested` on arrival — awaiting admin
+ *      authorization (owner order 2026-12-26) — and `scheduled_for` /
+ *      `eligible_at` hold it until the next Accra day: money collected
+ *      today is payout-eligible tomorrow, and only an admin authorize
+ *      flips it to `approved` for dispatch.
  *
  *   2. findDueForDispatch() / mark*() — what packages/worker/src/
  *      payout-dispatcher.ts uses to actually send approved payouts to a
@@ -67,7 +66,7 @@ function isMissingColumnError(err: unknown): boolean {
  * presentation changes, at the API boundary (me.ts + admin.ts).
  */
 export function presentPayoutStatus(status: string): string {
-  if (status === 'requested' || status === 'pending_approval') return 'pending';
+  if (status === 'requested' || status === 'pending_approval') return 'awaiting_authorization';
   return status;
 }
 
@@ -390,15 +389,15 @@ export class PayoutRepo {
       INSERT INTO payouts (
         id, public_id, merchant_id, mode, amount_minor, currency, status,
         destination_kind, destination_account, destination_name, destination_network,
-        commission_minor, net_minor, source, charge_id, scheduled_for, provider_key
+        commission_minor, net_minor, source, charge_id, scheduled_for, provider_key, eligible_at
       )
       VALUES (
         ${id}::uuid, ${publicId}, ${input.merchantId}::uuid, ${input.mode}::api_mode,
-        ${input.grossMinor.toString()}::bigint, ${input.currency}, 'approved'::payout_status,
+        ${input.grossMinor.toString()}::bigint, ${input.currency}, 'requested'::payout_status,
         ${destination.kind}, ${destination.accountNumber}, ${destination.accountName}, ${destination.network},
         ${commissionMinor.toString()}::bigint, ${netMinor.toString()}::bigint,
         'auto_withdrawal', ${input.chargeId}::uuid, ${input.scheduledFor.toISOString()}::timestamptz,
-        ${settings.providerKey}
+        ${settings.providerKey}, ${input.scheduledFor.toISOString()}::timestamptz
       )
       ON CONFLICT (charge_id) WHERE charge_id IS NOT NULL DO NOTHING
       RETURNING id
@@ -406,10 +405,9 @@ export class PayoutRepo {
 
     if (inserted.length === 0) return { queued: false, reason: 'already_queued' };
 
-    // Approved directly, with no rows in payout_approvals — the
-    // amount-approval step was removed (owner order, 2026-11-27),
-    // so every payout is created approved and dispatched, at any
-    // amount, with no human gate in between.
+    // Created awaiting admin authorization (owner order,
+    // 2026-12-26): nothing sends until an admin authorizes it on
+    // or after its eligible day.
     return { queued: true, payoutId: id, publicId, netMinor };
   }
 
@@ -445,8 +443,9 @@ export class PayoutRepo {
                provider_key, provider_ref, provider_fee_minor::text AS provider_fee_minor, narration, dispatch_attempts
         FROM payouts
         WHERE (${gate.all}::boolean OR mode = ${gate.modeParam}::api_mode)
-          AND status IN ('approved', 'requested', 'pending_approval')
+          AND status = 'approved'
           AND (scheduled_for IS NULL OR scheduled_for <= now())
+          AND (eligible_at IS NULL OR eligible_at <= now())
           AND provider_key IS DISTINCT FROM 'manual'
         ORDER BY scheduled_for NULLS FIRST, requested_at
         LIMIT ${limit}
@@ -460,7 +459,7 @@ export class PayoutRepo {
                provider_key, provider_ref, dispatch_attempts
         FROM payouts
         WHERE (${gate.all}::boolean OR mode = ${gate.modeParam}::api_mode)
-          AND status IN ('approved', 'requested', 'pending_approval')
+          AND status = 'approved'
           AND (scheduled_for IS NULL OR scheduled_for <= now())
           AND provider_key IS DISTINCT FROM 'manual'
         ORDER BY scheduled_for NULLS FIRST, requested_at
@@ -607,7 +606,7 @@ export class PayoutRepo {
           failure_reason = NULL,
           last_dispatch_error_code = NULL, consecutive_dispatch_failures = 0
       WHERE id = ${payoutId}::uuid
-        AND status IN ('approved'::payout_status, 'requested'::payout_status, 'pending_approval'::payout_status)
+        AND status = 'approved'::payout_status
       RETURNING id
     `) as unknown as Array<{ id: string }>;
     return won.length > 0;
@@ -659,7 +658,7 @@ export class PayoutRepo {
             dispatch_claimed_at = now(), dispatch_claim_token = ${token},
             last_dispatched_at = now()
         WHERE id = ${payoutId}::uuid
-          AND status IN ('approved'::payout_status, 'requested'::payout_status, 'pending_approval'::payout_status)
+          AND status = 'approved'::payout_status
           AND (dispatch_claimed_at IS NULL OR dispatch_claimed_at < now() - (${leaseSeconds}::int * INTERVAL '1 second'))
         RETURNING id
       `) as unknown as Array<{ id: string }>;

@@ -331,8 +331,8 @@ test('GH₵5,000 admin withdrawal takes NO commission — net equals the amount 
     assert.equal(body.provider_fee_minor, 0, 'Paystack send fee is 0 in code — reported at settlement, never pre-deducted');
     assert.equal(body.net_minor, 500000, 'the ACTUAL amount withdrawn: net == gross, nothing taken');
     assert.equal(body.provider, 'paystack');
-    assert.equal(body.status, 'paid');
-    assert.equal(body.provider_ref, 'PS-TEST-001');
+    assert.equal(body.status, 'awaiting_authorization', 'next-day + admin authorization: created waiting, not sent');
+    assert.equal(body.provider_ref, null, 'nothing sent yet');
     assert.equal((body.destination as Record<string, unknown>).account, '233***456', 'masked in the response');
     assert.equal((body.destination as Record<string, unknown>).name, 'AMA SERWAA', 'the verified name replaces the caller-supplied one');
     assert.match(String(body.message), /GHS 5000\.00/, 'the message names the actual amount, never the gross');
@@ -345,12 +345,7 @@ test('GH₵5,000 admin withdrawal takes NO commission — net equals the amount 
     assert.equal(row.narration, 'owner draw');
     assert.equal(row.adminId, ADMIN_ID);
     assert.equal(row.key, 'adm-1');
-    assert.equal(h.calls.dispatches.length, 1);
-    const dispatched = h.calls.dispatches[0]!;
-    assert.equal(dispatched.source, 'admin_withdrawal');
-    assert.equal(dispatched.merchantId, null, 'no merchant funds this row');
-    assert.equal(dispatched.amountMinor, 500000n);
-    assert.equal(dispatched.netMinor, 500000n, 'the dispatcher is told the pinned net — the full amount, never less');
+    assert.equal(h.calls.dispatches.length, 0, 'no dispatch before admin authorization on the eligible day');
   });
 });
 
@@ -432,7 +427,7 @@ test('an idempotent retry returns the original payout without a second dispatch'
     assert.equal(second.status, 200);
     assert.equal(second.body.id, first.body.id, 'same public_id');
     assert.equal(h.calls.inserts, 1, 'one row');
-    assert.equal(h.calls.dispatches.length, 1, 'one dispatch');
+    assert.equal(h.calls.dispatches.length, 0, 'no dispatch — awaiting authorization');
   });
 });
 
@@ -503,13 +498,13 @@ test('pre-migration 041 the endpoint answers migration_required, not a 500', asy
   });
 });
 
-test('a failed instant dispatch leaves the row approved for the sweep', async () => {
+test('creation never dispatches — the row waits for admin authorization', async () => {
   await withAdmin({ dispatchThrows: true }, async (base, h) => {
     const { status, body } = await postWithdraw(base, {
       amount_minor: 500000, account: '0244123456', network: 'MTN',
     });
     assert.equal(status, 201);
-    assert.equal(body.status, 'approved', 'the row stands; the worker sweep retries it');
+    assert.equal(body.status, 'awaiting_authorization', 'the row waits; authorize sends it');
   });
 });
 

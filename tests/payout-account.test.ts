@@ -322,14 +322,14 @@ test('the old withdrawal endpoint answers 410 withdrawals_replaced', async () =>
   });
 });
 
-test('a disbursement is created approved with NO deduction — the fee lives at the move', async () => {
+test('a disbursement is created awaiting authorization with NO deduction — the fee lives at the move', async () => {
   await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       amount_minor: 5000, account: '0244000000', account_name: 'Ama Serwaa', network: 'MTN',
     });
     assert.equal(res.status, 201);
     const body = (await res.json()) as { status: string; amount_minor: number; commission_minor: number; net_minor: number; commission_percent: number; platform_fee_minor: number; platform_fee_percent: number; provider_fee_minor: number };
-    assert.equal(body.status, 'approved');
+    assert.equal(body.status, 'awaiting_authorization');
     assert.equal(body.amount_minor, 5000);
     // The withdrawal commission (5%) and the flat 2% platform fee
     // were taken at the MOVE into the payout account, so nothing
@@ -343,43 +343,36 @@ test('a disbursement is created approved with NO deduction — the fee lives at 
     assert.equal(body.platform_fee_percent, 0);
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
     assert.ok(insert, 'a payouts row was written');
-    assert.ok(insert!.q.includes("'approved'::payout_status"), 'created approved — the dispatcher picks it up automatically');
+    assert.ok(insert!.q.includes("'requested'::payout_status"), 'created awaiting admin authorization');
     assert.ok(insert!.q.includes("'payout_account'"), 'sourced from the payout account');
     assert.ok(insert!.values.includes('paystack'), 'provider stamped paystack — the only gateway');
     assert.ok(insert!.values.includes('5000'), 'gross amount recorded');
     assert.ok(insert!.values.includes('0'), 'zero commission recorded — only the send fee comes off');
-    assert.equal(h.dispatched.length, 0, 'no hook wired in this harness — the sweep would dispatch it');
+    assert.equal(h.dispatched.length, 0, 'nothing dispatches before admin authorization');
   });
 });
 
-test('a disbursement dispatches in the request when the hook is wired, and reports the fresh status', async () => {
+test('a disbursement does NOT dispatch in the request even when the hook is wired — admin authorizes first', async () => {
   await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       amount_minor: 5000, account: '0244000000', account_name: 'Ama Serwaa', network: 'MTN',
     });
     assert.equal(res.status, 201);
     const body = (await res.json()) as { status: string };
-    assert.equal(body.status, 'paid', 'the response reflects the row after the instant dispatch resolved it');
-    assert.equal(h.dispatched.length, 1, 'the send fired in-request — no owner code, no waiting');
-    const sent = h.dispatched[0] as { amountMinor: bigint; netMinor: bigint; providerKey: string | null; source: string };
-    assert.equal(sent.amountMinor, 5000n);
-    assert.equal(sent.netMinor, 5000n, 'the full amount goes out — the fee was taken at the move');
-    assert.equal(sent.providerKey, 'paystack');
-    assert.equal(sent.source, 'payout_account');
+    assert.equal(body.status, 'awaiting_authorization');
+    assert.equal(h.dispatched.length, 0, 'no send before admin authorization');
   }, { statusAfterDispatch: 'paid' });
 });
 
-test('a disbursement the provider refused at dispatch answers failed, never "on its way" (owner order, 2026-11-27)', async () => {
+test('a disbursement request answers awaiting authorization, never sent (owner order, 2026-12-26)', async () => {
   await withMe({ payable: '0', payout: '10000' }, async (base) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       amount_minor: 5000, account: '0244000000', account_name: 'Ama Serwaa', network: 'MTN',
     });
     assert.equal(res.status, 201);
     const body = (await res.json()) as { status: string; message: string };
-    assert.equal(body.status, 'failed');
-    assert.match(body.message, /Could not be sent/, 'the merchant is told plainly, not that it is on its way');
-    assert.match(body.message, /no such account/, 'the reason travels with the failure');
-    assert.match(body.message, /No money left your payout account/, 'and that nothing was debited');
+    assert.equal(body.status, 'awaiting_authorization');
+    assert.match(body.message, /awaiting admin authorization|opens for payout/, 'the merchant is told it waits for admin');
   }, { statusAfterDispatch: 'failed', failureReasonAfterDispatch: 'VALIDATION_REJECTED: no such account' });
 });
 
@@ -499,7 +492,7 @@ const DISBURSE_BODY = {
   amount_minor: 5000, account: '0244000000', account_name: 'Ama Serwaa', network: 'MTN',
 };
 
-test('paystack below GH₵1,000 sends instantly — 201 approved, provider paystack, dispatch fired', async () => {
+test('paystack below GH₵1,000 waits for admin authorization — 201, provider paystack, no dispatch', async () => {
   await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', DISBURSE_BODY);
     assert.equal(res.status, 201);
@@ -507,21 +500,21 @@ test('paystack below GH₵1,000 sends instantly — 201 approved, provider payst
       status: string; provider: string; provider_fee_minor: number; net_minor: number;
       amount_minor: number; message: string;
     };
-    assert.equal(body.status, 'paid', 'the response reflects the row after the instant dispatch resolved it');
+    assert.equal(body.status, 'awaiting_authorization');
     assert.equal(body.provider, 'paystack');
     assert.equal(body.amount_minor, 5000);
     assert.equal(body.provider_fee_minor, 0, 'no pre-set send fee on Paystack');
     assert.equal(body.net_minor, 5000, 'the full amount goes out');
-    assert.match(body.message, /^Sent\./, 'the merchant is told the money was sent');
+    assert.match(body.message, /awaiting admin authorization|opens for payout/, 'the merchant is told it waits');
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
     assert.ok(insert, 'a payouts row was written');
-    assert.ok(insert!.q.includes("'approved'::payout_status"), 'created approved — no approval needed below GH₵1,000');
+    assert.ok(insert!.q.includes("'requested'::payout_status"), 'created awaiting authorization below GH₵1,000 too');
     assert.ok(insert!.values.includes('paystack'), 'provider stamped paystack');
-    assert.equal(h.dispatched.length, 1, 'the send fired in-request, no admin involved');
+    assert.equal(h.dispatched.length, 0, 'nothing sends before admin authorization');
   }, { providerKey: 'paystack', withHook: true, statusAfterDispatch: 'paid' });
 });
 
-test('paystack at exactly GH₵1,000 sends instantly — 201, provider paystack, dispatch fired', async () => {
+test('paystack at exactly GH₵1,000 waits for admin authorization — 201, provider paystack, no dispatch', async () => {
   await withMe({ payable: '0', payout: '150000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       ...DISBURSE_BODY, amount_minor: 100000,
@@ -531,18 +524,18 @@ test('paystack at exactly GH₵1,000 sends instantly — 201, provider paystack,
       status: string; provider: string; provider_fee_minor: number; net_minor: number;
       amount_minor: number; message: string;
     };
-    assert.equal(body.status, 'paid', 'exactly GH₵1,000 sends straight through now — the approval lock is removed');
+    assert.equal(body.status, 'awaiting_authorization', 'exactly GH₵1,000 waits for admin like every amount');
     assert.equal(body.provider, 'paystack');
     assert.equal(body.amount_minor, 100000);
     assert.equal(body.provider_fee_minor, 0);
     assert.equal(body.net_minor, 100000);
-    assert.match(body.message, /^Sent\./, 'the merchant is told the money was sent');
-    assert.doesNotMatch(body.message, /awaiting approval|has to be approved|approval required|sent to the admin/i, 'never the old wording');
+    assert.match(body.message, /awaiting admin authorization|opens for payout/, 'the merchant is told it waits');
+    assert.match(body.message, /admin authorization/, 'the new wording names admin authorization');
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
     assert.ok(insert, 'a payouts row was written');
-    assert.ok(insert!.q.includes("'approved'::payout_status"), 'created approved at any amount — no approval needed');
+    assert.ok(insert!.q.includes("'requested'::payout_status"), 'created awaiting authorization at any amount');
     assert.ok(insert!.values.includes('paystack'), 'provider stamped paystack');
-    assert.equal(h.dispatched.length, 1, 'the send fired in-request, no admin involved');
+    assert.equal(h.dispatched.length, 0, 'nothing sends before admin authorization');
     assert.ok(
       h.reservationQueries.some((q) => q.includes("'requested'::payout_status") && q.includes("'pending_approval'::payout_status")),
       'the reservation query still counts legacy requested and pending_approval rows',
@@ -550,19 +543,19 @@ test('paystack at exactly GH₵1,000 sends instantly — 201, provider paystack,
   }, { providerKey: 'paystack', withHook: true, statusAfterDispatch: 'paid' });
 });
 
-test('paystack above GH₵1,000 sends instantly — 201, dispatch fired (GH₵1,500)', async () => {
+test('paystack above GH₵1,000 waits for admin authorization — 201, no dispatch (GH₵1,500)', async () => {
   await withMe({ payable: '0', payout: '200000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', {
       ...DISBURSE_BODY, amount_minor: 150000,
     });
     assert.equal(res.status, 201);
     const body = (await res.json()) as { status: string; provider: string; message: string };
-    assert.equal(body.status, 'paid', 'GH₵1,500 sends straight through — no pending state at any amount');
+    assert.equal(body.status, 'awaiting_authorization', 'GH₵1,500 waits for admin like every amount');
     assert.equal(body.provider, 'paystack');
-    assert.match(body.message, /^Sent\./);
-    assert.equal(h.dispatched.length, 1, 'the send fired in-request');
+    assert.match(body.message, /awaiting admin authorization|opens for payout/);
+    assert.equal(h.dispatched.length, 0, 'nothing sends before admin authorization');
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
-    assert.ok(insert!.q.includes("'approved'::payout_status"), 'created approved');
+    assert.ok(insert!.q.includes("'requested'::payout_status"), 'created awaiting authorization');
   }, { providerKey: 'paystack', withHook: true, statusAfterDispatch: 'paid' });
 });
 
@@ -578,8 +571,8 @@ test('a second send of the same balance while the first is in flight is refused 
       ...DISBURSE_BODY, amount_minor: 120000,
     });
     assert.equal(first.status, 201);
-    assert.equal(((await first.json()) as { status: string }).status, 'paid');
-    assert.equal(h.dispatched.length, 1, 'the first send fired');
+    assert.equal(((await first.json()) as { status: string }).status, 'awaiting_authorization');
+    assert.equal(h.dispatched.length, 0, 'the first request reserved, nothing sent');
     const second = await post(base, '/v1/me/payout-account/disburse', {
       ...DISBURSE_BODY, amount_minor: 50000,
     });
@@ -594,16 +587,16 @@ test('a second send of the same balance while the first is in flight is refused 
   });
 });
 
-test('with a payouts-capable provider, the send still auto-dispatches as approved', async () => {
+test('with a payouts-capable provider, the request still waits for admin authorization', async () => {
   await withMe({ payable: '0', payout: '10000' }, async (base, h) => {
     const res = await post(base, '/v1/me/payout-account/disburse', DISBURSE_BODY);
     assert.equal(res.status, 201);
     const body = (await res.json()) as { status: string; provider: string };
-    assert.equal(body.status, 'paid');
+    assert.equal(body.status, 'awaiting_authorization');
     assert.equal(body.provider, 'paystack');
-    assert.equal(h.dispatched.length, 1);
+    assert.equal(h.dispatched.length, 0);
     const insert = h.inserts.find((i) => i.q.includes('INSERT INTO payouts'));
-    assert.ok(insert!.q.includes("'approved'::payout_status"));
+    assert.ok(insert!.q.includes("'requested'::payout_status"));
   }, { providerKey: 'paystack', providerCanSendPayouts: () => true, withHook: true, statusAfterDispatch: 'paid' });
 });
 

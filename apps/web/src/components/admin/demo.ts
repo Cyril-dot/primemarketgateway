@@ -152,11 +152,14 @@ export interface DemoPayoutRow {
   requestedAt: string; merchantName: string; merchantPublicId: string;
   approvals: number; failureReason: string | null;
   source?: string; scheduledFor?: string | null; merchantEmail?: string | null;
+  eligibleAt?: string | null;
   decisions?: Array<{ adminName: string; decision: string; note: string | null; at: string }>;
 }
 
 export function demoPayouts(): DemoPayoutRow[] {
   return [
+    { id: "p0a", publicId: "po_demo_1044", amountMinor: "200000", commissionMinor: "10000", netMinor: "190000", currency: "GHS", status: "awaiting_authorization", providerKey: "paystack", destination: { kind: "momo", account: "024 000 1001", name: "Ama Serwaa", network: "MTN" }, requestedAt: ago(2 * HOUR), merchantName: "Ama's Mart", merchantPublicId: "mch_demo_amas_mart", merchantEmail: "ama@amas-mart.example.com", approvals: 0, failureReason: null, source: "merchant_request", eligibleAt: ago(1 * HOUR) },
+    { id: "p0b", publicId: "po_demo_1043", amountMinor: "75000", commissionMinor: "3750", netMinor: "71250", currency: "GHS", status: "awaiting_authorization", providerKey: "paystack", destination: { kind: "momo", account: "055 000 1006", name: "Kente House Ltd", network: "MTN" }, requestedAt: ago(26 * MIN), merchantName: "Kente House", merchantPublicId: "mch_demo_kente_house", approvals: 0, failureReason: null, source: "merchant_request", eligibleAt: ahead(18 * HOUR) },
     { id: "p1", publicId: "po_demo_1042", amountMinor: "120000", commissionMinor: "6000", netMinor: "114000", currency: "GHS", status: "processing", providerKey: "paystack", destination: { kind: "momo", account: "024 000 1001", name: "Ama Serwaa", network: "MTN" }, requestedAt: ago(38 * MIN), merchantName: "Ama's Mart", merchantPublicId: "mch_demo_amas_mart", merchantEmail: "ama@amas-mart.example.com", approvals: 0, failureReason: null, source: "merchant_request" },
     { id: "p2", publicId: "po_demo_1041", amountMinor: "845000", commissionMinor: "42250", netMinor: "802750", currency: "GHS", status: "failed", providerKey: "paystack", destination: { kind: "momo", account: "020 000 1002", name: "Kojo Electronics Ltd", network: "Telecel" }, requestedAt: ago(3 * HOUR), merchantName: "Kojo Electronics", merchantPublicId: "mch_demo_kojo_elec", approvals: 0, failureReason: "Provider refused the send: destination wallet limit reached. Re-drive by hand once the merchant confirms headroom.", source: "merchant_request" },
     { id: "p3", publicId: "po_demo_1040", amountMinor: "45000", commissionMinor: "2250", netMinor: "42750", currency: "GHS", status: "unknown", providerKey: "paystack", destination: { kind: "momo", account: "027 000 1003", name: "Efua Fabrics", network: "AirtelTigo" }, requestedAt: ago(5 * HOUR), merchantName: "Efua Fabrics", merchantPublicId: "mch_demo_efua_fabrics", approvals: 0, failureReason: "Paystack timed out without confirming. Money may have moved — check the Paystack statement before any re-send.", source: "auto_withdrawal" },
@@ -214,6 +217,9 @@ export function demoSettings() {
       mode: "test",
       ready_minor: 482350,
       pending_minor: 128400,
+      pending_tomorrow_minor: 128400,
+      opens_at: ahead(18 * HOUR),
+      processing_minor: 261250,
       settled_minor: 96400,
       payout_account_minor: 482350,
       reserved_minor: 0,

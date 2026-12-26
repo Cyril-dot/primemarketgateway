@@ -278,43 +278,49 @@ Content-Type: application/json
 
       <H2 id="payouts">Payouts and withdrawals</H2>
       <P>
-        Withdrawals are automatic and run from the dashboard. Move money from your
-        balance into your payout account, then send it from there:
+        Payouts are next day and need admin authorization: today&apos;s collections
+        open tomorrow (Africa/Accra), and an admin authorizes every payout before
+        any Paystack transfer. Move money from your balance into your payout
+        account, then request a payout from there:
       </P>
       <Table
         head={["Step", "Endpoint", "What happens"]}
         rows={[
           ["1. Move", <Code key="a">POST /v1/me/payout-account/move</Code>, "Moves an amount into the payout account. The withdrawal commission is taken here — 5% at the default rate; rates are admin-set (a per-merchant override can also apply), so check GET /v1/rates."],
-          ["2. Disburse", <Code key="b">POST /v1/me/payout-account/disburse</Code>, <span key="1">Creates a Paystack transfer with <Code>amount_minor</Code>, <Code>account</Code>, <Code>account_name</Code> and <Code>network</Code>. The typed account name is required and must match the account. Sent at any amount the ready balance covers — no approval lock.</span>],
-          ["3. Check", <Code key="c">GET /v1/me/payouts</Code>, "Withdrawal status. A legacy pending withdrawal shows as pending — never “awaiting approval”."],
+          ["2. Request", <Code key="b">POST /v1/me/payout-account/disburse</Code>, <span key="1">Creates a payout request with <Code>amount_minor</Code>, <Code>account</Code>, <Code>account_name</Code> and <Code>network</Code>. The typed account name must match the account. The request is created <Code>awaiting_authorization</Code> with an <Code>eligible_at</Code> date — nothing is sent until an admin authorizes it.</span>],
+          ["3. Check", <Code key="c">GET /v1/me/payouts</Code>, "Payout status, including awaiting_authorization, rejected and failed, with eligibleAt on each row. GET /v1/me also returns payoutEligibility: available, pending-opens-tomorrow and processing amounts."],
         ]}
       />
       <P>
         One withdrawal is at most GH&#8373;10,000 (<Code>400 amount_too_large</Code>). A
-        successful disburse returns <Code>201</Code> with{" "}
+        successful request returns <Code>201</Code> with status{" "}
+        <Code>awaiting_authorization</Code> and <Code>eligible_at</Code>, plus{" "}
         <Code>{"{ id, status, currency, amount_minor, commission_minor: 0, provider_fee_minor, provider, net_minor, message }"}</Code>{" "}
         — <Code>net_minor</Code> is what lands with the recipient, and no commission is
-        taken at the send because it was taken at the move. Automatic withdrawals are
+        taken at the send because it was taken at the move. Automatic withdrawals also wait for admin authorization, and are
         priced differently: the withdrawal commission (default 5%) plus a payout
         platform fee (default 2%) in one stored total — at default rates GH&#8373;1,000
         automatic pays out GH&#8373;930.00. All rates are admin-set; worked examples
         are at default rates and your admin-set rate may differ —{" "}
         <Code>GET /v1/rates</Code>.
       </P>
-      <H3>Admin Paystack payout — ready money only</H3>
+      <H3>Admin authorization — next-day money only</H3>
       <P>
-        The admin console can disburse through Paystack transfer to Ghana MoMo or bank,
-        but the payout only opens when money is ready for disbursement. Ready means the
-        merchant payout-account balance after amounts already reserved by open payouts.
-        Pending or unsettled collections are shown separately and never pay out; settled
-        money that has not been moved into the payout account is also not ready. The
-        endpoint rejects plainly when funds are not ready, when the Paystack balance
-        cannot cover the amount, or when payouts are switched off. A transfer is never
-        blind-resent: status is tracked by verify/webhook to completion.
+        Admins authorize or reject queued payouts in the console
+        (<Code>POST /v1/admin/payouts/{"{publicId}"}/authorize</Code> and{" "}
+        <Code>/reject</Code>; authorizing a failed payout retries it). A payout can
+        only be created against next-day-eligible money — today&apos;s collections
+        open tomorrow and are shown separately as pending. Readiness reports{" "}
+        <Code>ready_minor</Code> (next-day eligible only),{" "}
+        <Code>pending_tomorrow_minor</Code>, <Code>opens_at</Code> and{" "}
+        <Code>processing_minor</Code>. Admin-created payouts also start{" "}
+        <Code>awaiting_authorization</Code>. A transfer is never blind-resent:
+        status is tracked by verify/webhook to completion.
       </P>
       <Note tone="warn" title="Paystack transfer approvals can require an OTP">
-        If transfer approvals are enabled in the Paystack business settings, a transfer
-        can wait for OTP confirmation and expire if it is not finalized in time. The
+        After admin authorization, if transfer approvals are enabled in the Paystack
+        business settings, a transfer can wait for OTP confirmation and expire if it
+        is not finalized in time. The
         admin settings page explains the dashboard setting and the finalize path; the
         payout stays processing until Paystack verifies a final state.
       </Note>

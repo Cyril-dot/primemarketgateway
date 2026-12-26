@@ -357,3 +357,32 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   desktop/360/320 overflow 0 (stubbed processing→succeeded).
 - Redeploy Render backend first, then Vercel web; fresh GH₵1.03
   payment-link attempt, SMS code, PIN prompt, receipt.
+
+## v17 — next-day + admin-authorized payouts (26 Dec 2026)
+- Owner order: payout is next day, admin authorizes payment.
+  Money collected day D (Accra) eligible D+1; every payout
+  (merchant request, auto-withdrawal, admin-created, admin
+  direct withdrawal) created awaiting_authorization, reserved,
+  nothing sent. POST /v1/admin/payouts/:id/authorize re-checks
+  eligible date + ready/next-day cover, atomic flip to approved,
+  audit_log + payout_approvals, then Paystack dispatch; reject
+  releases + notifies. Double-authorize / authorize-after-reject
+  409; failed (no provider_ref) retry only via re-authorize.
+- Migration 047: eligible_at/authorized_by/at/rejected_by/at;
+  open approved/awaiting_code rows without provider_ref convert
+  to awaiting authorization. Dispatcher + claim + findDue only
+  ever send authorized 'approved' rows on/after eligible_at.
+- Merchant buckets GET /v1/me payoutEligibility: available /
+  pending opens tomorrow (+date) / processing; settlements page
+  three amounts + one-line rule, request disabled with reason
+  when only today's money. Admin payouts authorization queue
+  (masked destination, requested/eligible dates, Authorize/
+  Reject, future-eligible disabled, failed Re-authorize).
+  Homepage/docs/dashboard copy swept, no instant payout claims.
+- Verified: backend tsc, web tsc, next build, suite 661
+  (658 pass, 3 skipped, 0 fail) incl. payout-nextday 9/9;
+  screenshots primemarket-payout-v17-* desktop/360/320
+  (stubbed API), overflow 0.
+- Redeploy Render backend first (migration 047 auto-runs),
+  then Vercel web. Test: collect today → request shows opens
+  tomorrow → admin authorizes tomorrow → Paystack sends.

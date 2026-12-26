@@ -124,7 +124,8 @@ export default function DocsIntro() {
           admin enables those methods. A method that is not configured stays disabled —
           no other gateway is ever substituted. A customer pays through a PrimeMarket
           Pay checkout page; the money settles into your PrimeMarket Pay
-          balance, and you withdraw it to your own account.
+          balance. Payouts are next day and need admin authorization: today&apos;s
+          collections open tomorrow, then you request a payout to your own account.
         </Lead>
         <P>
           Every method is <strong>admin-enabled</strong>: until Paystack is
@@ -170,7 +171,7 @@ export default function DocsIntro() {
         <DocCard
           icon="payouts"
           title="Payouts"
-          body="Move settled balance into your payout account, then disburse to mobile money. Admin Paystack payouts to MoMo or bank open only when money is ready for disbursement."
+          body="Move settled balance into your payout account, then request a payout to mobile money. Payouts are next day and need admin authorization before any transfer."
           href="/docs/payments#payouts"
           cta="How payouts work"
         />

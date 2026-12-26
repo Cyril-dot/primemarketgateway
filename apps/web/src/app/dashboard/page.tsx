@@ -352,7 +352,7 @@ export default function Overview() {
 
   const quickActions = [
     { href: "/dashboard/payment-links", label: "New payment link", sub: "Share it anywhere, get paid", icon: <IconPlus size={16} />, tone: "bg-[#D92D20]/10 text-[#D92D20]" },
-    { href: "/dashboard/settlements", label: "Send a payout", sub: "Move money to MoMo or bank", icon: <IconSend size={16} />, tone: "bg-[#0A7C42]/10 text-[#0A7C42]" },
+    { href: "/dashboard/settlements", label: "Request a payout", sub: "Next day, admin-authorized", icon: <IconSend size={16} />, tone: "bg-[#0A7C42]/10 text-[#0A7C42]" },
     { href: "/dashboard/developers", label: "API keys", sub: "Keys and webhooks for your site", icon: <IconKey size={16} />, tone: "bg-[#052E22]/10 text-[#052E22]" },
     { href: "/dashboard/customers", label: "Customers", sub: "Everyone who has paid you", icon: <IconPhone size={16} />, tone: "bg-[#0A7C42]/10 text-[#0A7C42]" },
   ];
@@ -429,14 +429,14 @@ export default function Overview() {
             <p className="mt-3 text-[0.86rem] text-white/65 leading-relaxed max-w-[46ch]">
               In payout account:{" "}
               <span className="pm-num font-semibold text-white">{formatMoney(m.balances.payoutMinor ?? "0", "GHS")}</span>
-              {" "}— ready to send to MoMo instantly.
+              {" "}— payouts are next day and need admin authorization.
             </p>
             <div className="mt-6 flex flex-col min-[420px]:flex-row flex-wrap gap-2.5">
               <Link
                 href="/dashboard/settlements"
                 className="inline-flex items-center justify-center gap-2 h-11 px-5 rounded-full bg-white text-[#052E22] text-[0.88rem] font-bold transition hover:bg-[#EAF4EE] active:scale-[0.98]"
               >
-                Move &amp; send money <IconArrowRight size={12} />
+                Move &amp; request payout <IconArrowRight size={12} />
               </Link>
               <Link
                 href="/dashboard/payments"
@@ -463,9 +463,9 @@ export default function Overview() {
             <div className="flex items-center justify-between gap-4 py-3.5 min-w-0">
               <dt className="type-mono text-[0.56rem] sm:text-[0.6rem] tracking-[0.14em] uppercase text-white/50">Settlement</dt>
               <dd className="pm-num shrink-0 text-[0.95rem] sm:text-[1.05rem] font-bold whitespace-nowrap">
-                T+{m.merchant!.settlementDays}
+                Next day
                 <span className="ml-1.5 hidden sm:inline text-[0.72rem] font-medium text-white/55">
-                  {m.merchant!.settlementDays === 0 ? "same day" : m.merchant!.settlementDays === 1 ? "next day" : `${m.merchant!.settlementDays} days`}
+                  admin-authorized
                 </span>
               </dd>
             </div>
@@ -810,7 +810,7 @@ export default function Overview() {
                   href="/dashboard/settlements"
                   className="mt-4 inline-flex w-full items-center justify-center gap-2 h-10 rounded-full bg-[#052E22] text-white text-[0.85rem] font-semibold transition hover:bg-[#0A7C42] active:scale-[0.98]"
                 >
-                  <IconSend size={13} /> Send a payout
+                  <IconSend size={13} /> Request a payout
                 </Link>
               </div>
             ) : (

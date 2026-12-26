@@ -7,7 +7,7 @@
  * this twice is exactly how the two paths would drift.
  *
  * The actual sending of money is a separate concern, in
- * payout-dispatcher.ts. This file only ever inserts an `approved` payout row
+ * payout-dispatcher.ts. This file only ever inserts a `requested` (awaiting admin authorization) payout row
  * with `scheduled_for` set in the future; it never talks to a gateway.
  */
 
@@ -22,14 +22,12 @@ import { resolveWithdrawalCommissionBps } from '@primemarketpay/db';
  * business wants a different cutoff — see AUTO_WITHDRAWAL_CUTOFF_HOUR_UTC in
  * .env.example.
  */
-export function nextPayoutCutoff(now: Date, cutoffHourUtc: number): Date {
-  // The NEXT nightly cutoff: today's, if it is still ahead, otherwise
-  // tomorrow's. The T+1 maturity hold (owner decision 2026-10-09 —
-  // a charge settled today could only join TOMORROW's batch) was
-  // removed 2026-10-14 when payouts became instant: a morning
-  // collection now joins TONIGHT's batch.
-  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), cutoffHourUtc, 0, 0, 0));
-  return now < today ? today : new Date(today.getTime() + 86_400_000);
+export function nextPayoutCutoff(now: Date, _cutoffHourUtc?: number): Date {
+  // Next-day rule (owner order 2026-12-26): money collected today
+  // (Accra calendar, UTC+0) is payout-eligible tomorrow. The old
+  // nightly-cutoff hour no longer applies — eligibility is the
+  // next Accra midnight, and an admin must still authorize.
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) + 86_400_000);
 }
 
 export interface AutoWithdrawConfig {

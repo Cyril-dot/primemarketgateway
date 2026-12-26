@@ -28,8 +28,8 @@ test('payout opens only on ready-for-disbursement money, via Paystack', () => {
   assert.ok(page.includes('/admin/payouts/readiness?merchant_id='), 'readiness checked per merchant first');
   assert.ok(page.includes('ready_minor'), 'ready amount drives the gate');
   assert.ok(page.includes('overReady'), 'amount above ready is blocked');
-  assert.ok(page.includes('Pending collections never pay out'), 'pending money never pays out, stated plainly');
-  assert.ok(page.includes('Send payout via Paystack'), 'send is Paystack transfer');
+  assert.ok(page.includes('Pending, opens tomorrow'), 'today money opens tomorrow, stated plainly');
+  assert.ok(page.includes('Create payout request'), 'creation is a request awaiting authorization');
   assert.ok(!/yebeck|blupay|mojopay/i.test(page), 'no removed gateway named');
 });
 

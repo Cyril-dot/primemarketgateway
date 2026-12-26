@@ -22,9 +22,9 @@ const source = readFileSync(
 
 test('the move section renders above the send section', () => {
   const moveAt = source.indexOf('Move to payout account');
-  const sendAt = source.indexOf('Send to MoMo');
+  const sendAt = source.indexOf('Request a payout');
   assert.ok(moveAt > -1, 'the move section exists');
-  assert.ok(sendAt > -1, 'the send section exists');
+  assert.ok(sendAt > -1, 'the request section exists');
   assert.ok(moveAt < sendAt, 'move comes first — the payout depends on it');
 });
 
@@ -34,11 +34,11 @@ test('no stale manual-path copy remains on the page', () => {
   assert.ok(!source.includes('who pays you'), 'no "who pays you" copy');
 });
 
-test('the send copy states the live instant model — any amount, no approval lock', () => {
-  assert.ok(source.includes('instantly'), 'the send copy says it goes instantly');
-  assert.ok(source.includes('at any amount'), 'the send copy says any amount — no GH₵1,000 tier');
-  assert.ok(!source.includes('waits for admin approval'), 'no approval-lock copy on the send panel');
-  assert.ok(!source.includes('Request sent to the admin'), 'no "sent to the admin" toast remains');
+test('the copy states next-day + admin authorization, no instant claim', () => {
+  assert.ok(source.includes('PAYOUT_RULE'), 'one-line next-day + authorization rule shown');
+  assert.ok(source.includes('Pending, opens tomorrow'), 'today money bucket shown');
+  assert.ok(source.includes('Available for payout'), 'available bucket shown');
+  assert.ok(!source.includes('instantly'), 'no instant payout claim');
 });
 
 test('the account name is optional on the send form', () => {

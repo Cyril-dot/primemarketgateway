@@ -13,6 +13,7 @@ export * from './merchant-methods.js';
 export * from './platform-settings.js';
 export * from './paystack-settings.js';
 export * from './payout-repo.js';
+export * from './payout-eligibility.js';
 export * from './session-repo.js';
 export * from './documents.js';
 export * from './ghana-card.js';

@@ -517,7 +517,7 @@ manual-move commission only, so the platform fee is never mixed into it.
 
 ## Withdrawals
 
-Withdrawals are automatic and send via Paystack. Move money from your
+Payouts are **next day** and need **admin authorization**. Move money from your
 balance into your payout account, then send it from there:
 
 1. `POST /v1/me/payout-account/move` — moves an amount into the payout
@@ -530,14 +530,14 @@ balance into your payout account, then send it from there:
    replaces the typed one when it answers; it never refuses the
    disbursement.
 
-A disbursement is created `approved` and sent **instantly at any
-amount** through Paystack as soon as it is requested — no approval
-lock, no admin involved. It is tracked by verify/webhook and never
-blindly resent; a retry replays the same deterministic reference so
-Paystack cannot double-pay. Payouts parked as `pending` by an old
-lock are re-driven by the worker sweep, and a legacy `pending`
-withdrawal still shows as `pending` everywhere — never "awaiting
-approval". Check status with `GET /v1/me/payouts`.
+Money collected today (Africa/Accra) is payout-eligible **tomorrow**;
+yesterday-and-before money is eligible now. A disbursement request
+reserves the amount and waits as `awaiting_authorization` with an
+`eligible_at` date — nothing sends until an admin authorizes it on
+or after that day, then it goes via Paystack transfer, tracked by
+verify/webhook and never blindly resent. `GET /v1/me` reports
+`payoutEligibility` (available / pending-opens-tomorrow / processing).
+Check status with `GET /v1/me/payouts`.
 
 One withdrawal is at most **GH₵10,000** by default
 (`400 amount_too_large`; the cap is admin-set in platform settings).
@@ -587,8 +587,10 @@ nothing sent, no row created — when the money is only pending
 (`400 funds_not_ready`), when the Paystack balance cannot cover it
 (`400 insufficient_paystack_balance`), when Paystack keys are not
 saved, or when payouts are switched off (`503 gateway_disabled`).
-There is no substitute gateway. A successful payout is dispatched
-once via Paystack and the ready balance is debited exactly once.
+There is no substitute gateway. Creation reserves the amount as
+`awaiting_authorization`; `POST /v1/admin/payouts/:id/authorize`
+(next-day eligible + ready money re-checked) sends it once via
+Paystack, `POST /v1/admin/payouts/:id/reject` releases it.
 
 ### Admin direct withdrawal
 

@@ -606,7 +606,7 @@ test('admin payout blocked when money is only pending — plain reason, nothing 
   });
 });
 
-test('admin payout allowed when ready — dispatched once via Paystack, ready debited once', async () => {
+test('admin payout allowed when ready — created awaiting authorization, nothing dispatched', async () => {
   await withAdminPayout({ readyMinor: 50000n, pendingMinor: 20000n }, async (base, h) => {
     const ready = await fetch(`${base}/v1/admin/payouts/readiness?merchant_id=mch_test`, { headers: ADMIN_HEADERS });
     const readiness = await ready.json() as Record<string, unknown>;
@@ -624,11 +624,9 @@ test('admin payout allowed when ready — dispatched once via Paystack, ready de
     const body = await res.json() as Record<string, unknown>;
     assert.equal(res.status, 201, JSON.stringify(body));
     assert.equal(body.provider, 'paystack');
-    assert.equal(body.status, 'paid');
+    assert.equal(body.status, 'awaiting_authorization');
     assert.equal(h.state.inserts, 1);
-    assert.equal(h.state.dispatches.length, 1);
-    assert.equal(h.state.dispatches[0].providerKey, 'paystack');
-    assert.equal(h.state.ready, 20000n, 'ready balance debited exactly once');
+    assert.equal(h.state.dispatches.length, 0, 'admin authorize sends it, creation does not');
   });
 });
 

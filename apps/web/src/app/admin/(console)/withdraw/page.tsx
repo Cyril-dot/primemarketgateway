@@ -9,14 +9,16 @@ import {
   hintCls, inputCls, labelCls,
 } from "@/components/admin/ui";
 import { NetworkLogo } from "@/components/dashboard/NetworkLogo";
+import { PAYOUT_RULE, eligibleAtOf, fmtAccraDate, payoutStatusLabel } from "@/lib/payout";
 
 /**
- * Admin payout — Paystack ready-balance only.
+ * Admin payout — next-day ready balance only.
  *
  * Paystack is the only gateway, so there is no float to pull
- * from: an admin payout opens only when a merchant's money is
- * ready for disbursement, and it sends by Paystack transfer to
- * MoMo or bank. Pending collections never pay out. The gate is
+ * from: a payout can only be created against money that is
+ * next-day eligible, and the created payout awaits admin
+ * authorization before any Paystack transfer to MoMo or bank.
+ * Today's collections never pay out today. The gate is
  * the same readiness read the Settings panel uses
  * (GET /admin/payouts/readiness), and the send is
  * POST /admin/payouts/paystack with a fresh Idempotency-Key —
@@ -38,6 +40,9 @@ interface Readiness {
   mode: string | null;
   ready_minor: number;
   pending_minor: number;
+  pending_tomorrow_minor: number;
+  opens_at: string | null;
+  processing_minor: number;
   settled_minor: number;
   paystack_configured: boolean;
   paystack_payouts_enabled: boolean;
@@ -59,6 +64,9 @@ function normalizeReadiness(raw: Partial<Readiness> | null | undefined): Readine
     mode: typeof r.mode === "string" ? r.mode : null,
     ready_minor: num(r.ready_minor),
     pending_minor: num(r.pending_minor),
+    pending_tomorrow_minor: num(r.pending_tomorrow_minor),
+    opens_at: typeof r.opens_at === "string" && !Number.isNaN(new Date(r.opens_at).getTime()) ? r.opens_at : null,
+    processing_minor: num(r.processing_minor),
     settled_minor: num(r.settled_minor),
     paystack_configured: r.paystack_configured === true,
     paystack_payouts_enabled: r.paystack_payouts_enabled === true,
@@ -90,7 +98,7 @@ export default function AdminWithdrawPage() {
   const [bankCode, setBankCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [note, setNote] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
-  const [result, setResult] = useState<{ id: string; status: string; message: string } | null>(null);
+  const [result, setResult] = useState<{ id: string; status: string; message: string; eligible_at?: string | null; eligibleAt?: string | null } | null>(null);
 
   useEffect(() => {
     api("/admin/payouts")
@@ -129,7 +137,7 @@ export default function AdminWithdrawPage() {
     setNote(null);
     setResult(null);
     try {
-      const r = await api<{ id: string; status: string; message: string; readiness?: Partial<Readiness> }>(
+      const r = await api<{ id: string; status: string; message: string; eligible_at?: string | null; eligibleAt?: string | null; readiness?: Partial<Readiness> }>(
         "/admin/payouts/paystack",
         {
           method: "POST",
@@ -147,7 +155,13 @@ export default function AdminWithdrawPage() {
       );
       if (r.readiness) setReadiness(normalizeReadiness(r.readiness));
       setResult(r);
-      setNote({ tone: r.status === "failed" ? "error" : "ok", text: r.message });
+      const eligibleDate = fmtAccraDate(eligibleAtOf(r));
+      setNote({
+        tone: r.status === "failed" ? "error" : "ok",
+        text: r.status === "awaiting_authorization" || r.status === "pending"
+          ? `Created — awaiting admin authorization${eligibleDate ? `, eligible ${eligibleDate}` : ""}. ${r.message}`
+          : r.message,
+      });
       setAmount("");
     } catch (e) {
       setNote({ tone: "error", text: (e as Error).message });
@@ -160,8 +174,8 @@ export default function AdminWithdrawPage() {
   return (
     <div className="grid gap-5 sm:gap-6">
       <PageHeader title="Withdraw">
-        Pay out a merchant&apos;s ready-for-disbursement money by Paystack transfer.
-        Pending collections never pay out — the gate below opens only when the money is ready.
+        Create a payout against a merchant&apos;s next-day-eligible money.
+        {PAYOUT_RULE} Today&apos;s collections open tomorrow.
       </PageHeader>
 
       {allowed === null && <SkeletonRows n={2} />}
@@ -170,7 +184,7 @@ export default function AdminWithdrawPage() {
         <EmptyState
           icon={<IconLock size={26} />}
           title="Finance and owner only"
-          body="Only finance and owner accounts can send payouts. Your role can see the rest of the console, but this form stays hidden rather than pretending it would work."
+          body="Only finance and owner accounts can create payouts. Your role can see the rest of the console, but this form stays hidden rather than pretending it would work."
         />
       )}
 
@@ -193,7 +207,7 @@ export default function AdminWithdrawPage() {
                 <span className={hintCls}>
                   Find the ID on the{" "}
                   <Link href="/admin/merchants" className="font-semibold underline underline-offset-2">Merchants</Link>{" "}
-                  page. Nothing can be sent until the ready balance is checked.
+                  page. Nothing can be created until the ready balance is checked.
                 </span>
               </label>
 
@@ -238,7 +252,7 @@ export default function AdminWithdrawPage() {
                     </span>
                     {overReady && (
                       <span className="type-mono text-[0.78rem] text-[#B42318]">
-                        Above the ready amount ({ghs(readiness.ready_minor)}) — pending money cannot pay out.
+                        Above the ready amount ({ghs(readiness.ready_minor)}) — today&apos;s collections open tomorrow.
                       </span>
                     )}
                   </label>
@@ -276,7 +290,7 @@ export default function AdminWithdrawPage() {
                       type="text" value={accountName} onChange={(e) => setAccountName(e.target.value)}
                       placeholder="Full name on the account" autoComplete="off" className={inputCls}
                     />
-                    <span className={hintCls}>Sent with the Paystack transfer — it must match the account.</span>
+                    <span className={hintCls}>Sent with the Paystack transfer after authorization — it must match the account.</span>
                   </label>
 
                   {kind === "mobile_money" ? (
@@ -311,21 +325,22 @@ export default function AdminWithdrawPage() {
 
                   {minor != null && minor > 0 && account.trim() && (
                     <p className="text-[0.86rem] leading-relaxed text-[#33413A] bg-[#F8FAF8] border border-[#E3EBE5] rounded-2xl px-4 py-3">
-                      Sending <b className="pm-num">{ghs(minor)}</b> via Paystack to{" "}
+                      Creating a payout request for <b className="pm-num">{ghs(minor)}</b> to{" "}
                       <b className="type-mono text-[0.84rem]">{account.trim()}</b>
                       {accountName.trim() ? <> ({accountName.trim()})</> : null}
                       {kind === "mobile_money" ? <> on {NETWORKS.find((n) => n.value === network)?.label}</> : <> by bank transfer</>}.
+                      {" "}It awaits admin authorization before any Paystack transfer.
                     </p>
                   )}
 
                   <div>
                     <button type="button" onClick={() => void submit()} disabled={!canSend} className={`${BTN_RED} w-full sm:w-auto !px-7 !py-3 !text-[0.92rem]`}>
                       {submitting && <span aria-hidden="true" className="h-4 w-4 rounded-full border-2 border-white/35 border-t-white animate-spin" />}
-                      {submitting ? "Sending…" : !readiness.open ? "Payout closed — money not ready" : "Send payout via Paystack"}
+                      {submitting ? "Creating…" : !readiness.open ? "Payout closed — money not ready" : "Create payout request"}
                     </button>
                     <p className={`${hintCls} mt-2.5`}>
-                      A fresh idempotency key rides every submit, so a double-tap cannot double-send.
-                      If Paystack transfer approvals are on, the transfer waits for the business OTP.
+                      A fresh idempotency key rides every submit, so a double-tap cannot create two requests.
+                      After authorization, if Paystack transfer approvals are on, the transfer waits for the business OTP.
                     </p>
                   </div>
                 </>
@@ -337,7 +352,7 @@ export default function AdminWithdrawPage() {
             <div aria-hidden="true" className="absolute inset-0 bg-[radial-gradient(300px_180px_at_90%_0%,rgba(10,124,66,0.55),transparent_65%)]" />
             <div className="relative">
               <div className="flex items-center justify-between gap-3">
-                <p className="type-mono text-[0.62rem] uppercase tracking-[0.14em] text-white/55">Ready for disbursement</p>
+                <p className="type-mono text-[0.62rem] uppercase tracking-[0.14em] text-white/55">Available for payout</p>
                 <span className="grid place-items-center h-9 w-9 rounded-xl bg-white/10 ring-1 ring-white/20 text-[#6CE9A6]">
                   <IconWallet size={18} />
                 </span>
@@ -351,8 +366,15 @@ export default function AdminWithdrawPage() {
                   <p className="pm-num text-[2rem] font-extrabold leading-none mt-3 break-words">{ghs(readiness.ready_minor)}</p>
                   <dl className="grid gap-2.5 mt-5 text-[0.86rem]">
                     <div className="flex items-baseline justify-between gap-3">
-                      <dt className="text-white/60">Pending settlement</dt>
-                      <dd className="type-mono font-semibold">{ghs(readiness.pending_minor)}</dd>
+                      <dt className="text-white/60">
+                        Pending, opens tomorrow
+                        {fmtAccraDate(readiness.opens_at) ? <span className="block text-[0.76rem] text-white/45">{fmtAccraDate(readiness.opens_at)}</span> : null}
+                      </dt>
+                      <dd className="type-mono font-semibold">{ghs(readiness.pending_tomorrow_minor || readiness.pending_minor)}</dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="text-white/60">Processing</dt>
+                      <dd className="type-mono font-semibold">{ghs(readiness.processing_minor)}</dd>
                     </div>
                     <div className="flex items-baseline justify-between gap-3">
                       <dt className="text-white/60">Settled, not moved</dt>
@@ -384,7 +406,7 @@ export default function AdminWithdrawPage() {
               <IconCheck size={22} />
             </span>
             <div className="min-w-0">
-              <p className="pm-label">Payout {result.status}</p>
+              <p className="pm-label">Payout {payoutStatusLabel(result.status)}{fmtAccraDate(eligibleAtOf(result)) ? ` · eligible ${fmtAccraDate(eligibleAtOf(result))}` : ""}</p>
               <p className="text-[1.02rem] font-semibold text-[#0C1210] mt-1 leading-snug">{result.message}</p>
               <p className="type-mono text-[0.76rem] text-[#7A8A80] mt-1.5 break-all">ID: {result.id}</p>
             </div>

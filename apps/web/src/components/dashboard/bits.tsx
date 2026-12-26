@@ -39,8 +39,9 @@ const TONES: Record<string, string> = {
   awaiting_code: "border-[#E8A13A]/50 bg-[#E8A13A]/10 text-[#7A5510]",
   approved: "border-[#E8A13A]/50 bg-[#E8A13A]/10 text-[#7A5510]",
   processing: "border-[#E8A13A]/50 bg-[#E8A13A]/10 text-[#7A5510]",
-  // A payout waiting on approval shows as 'pending' (owner order,
-  // 2026-11-27) — the old stored values map to the same label.
+  // Next-day rule (26 Dec 2026): a payout waits for admin
+  // authorization; legacy stored 'pending' is the same state.
+  awaiting_authorization: "border-[#E8A13A]/50 bg-[#E8A13A]/10 text-[#7A5510]",
   pending: "border-[#E8A13A]/50 bg-[#E8A13A]/10 text-[#7A5510]",
   requested: "border-[#E8A13A]/50 bg-[#E8A13A]/10 text-[#7A5510]",
 };
@@ -53,10 +54,11 @@ const LABELS: Record<string, string> = {
   awaiting_code: "awaiting confirmation",
   approved: "sending",
   processing: "sending",
-  // A payout waiting on approval shows as 'pending' (owner order,
-  // 2026-11-27) — the old stored value maps to the same label.
-  pending: "pending",
-  requested: "pending",
+  awaiting_authorization: "awaiting authorization",
+  pending: "awaiting authorization",
+  requested: "awaiting authorization",
+  rejected: "rejected",
+  failed: "failed",
 };
 
 export function Pill({ status }: { status: string }) {

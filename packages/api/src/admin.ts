@@ -23,6 +23,10 @@ import {
   paystackWebhookUrl,
   upsertPaystackSettings,
   presentPayoutStatus,
+  payoutBuckets,
+  payoutEligibleAt,
+  todayCollectedMinor,
+  insertMerchantNotification,
   getCommissionRates,
   updateCommissionRates,
   validateCommissionRates,
@@ -627,10 +631,11 @@ export async function handleAuthRoutes(
       // The console filters on the PRESENTED status: 'pending'
       // covers the stored 'requested' + 'pending_approval' rows.
       const wanted = url.searchParams.get("status") ?? undefined;
-      const payouts = await deps.admin.listPayouts({ status: wanted === "pending" ? undefined : wanted });
+      const awaiting = wanted === "pending" || wanted === "awaiting_authorization";
+      const payouts = await deps.admin.listPayouts({ status: awaiting ? undefined : wanted });
       return send(res, 200, {
         data: payouts
-          .filter((p) => wanted !== "pending" || p.status === "requested" || p.status === "pending_approval")
+          .filter((p) => !awaiting || p.status === "requested" || p.status === "pending_approval")
           .map((p) => ({
           ...p,
           amountMinor: p.amountMinor.toString(),
@@ -705,7 +710,24 @@ export async function handleAuthRoutes(
           AND mode = ${mode}::api_mode
       `) as Array<{ reserved: string }>;
       const reservedMinor = BigInt(resv?.reserved ?? "0");
-      const readyMinor = payoutMinor - reservedMinor > 0n ? payoutMinor - reservedMinor : 0n;
+      const totalReadyMinor = payoutMinor - reservedMinor > 0n ? payoutMinor - reservedMinor : 0n;
+      // Next-day rule: ready = yesterday-and-before money only.
+      const now = new Date();
+      const [todayCollected, proc] = await Promise.all([
+        todayCollectedMinor(deps.sql, merchant.id, mode, "GHS", now),
+        deps.sql`
+          SELECT COALESCE(SUM(amount_minor), 0)::text AS processing
+          FROM payouts
+          WHERE merchant_id = ${merchant.id}::uuid
+            AND status IN ('approved'::payout_status, 'processing'::payout_status, 'unknown'::payout_status)
+            AND mode = ${mode}::api_mode
+        ` as Promise<Array<{ processing: string }>>,
+      ]);
+      const buckets = payoutBuckets({
+        payableMinor, payoutMinor, todayCollectedMinor: todayCollected,
+        reservedMinor, processingMinor: BigInt(proc[0]?.processing ?? "0"), now,
+      });
+      const readyMinor = buckets.availableMinor;
       const [pend] = (await deps.sql`
         SELECT COALESCE(SUM(amount_minor - COALESCE(akwapay_fee_minor, 0)), 0)::text AS pending
         FROM charges
@@ -737,12 +759,14 @@ export async function handleAuthRoutes(
             ? pendingMinor > 0n
               ? "Nothing is ready yet — collections are still pending settlement."
               : payableMinor > 0n
-                ? "Money is settled in the main balance but not moved to the payout account yet."
+                ? buckets.pendingOpensTomorrowMinor > 0n
+              ? "Today's collections open for payout tomorrow (next-day rule)."
+              : "Money is settled in the main balance but not moved to the payout account yet."
                 : "Nothing is ready for disbursement yet."
             : null;
       return {
         merchant, mode, payableMinor, payoutMinor, reserveMinor,
-        reservedMinor, readyMinor, pendingMinor, toggles,
+        reservedMinor, readyMinor, totalReadyMinor, buckets, pendingMinor, toggles,
         configured: Boolean(client), paystackBalanceMinor, paystackMessage,
         open, reason,
       };
@@ -757,6 +781,10 @@ export async function handleAuthRoutes(
       currency: "GHS",
       mode: r.mode,
       ready_minor: Number(r.readyMinor),
+      total_ready_minor: Number(r.totalReadyMinor),
+      pending_tomorrow_minor: Number(r.buckets.pendingOpensTomorrowMinor),
+      processing_minor: Number(r.buckets.processingMinor),
+      opens_at: r.buckets.opensAt.toISOString(),
       pending_minor: Number(r.pendingMinor),
       settled_minor: Number(r.payableMinor),
       payout_account_minor: Number(r.payoutMinor),
@@ -769,6 +797,242 @@ export async function handleAuthRoutes(
       open: r.open,
       reason: r.reason,
     });
+
+    /* ---- payout authorization (owner order, 2026-12-26) ----
+     * Every payout waits here: merchant requests, auto-withdrawal
+     * candidates, admin-created payouts and admin direct
+     * withdrawals all sit 'requested' (awaiting_authorization)
+     * until an admin authorizes. Authorize re-checks the
+     * next-day eligibility date AND that ready money still
+     * covers the amount, flips the row to 'approved' atomically
+     * (double-authorize and authorize-after-reject are
+     * impossible — the UPDATE only matches a waiting/failed row),
+     * audit-logs who/when, then dispatches via Paystack. Reject
+     * releases the reservation. A failed payout (no provider
+     * reference — nothing was accepted by Paystack) is retried
+     * only by an admin re-authorizing it here. */
+    const payoutDecision = /^\/v1\/admin\/payouts\/([A-Za-z0-9_-]+)\/(authorize|reject)$/.exec(path);
+    if (req.method === "POST" && payoutDecision) {
+      const denied = guard("payouts.approve"); if (denied) return true;
+      const publicId = payoutDecision[1];
+      const action = payoutDecision[2];
+      const body = (await readJson(req).catch(() => ({}))) as { note?: unknown };
+      const note = typeof body?.note === "string" ? body.note.slice(0, 500) : null;
+      const fmt = (minor: bigint) => `GH₵${minor / 100n}.${String(minor % 100n).padStart(2, "0")}`;
+
+      const [row] = (await deps.sql`
+        SELECT id, public_id, merchant_id, mode, amount_minor::text AS amount,
+               net_minor::text AS net, currency, status::text AS status, source,
+               destination_kind, destination_account, destination_name, destination_network,
+               provider_key, provider_ref, eligible_at, narration, dispatch_attempts
+        FROM payouts WHERE public_id = ${publicId}
+      `) as Array<Record<string, string | number | null>>;
+      if (!row) {
+        return send(res, 404, { error: { code: "payout_not_found", message: "No payout with that id." } });
+      }
+      const amount = BigInt(row.amount as string);
+      const auditDecision = async (decision: "approve" | "reject") => {
+        await deps.sql`
+          INSERT INTO payout_approvals (payout_id, admin_user_id, decision, note)
+          VALUES (${row.id}::uuid, ${adminId}::uuid, ${decision}, ${note})
+          ON CONFLICT (payout_id, admin_user_id) DO NOTHING
+        `.catch(() => {});
+        await deps.sql`
+          INSERT INTO audit_log (merchant_id, actor_user_id, actor_type, action, target, metadata)
+          VALUES (${row.merchant_id}::uuid, ${adminId}::uuid, 'internal_admin',
+                  ${decision === "approve" ? "payout.authorized" : "payout.rejected"},
+                  ${publicId}, ${JSON.stringify({ amountMinor: amount.toString(), source: row.source, note })}::jsonb)
+        `.catch(() => {});
+      };
+
+      if (action === "reject") {
+        const updated = (await deps.sql`
+          UPDATE payouts SET status = 'rejected'::payout_status,
+                 rejected_by = ${adminId}::uuid, rejected_at = now(), updated_at = now()
+          WHERE id = ${row.id}::uuid
+            AND status IN ('requested'::payout_status, 'pending_approval'::payout_status)
+          RETURNING id
+        `) as Array<{ id: string }>;
+        if (updated.length === 0) {
+          return send(res, 409, { error: { code: "not_awaiting_authorization", message: `This payout is ${presentPayoutStatus(row.status as string)} — it cannot be rejected.` } });
+        }
+        await auditDecision("reject");
+        if (row.merchant_id) {
+          await insertMerchantNotification(deps.sql, {
+            merchantId: row.merchant_id as string,
+            kind: "payout_rejected",
+            title: "Payout rejected",
+            body: `Your payout of ${fmt(amount)} was rejected by admin. The amount is back in your balance.`,
+            payoutPublicId: publicId,
+          });
+        }
+        deps.log("info", "[PM-PAYOUT] payout rejected by admin", { adminId, publicId });
+        return send(res, 200, { id: publicId, status: "rejected", message: "Rejected. The reservation is released." });
+      }
+
+      // authorize
+      const status = row.status as string;
+      if (status === "rejected") {
+        return send(res, 409, { error: { code: "payout_rejected", message: "This payout was rejected — it cannot be authorized. Create a new request." } });
+      }
+      if (status === "approved" || status === "processing" || status === "unknown" || status === "paid") {
+        return send(res, 409, { error: { code: "already_authorized", message: `This payout is already ${presentPayoutStatus(status)} — it cannot be authorized again.` } });
+      }
+      if (status === "failed" && row.provider_ref) {
+        return send(res, 409, { error: { code: "already_dispatched", message: "Paystack already accepted this payout once — it will not be re-sent blind. Check its status first." } });
+      }
+      const now = new Date();
+      const eligibleAt = row.eligible_at ? new Date(row.eligible_at as string) : null;
+      if (eligibleAt && eligibleAt.getTime() > now.getTime()) {
+        return send(res, 409, {
+          error: {
+            code: "not_yet_eligible",
+            message: `Next-day rule: this payout opens on ${eligibleAt.toISOString().slice(0, 10)}. Nothing was sent.`,
+          },
+          eligible_at: eligibleAt.toISOString(),
+        });
+      }
+      // Ready + next-day money must still cover it.
+      if (row.merchant_id) {
+        const balanceOf = async (code: string): Promise<bigint> => {
+          const [r] = (await deps.sql`
+            SELECT COALESCE(SUM(ab.balance_minor), 0)::text AS balance
+            FROM account_balances ab
+            JOIN ledger_accounts la ON la.id = ab.account_id
+            WHERE la.merchant_id = ${row.merchant_id}::uuid
+              AND la.code = ${code} AND la.currency = ${row.currency}
+              AND la.mode = ${row.mode}::api_mode
+          `) as Array<{ balance: string }>;
+          return BigInt(r?.balance ?? "0");
+        };
+        const [payableMinor, payoutMinor, todayCollected, resv] = await Promise.all([
+          balanceOf("merchant_payable"),
+          balanceOf("merchant_payout"),
+          todayCollectedMinor(deps.sql, row.merchant_id as string, row.mode as string, row.currency as string, now),
+          deps.sql`
+            SELECT COALESCE(SUM(amount_minor), 0)::text AS reserved
+            FROM payouts
+            WHERE merchant_id = ${row.merchant_id}::uuid AND id <> ${row.id}::uuid
+              AND status IN ('awaiting_code'::payout_status, 'requested'::payout_status,
+                             'pending_approval'::payout_status, 'approved'::payout_status)
+              AND mode = ${row.mode}::api_mode
+          ` as Promise<Array<{ reserved: string }>>,
+        ]);
+        const reservedOthers = BigInt(resv[0]?.reserved ?? "0");
+        const buckets = payoutBuckets({
+          payableMinor, payoutMinor, todayCollectedMinor: todayCollected,
+          reservedMinor: reservedOthers, processingMinor: 0n, now,
+        });
+        // Payout-account payouts pay from the payout account;
+        // auto-withdrawal / merchant-requested pay from total
+        // merchant funds. Either way today's money never counts.
+        const cover = row.source === "payout_account"
+          ? buckets.availableMinor
+          : (() => {
+              const total = payableMinor + payoutMinor - reservedOthers;
+              const locked = todayCollected > total ? total : todayCollected;
+              return total - locked;
+            })();
+        if (amount > cover) {
+          return send(res, 409, {
+            error: {
+              code: "funds_not_ready",
+              message: `${fmt(cover > 0n ? cover : 0n)} is ready and next-day eligible; this payout is ${fmt(amount)}. Nothing was sent.`,
+            },
+          });
+        }
+      } else {
+        // Admin direct withdrawal: Paystack balance must still cover.
+        const client = await paystackPayoutClient();
+        let balanceMinor: bigint | null = null;
+        if (client) {
+          try {
+            const balances = await client.getBalances();
+            const ghs = balances.balances.find((b) => b.currency === "GHS");
+            balanceMinor = balances.ok && ghs ? BigInt(ghs.balanceMinor) : null;
+          } catch { balanceMinor = null; }
+        }
+        if (balanceMinor == null) {
+          return send(res, 503, { error: { code: "float_unavailable", message: "Could not read the Paystack balance. Nothing was sent — try again." } });
+        }
+        if (balanceMinor < amount) {
+          return send(res, 409, { error: { code: "insufficient_paystack_balance", message: `The Paystack balance holds ${fmt(balanceMinor)} — not enough for ${fmt(amount)}. Nothing was sent.` } });
+        }
+      }
+
+      const updated = (await deps.sql`
+        UPDATE payouts SET status = 'approved'::payout_status,
+               authorized_by = ${adminId}::uuid, authorized_at = now(),
+               failure_reason = NULL, scheduled_for = now(), updated_at = now()
+        WHERE id = ${row.id}::uuid
+          AND (status IN ('requested'::payout_status, 'pending_approval'::payout_status)
+               OR (status = 'failed'::payout_status AND provider_ref IS NULL))
+        RETURNING id
+      `) as Array<{ id: string }>;
+      if (updated.length === 0) {
+        return send(res, 409, { error: { code: "already_authorized", message: "This payout was just authorized or decided by someone else — nothing sent twice." } });
+      }
+      await auditDecision("approve");
+      if (row.merchant_id) {
+        await insertMerchantNotification(deps.sql, {
+          merchantId: row.merchant_id as string,
+          kind: "payout_approved",
+          title: "Payout authorized",
+          body: `Your payout of ${fmt(amount)} was authorized by admin and is being sent via Paystack.`,
+          payoutPublicId: publicId,
+        });
+      }
+      deps.log("info", "[PM-PAYOUT] payout authorized by admin", { adminId, publicId, amountMinor: amount.toString() });
+
+      let finalStatus = "approved";
+      let failureReason: string | null = null;
+      if (deps.dispatchPayoutNow) {
+        try {
+          await deps.dispatchPayoutNow({
+            id: row.id as string,
+            publicId,
+            merchantId: (row.merchant_id as string) ?? null,
+            mode: row.mode as "test" | "live",
+            amountMinor: amount,
+            netMinor: BigInt(row.net as string),
+            currency: row.currency as string,
+            source: row.source as "merchant_requested" | "auto_withdrawal" | "payout_account" | "admin_withdrawal",
+            status: "approved",
+            providerRef: null,
+            destination: {
+              kind: row.destination_kind as "mobile_money" | "bank",
+              accountNumber: row.destination_account as string,
+              accountName: row.destination_name as string,
+              bankCode: row.destination_kind === "bank" ? (row.destination_network as string) : null,
+              network: row.destination_kind === "mobile_money" ? (row.destination_network as string) : null,
+            },
+            providerKey: (row.provider_key as string) ?? "paystack",
+            providerFeeMinor: null,
+            narration: (row.narration as string) ?? null,
+            dispatchAttempts: Number(row.dispatch_attempts ?? 0),
+          });
+          const [after] = (await deps.sql`
+            SELECT status::text AS status, failure_reason FROM payouts WHERE id = ${row.id}::uuid
+          `) as Array<{ status: string; failure_reason: string | null }>;
+          if (after?.status) {
+            finalStatus = after.status;
+            failureReason = after.failure_reason;
+          }
+        } catch (err) {
+          deps.log("error", "[PM-PAYOUT] authorized payout dispatch failed; sweep will retry", { adminId, publicId, error: String(err) });
+        }
+      }
+      return send(res, 200, {
+        id: publicId,
+        status: presentPayoutStatus(finalStatus),
+        amount_minor: Number(amount),
+        message: finalStatus === "paid"
+          ? `Authorized and sent. ${fmt(amount)} has been paid via Paystack.`
+          : finalStatus === "failed"
+            ? `Authorized, but Paystack could not send it${failureReason ? ` — ${failureReason}` : ""}. Re-authorize to retry.`
+            : `Authorized. ${fmt(amount)} is being sent via Paystack.`,
+      });
+    }
 
     if (req.method === "GET" && path === "/v1/admin/payouts/readiness") {
       const denied = guard("payouts.read"); if (denied) return true;
@@ -871,12 +1135,14 @@ export async function handleAuthRoutes(
         });
       }
       // THE GATE: only ready money moves. Pending collections and
-      // unmoved settled balance do not count.
-      if (amount > readiness.readyMinor) {
+      // unmoved settled balance do not count. Amounts needing
+      // today's collections are created awaiting authorization
+      // with tomorrow's eligible date — never sent same day.
+      if (amount > readiness.totalReadyMinor) {
         return send(res, 400, {
           error: {
             code: "funds_not_ready",
-            message: `${fmt(readiness.readyMinor)} is ready for disbursement; ${fmt(amount)} was requested. ${fmt(readiness.pendingMinor)} is still pending settlement and ${fmt(readiness.payableMinor)} is settled but not moved to the payout account. Payout opens when the money is ready — nothing was sent.`,
+            message: `${fmt(readiness.totalReadyMinor)} is in the payout account ready to reserve (${fmt(readiness.readyMinor)} next-day eligible now); ${fmt(amount)} was requested. ${fmt(readiness.pendingMinor)} is still pending settlement and ${fmt(readiness.payableMinor)} is settled but not moved to the payout account. Payout opens when the money is ready — nothing was sent.`,
           },
           readiness: readinessJson(readiness),
         });
@@ -908,18 +1174,20 @@ export async function handleAuthRoutes(
 
       const id = randomUUID();
       const publicId = `po_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const eligibleAt = amount <= readiness.readyMinor ? new Date() : payoutEligibleAt(new Date());
       try {
         await deps.sql`
           INSERT INTO payouts (id, public_id, merchant_id, mode, amount_minor, currency, status, source,
                                destination_kind, destination_account, destination_name, destination_network,
                                requested_by_admin, commission_minor, net_minor, provider_key,
-                               narration, idempotency_key)
+                               narration, idempotency_key, eligible_at, scheduled_for)
           VALUES (${id}::uuid, ${publicId}, ${readiness.merchant.id}::uuid, ${readiness.mode}::api_mode,
-                  ${amount.toString()}::bigint, 'GHS', 'approved'::payout_status, 'payout_account',
+                  ${amount.toString()}::bigint, 'GHS', 'requested'::payout_status, 'payout_account',
                   ${destinationKind}, ${account}, ${accountName},
                   ${destinationKind === "bank" ? bankCode : network},
                   ${adminId}::uuid, 0::bigint, ${amount.toString()}::bigint, 'paystack',
-                  ${narration}, ${idempotencyKey})
+                  ${narration}, ${idempotencyKey},
+                  ${eligibleAt.toISOString()}::timestamptz, ${eligibleAt.toISOString()}::timestamptz)
         `;
       } catch (err) {
         const msg = String((err as Error)?.message ?? err);
@@ -931,45 +1199,9 @@ export async function handleAuthRoutes(
         throw err;
       }
 
-      let status = "approved";
-      let providerRef: string | null = null;
-      let failureReason: string | null = null;
-      if (deps.dispatchPayoutNow) {
-        try {
-          await deps.dispatchPayoutNow({
-            id,
-            publicId,
-            merchantId: readiness.merchant.id,
-            mode: readiness.mode,
-            amountMinor: amount,
-            netMinor: amount,
-            currency: "GHS",
-            source: "payout_account",
-            status: "approved",
-            providerRef: null,
-            destination: {
-              kind: destinationKind as "mobile_money" | "bank",
-              accountNumber: account,
-              accountName,
-              bankCode: destinationKind === "bank" ? bankCode : null,
-              network: destinationKind === "mobile_money" ? network : null,
-            },
-            providerKey: "paystack",
-            providerFeeMinor: null,
-            dispatchAttempts: 0,
-          });
-          const [row] = (await deps.sql`
-            SELECT status::text AS status, provider_ref, failure_reason FROM payouts WHERE id = ${id}::uuid
-          `) as Array<{ status: string; provider_ref: string | null; failure_reason: string | null }>;
-          if (row?.status) {
-            status = row.status;
-            providerRef = row.provider_ref;
-            failureReason = row.failure_reason;
-          }
-        } catch (err) {
-          deps.log("error", "[PM-PAYSTACK] admin payout instant dispatch failed; the sweep will retry", { adminId, publicId, error: String(err) });
-        }
-      }
+      const status = "requested";
+      const providerRef: string | null = null;
+      const failureReason: string | null = null;
       deps.log("info", "[PM-PAYSTACK] admin payout created", {
         adminId, publicId, merchantId: readiness.merchant.public_id,
         amountMinor: amount.toString(), destinationKind, status,
@@ -983,11 +1215,10 @@ export async function handleAuthRoutes(
         provider_ref: providerRef,
         amount_minor: Number(amount),
         net_minor: Number(amount),
-        message: status === "paid" || status === "succeeded"
-          ? `Sent. ${fmt(amount)} has been paid via Paystack.`
-          : status === "failed"
-            ? `Could not be sent${failureReason ? ` — ${failureReason}` : ""}. No money left the payout account.`
-            : `Sending via Paystack. ${fmt(amount)} is on its way — status is tracked until it lands.`,
+        eligible_at: eligibleAt.toISOString(),
+        message: eligibleAt.getTime() > Date.now()
+          ? `Created awaiting authorization. ${fmt(amount)} opens ${eligibleAt.toISOString().slice(0, 10)} (next-day rule) — authorize it then to send via Paystack.`
+          : `Created awaiting authorization. Authorize it in Payouts to send ${fmt(amount)} via Paystack.`,
         ...(after ? { readiness: readinessJson(after) } : {}),
       });
     }
@@ -1090,7 +1321,9 @@ export async function handleAuthRoutes(
             ? `Sent. ${fmtMinor(landed)} has been paid to the MoMo number.`
             : row.status === "failed"
               ? `Could not be sent.${failureNote}`
-              : `Sending. ${fmtMinor(landed)} is on its way to the MoMo number — it usually lands within a minute.`,
+              : row.status === "requested" || row.status === "pending_approval"
+                ? `Created awaiting authorization. Payouts are next day — authorize it in Payouts on its eligible day to send ${fmtMinor(landed)}.`
+                : `Sending. ${fmtMinor(landed)} is on its way to the MoMo number.`,
         });
       };
 
@@ -1255,12 +1488,14 @@ export async function handleAuthRoutes(
           INSERT INTO payouts (id, public_id, merchant_id, mode, amount_minor, currency, status, source,
                                destination_kind, destination_account, destination_name, destination_network,
                                requested_by_admin, commission_minor, net_minor, provider_key,
-                               narration, idempotency_key)
+                               narration, idempotency_key, eligible_at, scheduled_for)
           VALUES (${id}::uuid, ${publicId}, NULL, ${mode}::api_mode,
-                  ${amount.toString()}::bigint, ${currency}, 'approved'::payout_status, 'admin_withdrawal',
+                  ${amount.toString()}::bigint, ${currency}, 'requested'::payout_status, 'admin_withdrawal',
                   'mobile_money', ${account}, ${destinationName}, ${network},
                   ${adminId}::uuid, ${commissionMinor.toString()}::bigint, ${netMinor.toString()}::bigint, ${providerKey},
-                  ${narration}, ${idempotencyKey})
+                  ${narration}, ${idempotencyKey},
+                  ${payoutEligibleAt(new Date()).toISOString()}::timestamptz,
+                  ${payoutEligibleAt(new Date()).toISOString()}::timestamptz)
         `;
       } catch (err) {
         const msg = String((err as Error)?.message ?? err);
@@ -1310,49 +1545,9 @@ export async function handleAuthRoutes(
         throw err;
       }
 
-      let status = "approved";
-      let providerRef: string | null = null;
-      if (deps.dispatchPayoutNow) {
-        try {
-          await deps.dispatchPayoutNow({
-            id,
-            publicId,
-            merchantId: null,
-            // Mode follows the registered Paystack key.
-            mode,
-            amountMinor: amount,
-            netMinor,
-            currency,
-            source: "admin_withdrawal",
-            status: "approved",
-            providerRef: null,
-            destination: {
-              kind: "mobile_money",
-              accountNumber: account,
-              accountName: destinationName,
-              bankCode: null,
-              network,
-            },
-            providerKey,
-            providerFeeMinor: null,
-            dispatchAttempts: 0,
-          });
-          const [row] = (await deps.sql`
-            SELECT status::text AS status, provider_ref FROM payouts WHERE id = ${id}::uuid
-          `) as Array<{ status: string; provider_ref: string | null }>;
-          if (row?.status) {
-            status = row.status;
-            providerRef = row.provider_ref;
-          }
-        } catch (err) {
-          // Never fail the request because the instant attempt could
-          // not complete — the row stands at 'approved' and the
-          // worker sweep retries it.
-          deps.log("error", "admin withdrawal instant dispatch failed; the sweep will retry", { adminId, publicId, error: String(err) });
-        }
-      }
-
-      deps.log("info", "admin withdrawal sent from the Paystack balance", {
+      const status = "requested";
+      const providerRef: string | null = null;
+      deps.log("info", "admin withdrawal created awaiting authorization (next day)", {
         adminId, publicId, grossMinor: amount.toString(), commissionMinor: commissionMinor.toString(),
         netMinor: netMinor.toString(), sendFeeMinor: sendFeeMinor.toString(),
         maskedAccount: maskMsisdn(account), status,

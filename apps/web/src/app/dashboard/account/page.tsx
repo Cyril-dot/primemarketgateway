@@ -445,10 +445,10 @@ export default function Account() {
               <div className="relative overflow-hidden rounded-2xl bg-[#052E22] p-4 text-white">
                 <div aria-hidden="true" className="absolute inset-0 bg-[radial-gradient(240px_120px_at_90%_-20%,rgba(10,124,66,0.6),transparent_65%)]" />
                 <div className="relative">
-                  <p className="type-mono text-[0.58rem] uppercase tracking-[0.16em] text-white/55">Ready to send</p>
+                  <p className="type-mono text-[0.58rem] uppercase tracking-[0.16em] text-white/55">Payout account</p>
                   <p className="mt-1.5"><Money minor={me.balances.payoutMinor ?? "0"} className="text-[1.6rem] font-extrabold leading-none" /></p>
                   <p className="mt-2 text-[0.82rem] leading-relaxed text-white/65">
-                    Send to any MoMo number instantly, in full. Bank payouts aren&apos;t wired yet.
+                    Payouts are next day and need admin authorization. Bank payouts aren&apos;t wired yet.
                   </p>
                 </div>
               </div>
@@ -458,9 +458,7 @@ export default function Account() {
                   { dt: "Withdrawal commission", dd: `${fmtBps(rates.withdrawalBps)} on moving to the payout account` },
                   {
                     dt: "Settlement window",
-                    dd: merchant.settlementDays
-                      ? `T+${merchant.settlementDays} (${merchant.settlementDays === 1 ? "next day" : `${merchant.settlementDays} days`})`
-                      : "T+0 (same day)",
+                    dd: "Next day, admin-authorized",
                   },
                   { dt: "Reserve held", dd: null },
                 ].map((row) => (
@@ -473,7 +471,7 @@ export default function Account() {
                 ))}
               </dl>
               <Link href="/dashboard/settlements" className={`${BTN_GREEN} mt-5 w-full`}>
-                Move &amp; send money <IconArrowRight size={12} />
+                Move &amp; request payout <IconArrowRight size={12} />
               </Link>
             </SectionCard>
           </motion.div>
