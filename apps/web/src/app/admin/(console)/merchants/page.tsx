@@ -34,8 +34,55 @@ const STATUS_TONE: Record<string, PillTone> = {
 
 type ReasonAction = { merchant: Merchant; action: "reject" | "suspend" | "reinstate" };
 
-const bpsToPct = (bps: number) => `${(bps / 100).toFixed(2)}%`;
-const statusLabel = (s: string) => s.replace(/_/g, " ");
+const bpsToPct = (bps: number) => `${((Number.isFinite(bps) ? bps : 0) / 100).toFixed(2)}%`;
+const statusLabel = (s: string) => (s ?? "").replace(/_/g, " ");
+
+/**
+ * Normalise a merchant row from ANY backend version.
+ *
+ * Deploy mismatch must never crash the console: a frontend that
+ * knows about per-merchant method flags (migration 045) can be
+ * served while the backend still returns the old payload with no
+ * `methods` field at all. That exact mismatch crashed this page
+ * on merchant click (m.methods.momo on undefined). Missing or
+ * null fields fall back to the same defaults the backend uses:
+ * methods enabled, counts zero, balance zero, no fee override.
+ */
+export function normalizeMerchant(raw: Partial<Merchant> | null | undefined): Merchant {
+  const m = (raw ?? {}) as Partial<Merchant>;
+  const methods = (m.methods ?? {}) as Partial<Merchant["methods"]>;
+  const num = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  };
+  const minor = (v: unknown) => {
+    try { return BigInt(String(v ?? "0").split(".")[0] || "0").toString(); }
+    catch { return "0"; }
+  };
+  const bps = (v: unknown) => {
+    const n = Number(v);
+    return v === null || v === undefined || !Number.isFinite(n) ? null : n;
+  };
+  return {
+    id: String(m.id ?? m.publicId ?? ""),
+    publicId: String(m.publicId ?? m.id ?? ""),
+    legalName: String(m.legalName ?? "Merchant"),
+    tradingName: m.tradingName ?? null,
+    status: String(m.status ?? ""),
+    createdAt: String(m.createdAt ?? ""),
+    documentsUploaded: num(m.documentsUploaded),
+    documentsApproved: num(m.documentsApproved),
+    payableMinor: minor(m.payableMinor),
+    liveCharges: num(m.liveCharges),
+    feeAkwaPayBpsOverride: bps(m.feeAkwaPayBpsOverride),
+    feeReserveBpsOverride: bps(m.feeReserveBpsOverride),
+    methods: {
+      momo: methods.momo !== false,
+      card: methods.card !== false,
+      bank: methods.bank !== false,
+    },
+  };
+}
 
 /**
  * The merchant command view (v7).
@@ -92,7 +139,7 @@ export default function MerchantsPage() {
     if (status) q.set("status", status);
     if (debouncedSearch) q.set("q", debouncedSearch);
     api<{ data: Merchant[] }>(`/admin/merchants?${q}`)
-      .then((r) => { setRows(r.data); setDemo(false); setLoadError(null); })
+      .then((r) => { setRows((r.data ?? []).map(normalizeMerchant)); setDemo(false); setLoadError(null); })
       .catch((e) => {
         const c = classifyAdminError(e);
         setLoadError(c);
@@ -104,7 +151,7 @@ export default function MerchantsPage() {
           setRows(all.filter((m) =>
             (!status || m.status === status) &&
             (!needle || `${m.legalName} ${m.tradingName ?? ""} ${m.publicId}`.toLowerCase().includes(needle)),
-          ));
+          ).map(normalizeMerchant));
           setDemo(true);
         } else {
           setRows([]);
@@ -159,7 +206,8 @@ export default function MerchantsPage() {
     }
   }
 
-  async function toggleMethod(m: Merchant, key: "momo" | "card" | "bank", next: boolean) {
+  async function toggleMethod(raw: Merchant, key: "momo" | "card" | "bank", next: boolean) {
+    const m = normalizeMerchant(raw);
     const optimistic = { ...m, methods: { ...m.methods, [key]: next } };
     setDetailFor(optimistic);
     setRows((prev) => prev?.map((r) => r.id === m.id ? optimistic : r) ?? prev);
@@ -168,7 +216,7 @@ export default function MerchantsPage() {
       const r = await api<{ methods: Merchant["methods"] }>(`/admin/merchants/${m.publicId}/methods`, {
         method: "PATCH", body: JSON.stringify({ [key]: next }),
       });
-      const saved = { ...m, methods: r.methods };
+      const saved = normalizeMerchant({ ...m, methods: r.methods });
       setDetailFor(saved);
       setRows((prev) => prev?.map((row) => row.id === m.id ? saved : row) ?? prev);
       setNote({ tone: "ok", text: `${m.legalName}: ${key === "momo" ? "Mobile money" : key === "card" ? "Card" : "Bank"} ${next ? "enabled" : "turned off"}.` });
@@ -474,7 +522,7 @@ function Figure({ label, value, hint, strong }: { label: string; value: string; 
 
 /** Inline merchant detail: borderless full-page view, no drawer frame. */
 function MerchantDetail({
-  merchant: m, demo, busy, platformFeeBps, canDecide, canSuspend, canFees,
+  merchant: rawMerchant, demo, busy, platformFeeBps, canDecide, canSuspend, canFees,
   onBack, onApprove, onReason, onFees, onToggleMethod,
 }: {
   merchant: Merchant;
@@ -490,6 +538,11 @@ function MerchantDetail({
   onFees: (m: Merchant) => void;
   onToggleMethod: (m: Merchant, key: "momo" | "card" | "bank", next: boolean) => void;
 }) {
+  const m = normalizeMerchant(rawMerchant);
+  const joined = new Date(m.createdAt);
+  const joinedLabel = Number.isNaN(joined.getTime())
+    ? "date not recorded"
+    : joined.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
   const effectiveFee = m.feeAkwaPayBpsOverride ?? platformFeeBps;
   const docPct = m.documentsUploaded > 0 ? (m.documentsApproved / m.documentsUploaded) * 100 : 0;
   const kyc = m.documentsUploaded === 0
@@ -516,7 +569,7 @@ function MerchantDetail({
           <p className="type-mono text-[0.75rem] text-[#7A8A80] break-all mt-1">{m.publicId}</p>
           <p className="text-[0.85rem] text-[#5B6B61] mt-2">
             {m.tradingName && m.tradingName !== m.legalName ? `Trades as ${m.tradingName} · ` : ""}
-            Joined {new Date(m.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
+            Joined {joinedLabel}
           </p>
         </div>
         <Pill tone={STATUS_TONE[m.status] ?? "neutral"} dot>{statusLabel(m.status)}</Pill>

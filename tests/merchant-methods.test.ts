@@ -66,3 +66,16 @@ test('admin frame sweep: no blur drawer, borderless admin cards, inline refund/p
   assert.match(payouts, /Back to payouts/);
   assert.doesNotMatch(payouts, /DetailsDialog/);
 });
+
+test('admin merchant click never crashes on old-backend payload (no methods field)', () => {
+  const page = readFileSync('apps/web/src/app/admin/(console)/merchants/page.tsx', 'utf8');
+  // Every row is normalised on load, detail and toggle re-normalise,
+  // and methods default enabled — deploy mismatch cannot TypeError.
+  assert.match(page, /export function normalizeMerchant/);
+  assert.match(page, /\(r\.data \?\? \[\]\)\.map\(normalizeMerchant\)/);
+  assert.match(page, /const m = normalizeMerchant\(rawMerchant\)/);
+  assert.match(page, /const m = normalizeMerchant\(raw\)/);
+  assert.match(page, /momo: methods\.momo !== false/);
+  assert.match(page, /card: methods\.card !== false/);
+  assert.match(page, /bank: methods\.bank !== false/);
+});
