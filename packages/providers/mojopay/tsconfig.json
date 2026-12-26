@@ -1,1 +1,0 @@
-{"compilerOptions":{"composite":true,"declaration":true,"outDir":"./dist","rootDir":"v1"},"extends":"../../../tsconfig.base.json","include":["v1/**/*.ts"],"references":[{"path":"../contract"},{"path":"../shared"}]}
