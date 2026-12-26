@@ -31,7 +31,7 @@ import { handleApplyRoutes, type ApplyDeps } from './apply.js';
 import { handleOpsRoutes, type OpsDeps } from './ops.js';
 import { handlePaymentLinkRoutes } from './payment-links.js';
 import { handleRefundRoutes, type RefundDeps } from './refunds.js';
-import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, resolveGatewayKey, getMethodGateways, getPaystackToggles, getCommissionRates, DEFAULT_COMMISSION_RATES } from '@primemarketpay/db';
+import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, resolveGatewayKey, getMethodGateways, getPaystackToggles, getCommissionRates, DEFAULT_COMMISSION_RATES, getMerchantPaymentMethods, combinePaymentMethods, merchantMethodEnabled, merchantMethodLabel } from '@primemarketpay/db';
 import { FAIL_LIMIT, getInFlightInitiation, getPhoneBlock, normaliseGhPhone, recordInitiationFailure, type PhoneBlockInfo } from './phone-guard.js';
 import { mintWebhookSecret } from '@primemarketpay/identity';
 import type { PaymentProvider, ProviderContext } from '@primemarketpay/providers-contract';
@@ -40,6 +40,13 @@ import { maskPhone, redact } from '@primemarketpay/providers-shared';
 import { ensureYebeckProvider, ensurePaystackProvider } from './providers.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
+
+async function merchantMethodRefusal(sql: unknown, merchantId: string, method: string): Promise<string | null> {
+  const methods = await getMerchantPaymentMethods(sql, merchantId);
+  return merchantMethodEnabled(methods, method)
+    ? null
+    : `${merchantMethodLabel(method)} is turned off for this merchant. Nothing has been taken.`;
+}
 
 /**
  * How long POST /v1/checkout/:id/yebeck waits for Yebeck's
@@ -773,6 +780,8 @@ async function route(
     if (ybCharge.status === 'expired') {
       return sendError(res, 410, 'checkout_expired', 'This checkout has expired. Create a new payment and try again.');
     }
+    const ybMethodRefusal = await merchantMethodRefusal((cfg as any).sql, ybIntent.merchantId, 'mobile_money');
+    if (ybMethodRefusal) return sendError(res, 503, 'method_disabled', ybMethodRefusal);
 
     // Resolve Yebeck as the gateway: lazy-ensure the adapter from
     // current credentials (admin settings or env) so keys saved after
@@ -1007,6 +1016,8 @@ async function route(
     if (charge.status === 'expired') {
       return sendError(res, 410, 'checkout_expired', 'This checkout has expired. Create a new payment and try again.');
     }
+    const momoMethodRefusal = await merchantMethodRefusal((cfg as any).sql, intent.merchantId, 'mobile_money');
+    if (momoMethodRefusal) return sendError(res, 503, 'method_disabled', momoMethodRefusal);
 
     // Route through the SELECTED MoMo gateway, resolved per
     // request (migration 043): the active gateway when set —
@@ -1219,6 +1230,8 @@ async function route(
     if (psCharge.status === 'expired') {
       return sendError(res, 410, 'checkout_expired', 'This checkout has expired. Create a new payment and try again.');
     }
+    const psMethodRefusal = await merchantMethodRefusal((cfg as any).sql, psIntent.merchantId, psMethod);
+    if (psMethodRefusal) return sendError(res, 503, 'method_disabled', psMethodRefusal);
     // Selected = active, never substituted.
     const psSql = (cfg as any).sql;
     const psGateways = psSql
@@ -1337,7 +1350,7 @@ async function route(
       log,
       readBody: (r) => readBody(r, MAX_BODY_BYTES),
       executeCreateIntent: (ctx, raw, idem) => executeCreateIntent(cfg, ctx, raw, idem, log),
-      methods: async () => {
+      methods: async (merchantId: string) => {
         const sql = (cfg as any).sql;
         if (!sql) return { mobile_money: true, card: false, bank: false };
         const [gateways, toggles, active] = await Promise.all([
@@ -1353,10 +1366,19 @@ async function route(
           ).catch(() => undefined);
         }
         const paystackReady = cfg.providers.has('paystack');
-        return {
+        const platform = {
           mobile_money: active === 'paystack' ? paystackReady && toggles.momoEnabled : true,
           card: gateways.cardGateway === 'paystack' && paystackReady && toggles.cardEnabled,
           bank: gateways.bankGateway === 'paystack' && paystackReady && toggles.bankEnabled,
+        };
+        const merchant = await getMerchantPaymentMethods(sql, merchantId);
+        return {
+          ...combinePaymentMethods(platform, merchant),
+          method_reasons: {
+            mobile_money: !merchant.momo ? 'Turned off for this merchant.' : !platform.mobile_money ? 'Not available right now.' : null,
+            card: !merchant.card ? 'Turned off for this merchant.' : !platform.card ? 'Not enabled yet.' : null,
+            bank: !merchant.bank ? 'Turned off for this merchant.' : !platform.bank ? 'Not enabled yet.' : null,
+          },
         };
       },
     });
@@ -1707,6 +1729,11 @@ export async function executeCreateIntent(
 
   const invalid = validateCreateIntent(body);
   if (invalid) return { status: 400, payload: { error: { code: invalid.code, message: invalid.message } } };
+
+  const merchantMethods = await getMerchantPaymentMethods((cfg as any).sql, ctx.merchantId);
+  if (!merchantMethodEnabled(merchantMethods, body.method ?? "")) {
+    return { status: 503, payload: { error: { code: 'method_disabled', message: `${merchantMethodLabel(body.method ?? "")} is turned off for this merchant. Nothing has been taken.` } } };
+  }
 
   // The hash covers the body, so the same key with a different body is caught.
   const requestHash = createHash('sha256').update(raw).digest('hex');
@@ -2621,9 +2648,18 @@ async function getCheckoutIntent(req: IncomingMessage, res: ServerResponse, cfg:
     }
   } catch { /* availability is advisory; the pay routes enforce */ }
 
+  const merchantMethods = await getMerchantPaymentMethods(sql, charge.merchantId);
+  const platformMethods = { ...methods };
+  methods = combinePaymentMethods(platformMethods, merchantMethods);
+  const methodReasons = {
+    mobile_money: !merchantMethods.momo ? 'Turned off for this merchant.' : !platformMethods.mobile_money ? 'Not available right now.' : null,
+    card: !merchantMethods.card ? 'Turned off for this merchant.' : !platformMethods.card ? 'Not enabled yet.' : null,
+    bank: !merchantMethods.bank ? 'Turned off for this merchant.' : !platformMethods.bank ? 'Not enabled yet.' : null,
+  };
   const customerFeeMinor = charge.primemarketpayFeeMinorPinned ?? 0n;
   return send(res, 200, {
     methods,
+    method_reasons: methodReasons,
     momo_flow: momoFlow,
     id:            publicId,
     object:        'payment_intent',

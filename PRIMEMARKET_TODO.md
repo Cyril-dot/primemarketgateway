@@ -293,3 +293,21 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   skipped, 1 timing flake passed on rerun), screenshots
   primemarket-docs-v11-* desktop/360/320 overflow 0.
 - Not live until Chuks redeploys Render backend + Vercel web.
+
+## v14 — merchant methods + borderless admin (26 Dec 2026)
+- Per-merchant MoMo/card/bank flags (migration 045, defaults enabled),
+  admin payload + PATCH /v1/admin/merchants/:id/methods (audit logged),
+  enforced with platform routing in intent creation, checkout MoMo/
+  Paystack routes, payment-link + checkout availability with plain
+  Off reasons. Never substituted.
+- Merchant detail is an inline borderless page (back navigation, real
+  toggles); refund/payout details inline; confirm dialogs plain, no
+  blur; admin cards/components borderless square layout everywhere.
+- KYC Verified only with approved documents (0/0 = No documents);
+  withdrawal commission shows live platform rate when no override,
+  custom rate (including a real 0%) only when override set; reserve
+  shown 0% not charged.
+- Verified: backend+web build, suite 782 (777 pass, 5 skipped, 0
+  fail), screenshots primemarket-merchant-v12-* all admin pages +
+  detail desktop/360/320 overflow 0.
+- Not live until Chuks redeploys Render backend + Vercel web.

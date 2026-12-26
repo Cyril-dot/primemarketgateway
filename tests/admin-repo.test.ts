@@ -37,6 +37,7 @@ interface MerchantRow {
   status: string;
   feeAkwaPayBpsOverride: number | null;
   feeReserveBpsOverride: number | null;
+  methods: { momo: boolean; card: boolean; bank: boolean };
   sessionsRevoked: boolean;
 }
 
@@ -47,6 +48,7 @@ function fakeAdminSql() {
       email: 'ops@sevenup.example', ownerPhone: '233536064739',
       payoutNumber: '0551878331', status: 'active',
       feeAkwaPayBpsOverride: null, feeReserveBpsOverride: null,
+      methods: { momo: true, card: true, bank: true },
       sessionsRevoked: false,
     }],
   ]);
@@ -95,6 +97,7 @@ function fakeAdminSql() {
         trading_name: m.tradingName, status: m.status, created_at: '2026-11-11T00:00:00.000Z',
         fee_akwapay_bps_override: m.feeAkwaPayBpsOverride,
         fee_reserve_bps_override: m.feeReserveBpsOverride,
+        momo_enabled: m.methods.momo, card_enabled: m.methods.card, bank_enabled: m.methods.bank,
         uploaded: '0', approved: '0', payable: '0', live_charges: '0',
       }];
     }
@@ -136,6 +139,15 @@ function fakeAdminSql() {
         fee_akwapay_bps_override: m.feeAkwaPayBpsOverride,
         fee_reserve_bps_override: m.feeReserveBpsOverride,
       }] : [];
+    }
+    if (text.includes('SELECT momo_enabled')) {
+      const m = merchants.get(String(values[0]));
+      return m ? [{ momo_enabled: m.methods.momo, card_enabled: m.methods.card, bank_enabled: m.methods.bank }] : [];
+    }
+    if (text.includes('SET momo_enabled')) {
+      const m = merchants.get(String(values[values.length - 1]));
+      if (m) m.methods = { momo: values[0] as boolean, card: values[1] as boolean, bank: values[2] as boolean };
+      return [];
     }
     if (text.includes('SET fee_akwapay_bps_override')) {
       const m = merchants.get(String(values[values.length - 1]));
@@ -250,4 +262,16 @@ test('merchant search with no match returns nothing', async () => {
   const { sql } = fakeAdminSql();
   const repo = new AdminRepo(sql);
   assert.deepEqual(await repo.listMerchants({ search: 'zzz-no-such-merchant' }), []);
+});
+
+test('merchant methods default enabled, toggle persists and audits', async () => {
+  const { sql, merchants, audits } = fakeAdminSql();
+  const repo = new AdminRepo(sql);
+  const [row] = await repo.listMerchants({});
+  assert.deepEqual(row.methods, { momo: true, card: true, bank: true });
+  assert.deepEqual(await repo.updateMerchantMethods(PUBLIC_ID, ADMIN_ID, { card: false }),
+    { momo: true, card: false, bank: true });
+  assert.equal(merchants.get(INTERNAL_ID)!.methods.card, false);
+  assert.equal(audits[audits.length - 1].action, 'merchant.methods_updated');
+  assert.equal(await repo.updateMerchantMethods('mch_doesnotexist', ADMIN_ID, { card: true }), null);
 });

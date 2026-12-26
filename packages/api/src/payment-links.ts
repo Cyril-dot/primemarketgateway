@@ -42,7 +42,7 @@ export interface PaymentLinkDeps {
   ) => Promise<IntentExecutionLike>;
   /** Live method availability for the pay page tabs. Absent/failing
       means MoMo only — card/bank keep their honest not-enabled state. */
-  readonly methods?: () => Promise<{ mobile_money: boolean; card: boolean; bank: boolean }>;
+  readonly methods?: (merchantId: string) => Promise<{ mobile_money: boolean; card: boolean; bank: boolean; method_reasons?: Record<string, string | null> }>;
 }
 
 const INFO = /^\/v1\/payment_links\/([a-z0-9][a-z0-9-]{2,62})$/;
@@ -103,7 +103,7 @@ export async function handlePaymentLinkRoutes(
     const link = await findLinkSafe(deps, slug);
     if (!link) return notFound(res);
     const methods = deps.methods
-      ? await deps.methods().catch(() => ({ mobile_money: true, card: false, bank: false }))
+      ? await deps.methods(link.merchant_id).catch(() => ({ mobile_money: true, card: false, bank: false }))
       : { mobile_money: true, card: false, bank: false };
     return send(res, 200, { ...publicView(link), methods }), true;
   }

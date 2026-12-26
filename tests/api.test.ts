@@ -446,7 +446,7 @@ test('a live key on a merchant that is not active is refused', async () => {
     const res = await post(base, f.live.plaintext, VALID_BODY);
     assert.equal(res.status, 401);
     const body = (await res.json()) as { error: { message: string } };
-    assert.match(body.error.message, /test keys work now/);
+    assert.match(body.error.message, /business verification is still in review/);
   });
 });
 

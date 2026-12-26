@@ -64,6 +64,7 @@ export interface MerchantSummary {
   /** Per-merchant collection-fee overrides (migration 015). NULL = global config. */
   feeAkwaPayBpsOverride: number | null;
   feeReserveBpsOverride: number | null;
+  methods: { momo: boolean; card: boolean; bank: boolean };
 }
 
 export class AdminRepo {
@@ -121,6 +122,7 @@ export class AdminRepo {
     const rows = (await this.sql`
       SELECT m.id, m.public_id, m.legal_name, m.trading_name, m.status, m.created_at,
              m.fee_akwapay_bps_override, m.fee_reserve_bps_override,
+             m.momo_enabled, m.card_enabled, m.bank_enabled,
              COALESCE(d.uploaded, 0) AS uploaded,
              COALESCE(d.approved, 0) AS approved,
              COALESCE(b.payable, 0)::text AS payable,
@@ -176,6 +178,11 @@ export class AdminRepo {
         ? null : Number(r.fee_akwapay_bps_override),
       feeReserveBpsOverride: r.fee_reserve_bps_override === null || r.fee_reserve_bps_override === undefined
         ? null : Number(r.fee_reserve_bps_override),
+      methods: {
+        momo: r.momo_enabled !== false,
+        card: r.card_enabled !== false,
+        bank: r.bank_enabled !== false,
+      },
     }));
   }
 
@@ -376,6 +383,32 @@ export class AdminRepo {
       feeReserveBps: { from: before.fee_reserve_bps_override, to: nextReserve },
     });
     return { feeAkwaPayBpsOverride: nextFee, feeReserveBpsOverride: nextReserve };
+  }
+
+  async updateMerchantMethods(
+    idOrPublicId: string, adminId: string,
+    methods: { momo?: boolean; card?: boolean; bank?: boolean },
+  ): Promise<{ momo: boolean; card: boolean; bank: boolean } | null> {
+    const merchantId = await this.resolveMerchantId(idOrPublicId);
+    if (!merchantId) return null;
+    const rows = (await this.sql`
+      SELECT momo_enabled, card_enabled, bank_enabled
+      FROM merchants WHERE id = ${merchantId}::uuid
+    `) as unknown as Array<{ momo_enabled: boolean; card_enabled: boolean; bank_enabled: boolean }>;
+    if (!rows.length) return null;
+    const before = { momo: rows[0].momo_enabled !== false, card: rows[0].card_enabled !== false, bank: rows[0].bank_enabled !== false };
+    const next = {
+      momo: methods.momo ?? before.momo,
+      card: methods.card ?? before.card,
+      bank: methods.bank ?? before.bank,
+    };
+    await this.sql`
+      UPDATE merchants
+      SET momo_enabled = ${next.momo}, card_enabled = ${next.card}, bank_enabled = ${next.bank}
+      WHERE id = ${merchantId}::uuid
+    `;
+    await this.audit(adminId, merchantId, "merchant.methods_updated", { from: before, to: next });
+    return next;
   }
 
   /* ---------------- applications ---------------- */

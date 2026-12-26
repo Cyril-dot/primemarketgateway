@@ -238,6 +238,22 @@ h1,h2,h3{font-family:var(--font-display);letter-spacing:-0.02em}
   letter-spacing: -0.01em;
 }
 .pm-row-hover { transition: background 0.12s ease; }
+/* Admin: borderless layout, no floating framed cards (owner order 2026-12-26). */
+.pm-admin .pm-card {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.pm-admin [class*="shadow-"] { box-shadow: none !important; }
+.pm-admin [class*="rounded-2xl"],
+.pm-admin [class*="rounded-3xl"] {
+  border-radius: 0 !important;
+}
+.pm-admin [class*="rounded-2xl"][class*="border"],
+.pm-admin [class*="rounded-3xl"][class*="border"] {
+  border: 0 !important;
+}
 .pm-row-hover:hover { background: #f4f7f5; }
 
 /* ==========================================================

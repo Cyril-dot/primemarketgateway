@@ -9,6 +9,7 @@ export { migrate } from './migrate.js';
 export { verify } from './verify.js';
 export { verifyPayments } from './verify-payments.js';
 export * from './admin-repo.js';
+export * from './merchant-methods.js';
 export * from './platform-settings.js';
 export * from './yebeck-settings.js';
 export * from './paystack-settings.js';

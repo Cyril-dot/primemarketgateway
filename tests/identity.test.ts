@@ -218,7 +218,7 @@ test('a live key fails while KYB is still pending, with a message that says so',
   assert.equal(r.ok, false);
   if (!r.ok) {
     assert.equal(r.failure.kind, 'mode_not_available');
-    assert.match(r.failure.message, /test keys work now/);
+    assert.match(r.failure.message, /business verification is still in review/);
   }
 });
 

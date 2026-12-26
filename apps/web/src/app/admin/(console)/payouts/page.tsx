@@ -472,7 +472,7 @@ export default function PayoutsPage() {
         </>
       )}
 
-      <DetailsDialog payout={details} demo={demo} onClose={() => setDetails(null)} />
+      <PayoutDetail payout={details} demo={demo} onClose={() => setDetails(null)} />
 
       <Dialog open={wdConfirm} onClose={() => setWdConfirm(false)} title="Pause withdrawals?">
         <p className="text-[0.9rem] text-[#5B6B61] leading-relaxed">
@@ -551,7 +551,7 @@ function MiniStat({ label, value, sub, danger }: { label: string; value: string;
  * recorded so far (legacy rows only — no new payout waits on a
  * decision any more).
  */
-function DetailsDialog({
+function PayoutDetail({
   payout: p, demo, onClose,
 }: {
   payout: Payout | null;
@@ -589,9 +589,11 @@ function DetailsDialog({
     ...(p.failureReason ? [["Failure reason", p.failureReason] as [string, string]] : []),
   ];
   return (
-    <Dialog open onClose={onClose} wide title={`Withdrawal ${p.publicId}`} subtitle={demo ? "Demo preview record" : undefined}>
-      {/* Amount split, visualised: net to merchant vs commission kept. */}
-      <div className="rounded-2xl border border-[#E3EBE5] bg-[#F8FAF8] p-4">
+    <section id="payout-detail" aria-label={`Withdrawal ${p.publicId}`} className="border-t border-[#DCE5DF] pt-5">
+      <button type="button" onClick={onClose} className="text-[0.88rem] font-semibold text-[#0A7C42] cursor-pointer">← Back to payouts</button>
+      <h2 className="type-display text-[1.4rem] text-[#0C1210] mt-4 break-all">Withdrawal {p.publicId}</h2>
+      {demo && <p className="text-[0.82rem] text-[#7A5510] mt-1">Demo preview record</p>}
+      <div className="py-4">
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
           <p className="pm-num text-[1.6rem] font-extrabold text-[#0C1210]">{ghs(net.toString())}</p>
           <p className="text-[0.84rem] text-[#5B6B61]">
@@ -630,9 +632,9 @@ function DetailsDialog({
         )}
       </div>
 
-      <DialogActions>
-        <DialogButton onClick={onClose}>Close</DialogButton>
-      </DialogActions>
-    </Dialog>
+      <div className="flex gap-2 flex-wrap mt-6">
+        <DialogButton onClick={onClose}>Back</DialogButton>
+      </div>
+    </section>
   );
 }

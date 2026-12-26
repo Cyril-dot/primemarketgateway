@@ -407,6 +407,28 @@ export async function handleAuthRoutes(
       });
     }
 
+    const methodsRoute = /^\/v1\/admin\/merchants\/([A-Za-z0-9_-]+)\/methods$/.exec(path);
+    if (req.method === "PATCH" && methodsRoute) {
+      const denied = guard("merchants.suspend"); if (denied) return true;
+      const body = await readJson(req);
+      const methods: { momo?: boolean; card?: boolean; bank?: boolean } = {};
+      for (const key of ["momo", "card", "bank"] as const) {
+        if (body[key] !== undefined) {
+          if (typeof body[key] !== "boolean") {
+            return send(res, 400, { error: { code: "invalid_input", message: `${key} must be true or false.` } });
+          }
+          methods[key] = body[key];
+        }
+      }
+      if (!Object.keys(methods).length) {
+        return send(res, 400, { error: { code: "invalid_input", message: "Send at least one of momo, card or bank." } });
+      }
+      const result = await deps.admin.updateMerchantMethods(methodsRoute[1], adminId, methods);
+      if (!result) return send(res, 404, { error: { code: "not_found", message: "No such merchant." } });
+      deps.log("info", "merchant methods updated", { merchantId: methodsRoute[1], adminId, methods: result });
+      return send(res, 200, { ok: true, methods: result });
+    }
+
     const doc = /^\/v1\/admin\/documents\/([A-Za-z0-9-]+)\/review$/.exec(path);
     if (req.method === "POST" && doc) {
       const denied = guard("kyb.decide"); if (denied) return true;

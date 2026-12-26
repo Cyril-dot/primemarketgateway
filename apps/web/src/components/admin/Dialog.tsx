@@ -65,7 +65,7 @@ export function Dialog({
           }
         >
           <motion.div
-            className="absolute inset-0 bg-[#052E22]/60 backdrop-blur-[2px]"
+            className="absolute inset-0 bg-black/35"
             initial={reduced ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -77,8 +77,8 @@ export function Dialog({
             aria-label={title}
             className={
               drawer
-                ? "relative bg-white w-full max-w-[460px] h-full border-l border-[#DCE5DF] shadow-[-24px_0_60px_rgba(5,46,34,0.35)] overflow-y-auto"
-                : `relative bg-white w-full ${wide ? "max-w-[640px]" : "max-w-[460px]"} rounded-t-3xl sm:rounded-3xl border border-[#DCE5DF] shadow-[0_32px_80px_-24px_rgba(5,46,34,0.45)] max-h-[92dvh] overflow-y-auto`
+                ? "relative bg-white w-full max-w-[460px] h-full overflow-y-auto"
+                : `relative bg-white w-full ${wide ? "max-w-[640px]" : "max-w-[460px]"} rounded-xl max-h-[92dvh] overflow-y-auto`
             }
             initial={
               reduced
@@ -104,7 +104,7 @@ export function Dialog({
             )}
             <div
               className={`flex items-start gap-3 px-5 sm:px-6 pt-5 sm:pt-6 pb-1 ${
-                drawer ? "sticky top-0 bg-white/95 backdrop-blur z-10 border-b border-[#E3EBE5] !pb-4" : ""
+                drawer ? "sticky top-0 bg-white z-10 !pb-4" : ""
               }`}
             >
               <div className="flex-1 min-w-0">

@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { api, ApiError, ghs } from "@/lib/api";
 import { Dialog, DialogActions, DialogButton } from "@/components/admin/Dialog";
 import { demoMerchants, type DemoMerchant } from "@/components/admin/demo";
+import { usePlatformRates } from "@/lib/rates";
 import {
   Avatar, BTN_DANGER_GHOST, BTN_GHOST, BTN_SOFT, DemoBanner, DemoTag,
   EmptyState, ErrorState, Fact, FilterChips, IconBank, IconCard, IconCheck,
@@ -16,13 +17,10 @@ interface Merchant {
   id: string; publicId: string; legalName: string; tradingName: string | null; status: string; createdAt: string;
   documentsUploaded: number; documentsApproved: number; payableMinor: string; liveCharges: number;
   feeAkwaPayBpsOverride: number | null; feeReserveBpsOverride: number | null;
-  /** Present only on demo rows — the live payload has no method flags yet. */
-  methods?: { momo: boolean; card: boolean; bank: boolean };
+  methods: { momo: boolean; card: boolean; bank: boolean };
 }
 
-/** Platform defaults, mirrored for display: FEE_AKWAPAY_BPS / FEE_RESERVE_BPS. */
-const DEFAULT_FEE_BPS = 500;
-const DEFAULT_RESERVE_BPS = 500;
+const DEFAULT_RESERVE_BPS = 0;
 
 const STATUS_TONE: Record<string, PillTone> = {
   active: "mint",
@@ -55,11 +53,12 @@ const statusLabel = (s: string) => s.replace(/_/g, " ");
  * what the operator sees — the page never invents a permission
  * the backend did not grant.
  *
- * Method flags (MoMo/card/bank per merchant) are not in the live
- * payload yet, so live rows say so instead of guessing; only the
- * labelled demo preview shows sample flags.
+ * Method flags are per-merchant admin settings (migration 045),
+ * enforced with platform routing at checkout.
  */
 export default function MerchantsPage() {
+  const rates = usePlatformRates();
+  const platformFeeBps = rates.withdrawalBps;
   const [rows, setRows] = useState<Merchant[] | null>(null);
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
@@ -160,6 +159,26 @@ export default function MerchantsPage() {
     }
   }
 
+  async function toggleMethod(m: Merchant, key: "momo" | "card" | "bank", next: boolean) {
+    const optimistic = { ...m, methods: { ...m.methods, [key]: next } };
+    setDetailFor(optimistic);
+    setRows((prev) => prev?.map((r) => r.id === m.id ? optimistic : r) ?? prev);
+    setBusy(`${m.publicId}:${key}`);
+    try {
+      const r = await api<{ methods: Merchant["methods"] }>(`/admin/merchants/${m.publicId}/methods`, {
+        method: "PATCH", body: JSON.stringify({ [key]: next }),
+      });
+      const saved = { ...m, methods: r.methods };
+      setDetailFor(saved);
+      setRows((prev) => prev?.map((row) => row.id === m.id ? saved : row) ?? prev);
+      setNote({ tone: "ok", text: `${m.legalName}: ${key === "momo" ? "Mobile money" : key === "card" ? "Card" : "Bank"} ${next ? "enabled" : "turned off"}.` });
+    } catch (e) {
+      setDetailFor(m);
+      setRows((prev) => prev?.map((r) => r.id === m.id ? m : r) ?? prev);
+      setNote({ tone: "error", text: (e as Error).message });
+    } finally { setBusy(null); }
+  }
+
   const summary = useMemo(() => {
     const list = rows ?? [];
     return {
@@ -200,6 +219,32 @@ export default function MerchantsPage() {
       {demo && <DemoTag />}
     </>
   );
+
+  if (detailFor) {
+    return (
+      <div className="grid gap-5">
+        {note && <Notice tone={note.tone}>{note.text}</Notice>}
+        <MerchantDetail
+          merchant={detailFor}
+          demo={demo}
+          busy={busy}
+          platformFeeBps={platformFeeBps}
+          canDecide={canDecide}
+          canSuspend={canSuspend}
+          canFees={canFees}
+          onBack={() => setDetailFor(null)}
+          onApprove={(m) => void simpleAct(m, "approve")}
+          onReason={(m, action) => setReasonFor({ merchant: m, action })}
+          onFees={(m) => setFeesFor(m)}
+          onToggleMethod={(m, key, next) => void toggleMethod(m, key, next)}
+        />
+        <ReasonDialog target={reasonFor} onClose={() => setReasonFor(null)} onSubmit={reasonAct} busy={busy !== null} />
+        <FeesDialog merchant={feesFor} platformFeeBps={platformFeeBps} onClose={() => setFeesFor(null)}
+          onSaved={(msg) => { setNote({ tone: "ok", text: msg }); load(); }}
+          onError={(msg) => setNote({ tone: "error", text: msg })} />
+      </div>
+    );
+  }
 
   return (
     <div className="grid gap-5 sm:gap-6">
@@ -256,7 +301,7 @@ export default function MerchantsPage() {
           </div>
 
           {rows !== null && (
-            <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-2xl border border-[#DCE5DF] bg-white px-4 py-3 text-[0.84rem] text-[#5B6B61]">
+            <div className="flex flex-wrap gap-x-6 gap-y-2 border-y border-[#DCE5DF] py-3 text-[0.84rem] text-[#5B6B61]">
               <span><b className="text-[#0C1210]">{summary.shown}</b> shown</span>
               <span><b className="text-[#0C1210]">{summary.active}</b> active</span>
               <span><b className="text-[#0C1210]">{summary.pending}</b> pending KYB</span>
@@ -306,7 +351,7 @@ export default function MerchantsPage() {
                     </thead>
                     <tbody>
                       {rows.map((m) => {
-                        const effectiveFee = m.feeAkwaPayBpsOverride ?? DEFAULT_FEE_BPS;
+                        const effectiveFee = m.feeAkwaPayBpsOverride ?? platformFeeBps;
                         return (
                           <tr
                             key={m.id}
@@ -359,7 +404,7 @@ export default function MerchantsPage() {
               {/* Phone cards */}
               <div className="grid gap-3 md:hidden">
                 {rows.map((m) => {
-                  const effectiveFee = m.feeAkwaPayBpsOverride ?? DEFAULT_FEE_BPS;
+                  const effectiveFee = m.feeAkwaPayBpsOverride ?? platformFeeBps;
                   return (
                     <article key={m.id} className="pm-card p-4">
                       <button type="button" onClick={() => setDetailFor(m)} className="w-full text-left cursor-pointer">
@@ -403,21 +448,10 @@ export default function MerchantsPage() {
         </>
       )}
 
-      <MerchantDrawer
-        merchant={detailFor}
-        demo={demo}
-        busy={busy}
-        canDecide={canDecide}
-        canSuspend={canSuspend}
-        canFees={canFees}
-        onClose={() => setDetailFor(null)}
-        onApprove={(m) => void simpleAct(m, "approve")}
-        onReason={(m, action) => setReasonFor({ merchant: m, action })}
-        onFees={(m) => setFeesFor(m)}
-      />
       <ReasonDialog target={reasonFor} onClose={() => setReasonFor(null)} onSubmit={reasonAct} busy={busy !== null} />
       <FeesDialog
         merchant={feesFor}
+        platformFeeBps={platformFeeBps}
         onClose={() => setFeesFor(null)}
         onSaved={(msg) => { setNote({ tone: "ok", text: msg }); load(); }}
         onError={(msg) => setNote({ tone: "error", text: msg })}
@@ -438,171 +472,143 @@ function Figure({ label, value, hint, strong }: { label: string; value: string; 
   );
 }
 
-/** Detail drawer: balance, volume, KYC, methods, actions. */
-function MerchantDrawer({
-  merchant: m, demo, busy, canDecide, canSuspend, canFees,
-  onClose, onApprove, onReason, onFees,
+/** Inline merchant detail: borderless full-page view, no drawer frame. */
+function MerchantDetail({
+  merchant: m, demo, busy, platformFeeBps, canDecide, canSuspend, canFees,
+  onBack, onApprove, onReason, onFees, onToggleMethod,
 }: {
-  merchant: Merchant | null;
+  merchant: Merchant;
   demo: boolean;
   busy: string | null;
+  platformFeeBps: number;
   canDecide: boolean;
   canSuspend: boolean;
   canFees: boolean;
-  onClose: () => void;
+  onBack: () => void;
   onApprove: (m: Merchant) => void;
   onReason: (m: Merchant, action: "reject" | "suspend" | "reinstate") => void;
   onFees: (m: Merchant) => void;
+  onToggleMethod: (m: Merchant, key: "momo" | "card" | "bank", next: boolean) => void;
 }) {
-  if (!m) return null;
-  const effectiveFee = m.feeAkwaPayBpsOverride ?? DEFAULT_FEE_BPS;
-  const effectiveReserve = m.feeReserveBpsOverride ?? DEFAULT_RESERVE_BPS;
+  const effectiveFee = m.feeAkwaPayBpsOverride ?? platformFeeBps;
   const docPct = m.documentsUploaded > 0 ? (m.documentsApproved / m.documentsUploaded) * 100 : 0;
+  const kyc = m.documentsUploaded === 0
+    ? "No documents"
+    : m.documentsApproved === m.documentsUploaded
+      ? "Verified"
+      : m.status === "pending_kyb" ? "Under review" : "Not verified";
   const methods = [
-    { label: "Mobile money", icon: <IconPhone size={16} />, on: m.methods?.momo },
-    { label: "Card", icon: <IconCard size={16} />, on: m.methods?.card },
-    { label: "Bank", icon: <IconBank size={16} />, on: m.methods?.bank },
+    { key: "momo" as const, label: "Mobile money", icon: <IconPhone size={17} />, on: m.methods.momo },
+    { key: "card" as const, label: "Card", icon: <IconCard size={17} />, on: m.methods.card },
+    { key: "bank" as const, label: "Bank", icon: <IconBank size={17} />, on: m.methods.bank },
   ];
+  const canToggle = !demo && canSuspend;
 
   return (
-    <Dialog open onClose={onClose} variant="drawer" title={m.legalName} subtitle={m.publicId}>
-      <div className="grid gap-6">
-        <div className="flex items-center gap-3 flex-wrap">
-          <Avatar name={m.legalName} size={48} />
-          <div className="min-w-0">
-            <Pill tone={STATUS_TONE[m.status] ?? "neutral"} dot>{statusLabel(m.status)}</Pill>
-            {demo && <span className="ml-2"><DemoTag /></span>}
-            <p className="text-[0.82rem] text-[#5B6B61] mt-1.5">
-              {m.tradingName && m.tradingName !== m.legalName ? `Trades as ${m.tradingName} · ` : ""}
-              Joined {new Date(m.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
-            </p>
-          </div>
-        </div>
-
-        <div className="rounded-2xl bg-[#052E22] text-white p-5 relative overflow-hidden">
-          <div aria-hidden="true" className="absolute inset-0 bg-[radial-gradient(300px_160px_at_90%_0%,rgba(10,124,66,0.55),transparent_65%)]" />
-          <div className="relative">
-            <p className="type-mono text-[0.62rem] uppercase tracking-[0.14em] text-white/55">Owed to merchant</p>
-            <p className="pm-num text-[1.9rem] font-extrabold leading-none mt-2">{ghs(m.payableMinor)}</p>
-            <p className="text-[0.8rem] text-white/60 mt-2">
-              Payable balance on the ledger. Suspension never touches this — money owed stays owed.
-            </p>
-          </div>
-        </div>
-
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-4">
-          <Fact label="Live charges" mono>{m.liveCharges.toLocaleString("en-GB")}</Fact>
-          <Fact label="KYC status">
-            {m.status === "active"
-              ? "Verified"
-              : m.status === "pending_kyb"
-                ? "Under review"
-                : statusLabel(m.status)}
-          </Fact>
-          <Fact label="Commission rate" mono>
-            {bpsToPct(effectiveFee)}
-            <span className="block text-[0.72rem] text-[#7A8A80] font-normal">
-              {m.feeAkwaPayBpsOverride === null ? "platform default" : "custom rate"}
-            </span>
-          </Fact>
-          <Fact label="Rolling reserve" mono>
-            {bpsToPct(effectiveReserve)}
-            <span className="block text-[0.72rem] text-[#7A8A80] font-normal">
-              {m.feeReserveBpsOverride === null ? "platform default" : "custom rate"}
-            </span>
-          </Fact>
-        </dl>
-
-        <div>
-          <div className="flex items-baseline justify-between gap-3 mb-2">
-            <p className="pm-label">Documents</p>
-            <p className="type-mono text-[0.78rem] text-[#33413A]">
-              {m.documentsApproved}/{m.documentsUploaded} approved
-            </p>
-          </div>
-          <ProgressBar value={docPct} tone={docPct >= 100 ? "#0A7C42" : "#E8A13A"} />
-          <p className="text-[0.78rem] text-[#5B6B61] mt-2 leading-relaxed">
-            {m.documentsUploaded === 0
-              ? "No documents uploaded yet."
-              : docPct >= 100
-                ? "Every uploaded document is approved."
-                : "Some documents are still awaiting a decision — check Applications before approving."}
+    <section aria-label={`${m.legalName} detail`}>
+      <button type="button" onClick={onBack} className="text-[0.88rem] font-semibold text-[#0A7C42] cursor-pointer">
+        ← Back to merchants
+      </button>
+      <div className="flex items-start gap-4 flex-wrap mt-5 pb-5 border-b border-[#DCE5DF]">
+        <Avatar name={m.legalName} size={52} />
+        <div className="min-w-0 flex-1 basis-[calc(100%-68px)] sm:basis-auto">
+          <h1 className="type-display text-[1.7rem] leading-tight text-[#0C1210] break-words">{m.legalName}</h1>
+          <p className="type-mono text-[0.75rem] text-[#7A8A80] break-all mt-1">{m.publicId}</p>
+          <p className="text-[0.85rem] text-[#5B6B61] mt-2">
+            {m.tradingName && m.tradingName !== m.legalName ? `Trades as ${m.tradingName} · ` : ""}
+            Joined {new Date(m.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
           </p>
         </div>
-
-        <div>
-          <p className="pm-label mb-2">Payment methods</p>
-          <div className="grid grid-cols-3 gap-2">
-            {methods.map((x) => (
-              <div
-                key={x.label}
-                className={`rounded-2xl border px-3 py-3 text-center ${
-                  x.on === undefined
-                    ? "border-[#E3EBE5] bg-[#F8FAF8] text-[#7A8A80]"
-                    : x.on
-                      ? "border-[#0A7C42]/40 bg-[#EAF4EE] text-[#14532D]"
-                      : "border-[#E3EBE5] bg-white text-[#9AA79E]"
-                }`}
-              >
-                <span className="grid place-items-center">{x.icon}</span>
-                <p className="text-[0.76rem] font-semibold mt-1.5 leading-tight">{x.label}</p>
-                <p className="type-mono text-[0.6rem] uppercase tracking-[0.08em] mt-1">
-                  {x.on === undefined ? "not exposed" : x.on ? "enabled" : "off"}
-                </p>
-              </div>
-            ))}
-          </div>
-          {!demo && (
-            <p className="text-[0.78rem] text-[#5B6B61] mt-2 leading-relaxed">
-              Per-merchant method flags aren&apos;t in the merchants payload yet, so this console
-              won&apos;t guess them. Platform routing lives in Settings.
-            </p>
-          )}
-        </div>
-
-        <div className="border-t border-[#E3EBE5] pt-4">
-          <p className="pm-label mb-3">Actions</p>
-          {demo ? (
-            <p className="text-[0.85rem] text-[#7A5510] bg-[#FBF3DF] border border-[#E8A13A]/50 rounded-xl px-3.5 py-2.5">
-              Demo preview — actions are disabled until the backend answers.
-            </p>
-          ) : (
-            <div className="flex gap-2 flex-wrap">
-              {m.status === "pending_kyb" && canDecide && (
-                <>
-                  <button type="button" onClick={() => onApprove(m)} disabled={busy === m.publicId} className={BTN_SOFT}>
-                    <IconCheck size={14} /> Approve
-                  </button>
-                  <button type="button" onClick={() => onReason(m, "reject")} disabled={busy === m.publicId} className={BTN_DANGER_GHOST}>
-                    Reject
-                  </button>
-                </>
-              )}
-              {m.status === "active" && canSuspend && (
-                <button type="button" onClick={() => onReason(m, "suspend")} disabled={busy === m.publicId} className={BTN_DANGER_GHOST}>
-                  Suspend
-                </button>
-              )}
-              {m.status === "suspended" && canSuspend && (
-                <button type="button" onClick={() => onReason(m, "reinstate")} disabled={busy === m.publicId} className={BTN_SOFT}>
-                  Reinstate
-                </button>
-              )}
-              {canFees && (
-                <button type="button" onClick={() => onFees(m)} disabled={busy === m.publicId} className={BTN_GHOST}>
-                  Edit commission
-                </button>
-              )}
-              {!canDecide && !canSuspend && !canFees && (
-                <p className="text-[0.85rem] text-[#5B6B61]">
-                  Your role ({`read-only here`}) can view this merchant but not act on it.
-                </p>
-              )}
-            </div>
-          )}
-        </div>
+        <Pill tone={STATUS_TONE[m.status] ?? "neutral"} dot>{statusLabel(m.status)}</Pill>
+        {demo && <DemoTag />}
       </div>
-    </Dialog>
+
+      <div className="py-6 border-b border-[#DCE5DF]">
+        <p className="pm-label">Owed to merchant</p>
+        <p className="pm-num text-[2.2rem] font-extrabold leading-none mt-2 text-[#052E22]">{ghs(m.payableMinor)}</p>
+        <p className="text-[0.85rem] text-[#5B6B61] mt-2">Payable balance on the ledger. Suspension never touches this.</p>
+      </div>
+
+      <dl className="grid grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-6 py-6 border-b border-[#DCE5DF]">
+        <Fact label="Live charges" mono>{m.liveCharges.toLocaleString("en-GB")}</Fact>
+        <Fact label="KYC status">{kyc}</Fact>
+        <Fact label="Withdrawal commission" mono>
+          {bpsToPct(effectiveFee)}
+          <span className="block text-[0.72rem] text-[#7A8A80] font-normal">
+            {m.feeAkwaPayBpsOverride === null ? "platform rate" : "custom rate"}
+          </span>
+        </Fact>
+        <Fact label="Rolling reserve" mono>
+          0.00%
+          <span className="block text-[0.72rem] text-[#7A8A80] font-normal">not charged</span>
+        </Fact>
+      </dl>
+
+      <div className="py-6 border-b border-[#DCE5DF]">
+        <div className="flex items-baseline justify-between gap-3 mb-2">
+          <p className="pm-label">Documents</p>
+          <p className="type-mono text-[0.78rem] text-[#33413A]">{m.documentsApproved}/{m.documentsUploaded} approved</p>
+        </div>
+        <ProgressBar value={docPct} tone={docPct >= 100 && m.documentsUploaded > 0 ? "#0A7C42" : "#E8A13A"} />
+        <p className="text-[0.82rem] text-[#5B6B61] mt-2">
+          {m.documentsUploaded === 0 ? "No documents uploaded yet — not verified."
+            : docPct >= 100 ? "Every uploaded document is approved."
+            : "Some documents are still awaiting a decision."}
+        </p>
+      </div>
+
+      <div className="py-6 border-b border-[#DCE5DF]">
+        <p className="pm-label">Payment methods</p>
+        <p className="text-[0.82rem] text-[#5B6B61] mt-1">Merchant switch and platform routing must both be on.</p>
+        <div className="grid sm:grid-cols-3 gap-x-8 gap-y-2 mt-3">
+          {methods.map((x) => {
+            const saving = busy === `${m.publicId}:${x.key}`;
+            return (
+              <div key={x.key} className="flex items-center gap-3 py-3 border-b border-[#E3EBE5] sm:border-b-0">
+                <span className="text-[#052E22]">{x.icon}</span>
+                <span className="flex-1 min-w-0">
+                  <span className="block font-semibold text-[0.9rem] text-[#0C1210]">{x.label}</span>
+                  <span className="block text-[0.75rem] text-[#7A8A80]">{saving ? "Saving…" : x.on ? "Enabled" : "Off"}</span>
+                </span>
+                <button
+                  type="button" role="switch" aria-checked={x.on}
+                  aria-label={`${x.label} for ${m.legalName}`}
+                  disabled={!canToggle || saving}
+                  onClick={() => onToggleMethod(m, x.key, !x.on)}
+                  className={`relative h-7 w-12 shrink-0 rounded-full transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${x.on ? "bg-[#0A7C42]" : "bg-[#CBD8CF]"}`}
+                >
+                  <span className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-all ${x.on ? "left-6" : "left-1"}`} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        {demo && <p className="text-[0.82rem] text-[#7A5510] mt-2">Demo preview — switches save against the real backend once it answers.</p>}
+      </div>
+
+      <div className="py-6">
+        <p className="pm-label mb-3">Actions</p>
+        {demo ? (
+          <p className="text-[0.85rem] text-[#7A5510]">Demo preview — actions are disabled until the backend answers.</p>
+        ) : (
+          <div className="flex gap-2 flex-wrap">
+            {m.status === "pending_kyb" && canDecide && (<>
+              <button type="button" onClick={() => onApprove(m)} disabled={busy === m.publicId} className={BTN_SOFT}><IconCheck size={14} /> Approve</button>
+              <button type="button" onClick={() => onReason(m, "reject")} disabled={busy === m.publicId} className={BTN_DANGER_GHOST}>Reject</button>
+            </>)}
+            {m.status === "active" && canSuspend && (
+              <button type="button" onClick={() => onReason(m, "suspend")} disabled={busy === m.publicId} className={BTN_DANGER_GHOST}>Suspend</button>
+            )}
+            {m.status === "suspended" && canSuspend && (
+              <button type="button" onClick={() => onReason(m, "reinstate")} disabled={busy === m.publicId} className={BTN_SOFT}>Reinstate</button>
+            )}
+            {canFees && (
+              <button type="button" onClick={() => onFees(m)} disabled={busy === m.publicId} className={BTN_GHOST}>Edit commission</button>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -680,9 +686,10 @@ function ReasonDialog({
  * 5% and withheld 5%.
  */
 function FeesDialog({
-  merchant: m, onClose, onSaved, onError,
+  merchant: m, platformFeeBps, onClose, onSaved, onError,
 }: {
   merchant: Merchant | null;
+  platformFeeBps: number;
   onClose: () => void;
   onSaved: (msg: string) => void;
   onError: (msg: string) => void;
@@ -694,10 +701,10 @@ function FeesDialog({
 
   useEffect(() => {
     if (!m) return;
-    setFeePct(((m.feeAkwaPayBpsOverride ?? DEFAULT_FEE_BPS) / 100).toString());
+    setFeePct(((m.feeAkwaPayBpsOverride ?? platformFeeBps) / 100).toString());
     setReservePct(((m.feeReserveBpsOverride ?? DEFAULT_RESERVE_BPS) / 100).toString());
     setError(null);
-  }, [m]);
+  }, [m, platformFeeBps]);
 
   if (!m) return null;
 
@@ -723,7 +730,7 @@ function FeesDialog({
         body: JSON.stringify({ fee_bps: feeBps, reserve_bps: reserveBps }),
       });
       onSaved(clear
-        ? `${m.legalName}: back on the platform defaults (${bpsToPct(DEFAULT_FEE_BPS)} commission, ${bpsToPct(DEFAULT_RESERVE_BPS)} reserve).`
+        ? `${m.legalName}: back on the platform defaults (${bpsToPct(platformFeeBps)} commission, ${bpsToPct(DEFAULT_RESERVE_BPS)} reserve).`
         : `${m.legalName}: commission ${bpsToPct(feeBps!)}, reserve ${bpsToPct(reserveBps!)} — future charges only.`);
       onClose();
     } catch (e) {
@@ -739,7 +746,7 @@ function FeesDialog({
     <Dialog open onClose={onClose} title={`Commission — ${m.legalName}`}>
       <p className="text-[0.9rem] text-[#5B6B61] leading-relaxed">
         {m.feeAkwaPayBpsOverride === null
-          ? <>Currently on the platform default of <b className="text-[#0C1210]">{bpsToPct(DEFAULT_FEE_BPS)}</b>.</>
+          ? <>Currently on the platform default of <b className="text-[#0C1210]">{bpsToPct(platformFeeBps)}</b>.</>
           : <>Currently on a custom rate of <b className="text-[#0C1210]">{bpsToPct(m.feeAkwaPayBpsOverride)}</b>.</>}
         {" "}Changes apply to future charges only.
       </p>

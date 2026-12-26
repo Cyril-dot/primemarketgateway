@@ -343,7 +343,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const navProps = { pathname, badges: shell.badges, role: shell.role, env: shell.env };
 
   return (
-    <div className="min-h-[100dvh] bg-[#F4F7F5] text-[#0C1210] pt-[64px] lg:pl-[264px]">
+    <div className="pm-admin min-h-[100dvh] bg-white text-[#0C1210] pt-[64px] lg:pl-[264px]">
       {/* Sidebar (lg and up): fixed deep-green rail, full height.
           Below lg the same nav opens as a drawer. */}
       <aside className="hidden lg:flex flex-col w-[264px] fixed left-0 inset-y-0 z-40 bg-[#052E22] px-3.5 py-5 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -357,7 +357,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Fixed topbar: search, environment, identity, sign out. */}
-      <header className="fixed top-0 inset-x-0 lg:left-[264px] z-50 bg-white/92 backdrop-blur border-b border-[#DCE5DF]">
+      <header className="fixed top-0 inset-x-0 lg:left-[264px] z-50 bg-white">
         <div className="px-3 sm:px-6 lg:px-8 h-[64px] flex items-center gap-2 sm:gap-3 max-w-[1240px] mx-auto w-full">
           <button
             type="button"
@@ -389,7 +389,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             <span className="hidden xl:inline-flex">
               <EnvPill env={shell.env} />
             </span>
-            <span className="hidden md:flex items-center gap-2.5 rounded-full border border-[#DCE5DF] bg-white pl-1.5 pr-3 py-1.5">
+            <span className="hidden md:flex items-center gap-2.5 pl-1.5 pr-3 py-1.5">
               <span className="grid place-items-center h-7 w-7 rounded-full bg-[#052E22] text-[#FF9D94]">
                 <IconShield size={15} />
               </span>
@@ -414,8 +414,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       {/* Mobile drawer (below lg) */}
       {drawerOpen && (
         <div className="fixed inset-0 z-[60] lg:hidden" role="dialog" aria-modal="true" aria-label="Admin menu">
-          <div className="absolute inset-0 bg-[#052E22]/55 backdrop-blur-[2px]" onClick={() => setDrawerOpen(false)} aria-hidden="true" />
-          <div className="absolute inset-y-0 left-0 w-[288px] max-w-[86vw] bg-[#052E22] px-3.5 py-5 flex flex-col overflow-y-auto shadow-[24px_0_60px_rgba(5,46,34,0.35)]">
+          <div className="absolute inset-0 bg-black/35" onClick={() => setDrawerOpen(false)} aria-hidden="true" />
+          <div className="absolute inset-y-0 left-0 w-[288px] max-w-[86vw] bg-[#052E22] px-3.5 py-5 flex flex-col overflow-y-auto">
             <div className="flex items-center justify-between gap-2 px-1.5 pb-5 shrink-0">
               <WordmarkAdmin />
               <button

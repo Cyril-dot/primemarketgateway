@@ -53,6 +53,7 @@ interface LinkInfo {
   amount_minor: number | null;
   currency: string;
   methods?: { mobile_money: boolean; card: boolean; bank: boolean };
+  method_reasons?: { mobile_money: string | null; card: string | null; bank: string | null };
 }
 
 const INPUT =
@@ -577,6 +578,11 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
                   ))}
                 </div>
 
+                {((method === "momo" && !(info.methods?.mobile_money ?? true)) || (method === "card" && !(info.methods?.card ?? false)) || (method === "bank" && !(info.methods?.bank ?? false))) && (
+                  <p className="mt-4 text-[0.9rem] font-semibold text-[#7A5510]" role="status">
+                    {method === "momo" ? "Mobile Money" : method === "card" ? "Card" : "Bank"}: {info.method_reasons?.[method === "momo" ? "mobile_money" : method] ?? "Not available right now."} Nothing has been taken.
+                  </p>
+                )}
                 {method !== "momo" ? (
                   <div className="mt-6">
                     {openAmount && (

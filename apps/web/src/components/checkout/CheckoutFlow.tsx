@@ -124,6 +124,7 @@ interface Checkout {
       older API responses — MoMo then stays available and card/bank
       keep their honest not-enabled state. */
   methods?: { mobile_money: boolean; card: boolean; bank: boolean };
+  method_reasons?: { mobile_money: string | null; card: string | null; bank: string | null };
   /** "yebeck" verifies the registered name first; "direct" sends
       the MoMo prompt straight to the phone after consent. */
   momo_flow?: "yebeck" | "direct";
@@ -1850,7 +1851,7 @@ function PaymentForm({ data, cs, demo, initialStep, initialVerified, autoVerifyP
             <div className="mt-6 rounded-2xl border border-[#E8A13A]/50 bg-[#FDF6E3] px-4 py-4" role="status">
               <p className="flex items-start gap-2 text-[0.95rem] font-semibold leading-relaxed text-[#7A5510]">
                 <WarningCircle size={18} weight="fill" aria-hidden="true" className="mt-0.5 shrink-0" />
-                <span>Mobile Money is not available for this payment right now. Nothing has been taken{methods.card || methods.bank ? " — choose Card or Bank above." : "."}</span>
+                <span>{data.method_reasons?.mobile_money ? `Mobile Money: ${data.method_reasons.mobile_money}` : "Mobile Money is not available for this payment right now."} Nothing has been taken{methods.card || methods.bank ? " — choose Card or Bank above." : "."}</span>
               </p>
             </div>
           ) : (<>

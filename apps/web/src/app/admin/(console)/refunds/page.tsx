@@ -330,16 +330,13 @@ export default function RefundsPage() {
         </>
       )}
 
-      <Dialog
-        open={details !== null}
-        onClose={() => setDetails(null)}
-        wide
-        title={details ? `Refund ${details.public_id}` : ""}
-        subtitle={demo ? "Demo preview record" : undefined}
-      >
-        {details && (
+      {details && (
+        <section id="refund-detail" aria-label={`Refund ${details.public_id}`} className="border-t border-[#DCE5DF] pt-5">
+          <button type="button" onClick={() => setDetails(null)} className="text-[0.88rem] font-semibold text-[#0A7C42] cursor-pointer">← Back to refunds</button>
+          <h2 className="type-display text-[1.4rem] text-[#0C1210] mt-4 break-all">Refund {details.public_id}</h2>
+          {demo && <p className="text-[0.82rem] text-[#7A5510] mt-1">Demo preview record</p>}
           <>
-            <div className="rounded-2xl border border-[#E3EBE5] bg-[#F8FAF8] p-4">
+            <div className="py-4">
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <p className="pm-num text-[1.6rem] font-extrabold text-[#0C1210]">{ghs(details.amount_minor)}</p>
                 <Pill tone={STATUS_TONE[details.status] ?? "neutral"} dot>{details.status}</Pill>
@@ -363,8 +360,8 @@ export default function RefundsPage() {
               {details.refund_ref && <Fact label="Refund reference" mono>{details.refund_ref}</Fact>}
               {details.failure_reason && <Fact label="Failure reason">{details.failure_reason}</Fact>}
             </dl>
-            <DialogActions>
-              <DialogButton onClick={() => setDetails(null)}>Close</DialogButton>
+            <div className="flex gap-2 flex-wrap mt-6">
+              <DialogButton onClick={() => setDetails(null)}>Back</DialogButton>
               {!demo && (details.status === "pending" || (details.status === "approved" && !details.refund_ref)) && (
                 <>
                   <DialogButton tone="stop" onClick={() => setTarget({ refund: details, action: "reject" })}>
@@ -375,10 +372,10 @@ export default function RefundsPage() {
                   </DialogButton>
                 </>
               )}
-            </DialogActions>
+            </div>
           </>
-        )}
-      </Dialog>
+        </section>
+      )}
 
       <Dialog open={target !== null} onClose={() => setTarget(null)} title={target?.action === "approve" ? "Send this refund?" : "Reject this request?"}>
         {target?.action === "approve" ? (

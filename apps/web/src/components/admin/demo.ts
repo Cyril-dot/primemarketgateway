@@ -99,7 +99,7 @@ export interface DemoMerchant {
   status: string; createdAt: string;
   documentsUploaded: number; documentsApproved: number; payableMinor: string;
   liveCharges: number; feeAkwaPayBpsOverride: number | null; feeReserveBpsOverride: number | null;
-  /** Demo-only: the live merchants payload carries no method flags yet. */
+  /** Per-merchant method flags (migration 045), mirrored in demo rows. */
   methods: { momo: boolean; card: boolean; bank: boolean };
 }
 
