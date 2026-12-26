@@ -25,7 +25,9 @@ export default function Payments() {
           [<span key="g"><Pill tone="green">GET</Pill> <Code>/v1/banks?country=GH</Code></span>, "Public", "List Ghana banks from Paystack (see Ghana — banks)."],
           [<span key="g3"><Pill tone="green">GET</Pill> <Code>/v1/rates</Code></span>, "Public", "Current admin-set fee rates (customer, collection, withdrawal, payout platform)."],
           [<span key="g4"><Pill tone="green">GET</Pill> <Code>/v1/account</Code></span>, "Secret / publishable", "Your merchant id and the key's mode — the fastest key check."],
-          [<span key="g6"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/validate?cs={client_secret}"}</Code></span>, "Client secret", "Submit an OTP at checkout."],
+          [<span key="g6"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/validate?cs={client_secret}"}</Code></span>, "Client secret", "Submit the first-time SMS OTP at checkout."],
+          [<span key="g7"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/momo-verify?cs={client_secret}"}</Code></span>, "Client secret", "Bind phone + network, advisory account-name lookup for consent. Sends no prompt, fails open."],
+          [<span key="g8"><Pill tone="red">POST</Pill> <Code>/v1/verify-number</Code></span>, "Secret key", "Verify a MoMo number before prompting: verified, account_name, can_prompt, fee breakdown."],
           [<span key="h"><Pill tone="red">POST</Pill> <Code>/v1/refunds/request</Code></span>, "Public", "Request a refund matched by provider reference and phone."],
           [<span key="i"><Pill tone="green">GET</Pill> <Code>{"/v1/refunds/status/{id}"}</Code></span>, "Public", "Check a refund request's status."],
         ]}
@@ -49,13 +51,13 @@ export default function Payments() {
         head={["Field", "Type", "Required", "Notes"]}
         rows={[
           [<Code key="a">amount</Code>, "integer", "yes", <span key="1"><strong>Minor units.</strong> Pesewas for GHS, so GH&#8373; 250.00 is written as 25000. Decimals are rejected. No single deposit above 5,000.00 in the charge currency (<Code>amount_above_maximum</Code>), judged on the requested amount; the customer fee (3% at the default rate — rates are admin-set, <Code>GET /v1/rates</Code>) grosses up from there, so at default rates the largest prompt a customer can see is 5,150.00.</span>],
-          [<Code key="b">currency</Code>, "string", "yes", <span key="2"><Code>GHS</Code>. Defaults to <Code>GHS</Code> if omitted.</span>],
+          [<Code key="b">currency</Code>, "string", "no", <span key="2"><Code>GHS</Code>. Defaults to <Code>GHS</Code> if omitted.</span>],
           [<Code key="c">reference</Code>, "string", "yes", "Your own order id. Unique within your account."],
           [<Code key="d">method</Code>, "string", "yes", <span key="3"><Code>mobile_money</Code> (Paystack direct push), <Code>card</Code> or <Code>bank_transfer</Code> (Paystack hosted checkout, when the admin has enabled that method).</span>],
           [<Code key="e">network</Code>, "string", "for mobile_money", <span key="4"><Code>MTN</Code>, <Code>TELECEL</Code> or <Code>AIRTELTIGO</Code>.</span>],
           [<Code key="f">customer.phone</Code>, "string", "for mobile_money", <span key="5">Local or international. <Code>0244123456</Code> and <Code>233244123456</Code> both work.</span>],
-          [<Code key="g">customer.email</Code>, "string", "for GHS card/bank", "Required for hosted card/bank checkout; optional for MoMo. The receipt goes there."],
-          [<Code key="h">description</Code>, "string", "no", "Shown to the customer on the prompt where the network supports it."],
+          [<Code key="g">customer.email</Code>, "string", "for GHS card/bank", "Optional at create (a fallback receipt address is used); required when starting hosted card/bank checkout from the checkout page. The receipt goes there."],
+          [<Code key="h">description</Code>, "string", "no", "Your label for the payment. It is not shown on the MoMo prompt."],
           [<Code key="i">return_url</Code>, "string", "no", "Where the browser returns after a recorded failure — after 3 seconds, with a Return now link. After a recorded success the checkout stays on the receipt, with a Start new payment button. Pending or processing payments never redirect. The return is not proof of payment; only a verified succeeded status authorizes fulfilment."],
           [<Code key="j">metadata</Code>, "object", "no", "Round-tripped to your webhook. Strings only."],
         ]}
@@ -63,8 +65,11 @@ export default function Payments() {
 
       <H3>Methods</H3>
       <P>
-        Ghana mobile money by Paystack direct push, plus admin-enabled card and bank
-        transfer through Paystack hosted checkout.
+        Ghana mobile money by Paystack direct push (deferred: create returns
+        <Code>created</Code>, prompt sends at checkout), plus admin-enabled card and bank
+        transfer through Paystack hosted checkout (create initializes hosted
+        checkout immediately and returns <Code>requires_action</Code> with a
+        <Code>redirect</Code> next action; a provider refusal answers <Code>402</Code>).
       </P>
       <Table
         head={["Currency", "Available methods"]}
@@ -170,8 +175,8 @@ Content-Type: application/json
         rows={[
           [<Code key="a">await_prompt</Code>, <span key="1">Show &ldquo;check your phone and approve with your MoMo PIN&rdquo;.</span>],
           [<Code key="b">redirect</Code>, <span key="2">Send the browser to <Code>next_action.url</Code>.</span>],
-          [<Code key="c">submit_otp</Code>, <span key="3">Collect the code and POST it to <Code>/v1/payment_intents/{"{id}"}/validate</Code> with <Code>{"{ otp }"}</Code>. A wrong code answers <Code>402 otp_invalid</Code>.</span>],
-          [<Code key="f">submit_pin</Code>, <span key="5">Collect the PIN and POST it to the same <Code>/v1/payment_intents/{"{id}"}/validate</Code> endpoint.</span>],
+          [<Code key="c">submit_otp</Code>, <span key="3">First-time payment: Paystack texts an SMS code instead of the PIN prompt. Collect it (never the MoMo PIN; <Code>next_action.input</Code> can also be <Code>phone</Code> or <Code>birthday</Code>, labelled by <Code>hint</Code>) and POST to <Code>/v1/checkout/{"{id}"}/validate?cs=…</Code> or <Code>/v1/payment_intents/{"{id}"}/validate</Code> with <Code>{"{ otp }"}</Code>. Wrong code: <Code>402 otp_invalid</Code>, provider message verbatim. Accepted: <Code>processing</Code> + <Code>await_prompt</Code> — the PIN prompt lands. Full sequence: Integration guide Step 4.</span>],
+          [<Code key="f">momo_ready</Code>, <span key="5">Number verified and bound by <Code>/momo-verify</Code> (advisory account-name lookup, fails open). Show the consent screen; Confirm sends the prompt. No prompt is out yet.</span>],
           [<Code key="d">none</Code>, "Nothing to do. Wait for the webhook."],
         ]}
       />
@@ -179,10 +184,7 @@ Content-Type: application/json
       <H2 id="retrieve">Retrieve a payment intent</H2>
       <Endpoint method="GET" path="/v1/payment_intents/{id}" auth="Secret or publishable key" />
       <P>
-        Safe to poll, but webhooks are the intended mechanism. Poll no faster than every
-        5 seconds — the checkout re-query is throttled to once per 10 seconds per charge,
-        and there is no per-key rate limit — and rely on
-        the webhook for the final answer. Only a verified <Code>succeeded</Code> status
+        Safe to poll, but webhooks are the intended mechanism. Poll no faster than every 5 seconds and rely on the webhook for the final answer. This intent read serves stored status; only the checkout read re-queries Paystack while the charge is open. Only a verified <Code>succeeded</Code> status
         authorizes fulfilment.
       </P>
 
@@ -194,11 +196,12 @@ Content-Type: application/json
   "merchant_amount": 25000,
   "fee_charged_to_customer": 750,
   "currency": "GHS",
-  "reference": "order-4471"
+  "reference": "order-4471",
+  "amount_charged": 25750
 }`}</Pre>
 
       <P>
-        <Code>amount</Code> is the grossed total the customer paid (requested plus the
+        This read returns only these fields — no <Code>next_action</Code> — and does not re-query Paystack; the checkout read does. <Code>amount</Code> is the grossed total the customer paid (requested plus the
         customer fee — 3% at the default rate). Settle against{" "}
         <Code>merchant_amount</Code> — the requested figure — or you will over-credit
         wallets by the fee. Your balance is credited the requested amount less the
@@ -242,12 +245,10 @@ Content-Type: application/json
       <P>
         <Code>201</Code> means the direct prompt is out, normally{" "}
         <Code>processing</Code> / <Code>await_prompt</Code>. Email is optional for MoMo.
-        There is no account-name lookup step: consent shows the amount, number and
-        network, then this call sends the Paystack prompt straight to the phone.
+        Before this call, <Code>POST /v1/checkout/{"{id}"}/momo-verify?cs=…</Code> optionally binds phone + network and runs an advisory account-name lookup for the consent screen (fails open with <Code>account_name: null</Code>, sends no prompt). Consent shows amount, number, network and the registered name when found, then this call sends the Paystack prompt straight to the phone. Phone/network may be omitted here when already bound by momo-verify.
         If Paystack asks for a code,{" "}
         <Code>next_action.type</Code> is <Code>submit_otp</Code>.{" "}
-        <Code>409 already_submitted</Code> when a prompt is already waiting — poll
-        instead, never a second prompt. <Code>410 checkout_expired</Code> when the
+        <Code>409 already_submitted</Code> when a PIN prompt is already waiting — poll instead, never a second prompt. A live OTP step or other in-flight state answers <Code>200</Code> with the stored status/next_action; a failed charge may be re-initiated. <Code>410 checkout_expired</Code> when the
         checkout has expired. Only this call sends the prompt, and only after the
         customer confirmed on the consent screen.
       </P>
@@ -287,12 +288,12 @@ Content-Type: application/json
         head={["Step", "Endpoint", "What happens"]}
         rows={[
           ["1. Move", <Code key="a">POST /v1/me/payout-account/move</Code>, "Moves an amount into the payout account. The withdrawal commission is taken here — 5% at the default rate; rates are admin-set (a per-merchant override can also apply), so check GET /v1/rates."],
-          ["2. Request", <Code key="b">POST /v1/me/payout-account/disburse</Code>, <span key="1">Creates a payout request with <Code>amount_minor</Code>, <Code>account</Code>, <Code>account_name</Code> and <Code>network</Code>. The typed account name must match the account. The request is created <Code>awaiting_authorization</Code> with an <Code>eligible_at</Code> date — nothing is sent until an admin authorizes it.</span>],
+          ["2. Request", <Code key="b">POST /v1/me/payout-account/disburse</Code>, <span key="1">Creates a payout request with <Code>amount_minor</Code>, <Code>account</Code>, <Code>account_name</Code> and <Code>network</Code>. The account name is advisory: a resolved name overrides the typed one, a mismatch never refuses. The request is created <Code>awaiting_authorization</Code> with an <Code>eligible_at</Code> date — nothing is sent until an admin authorizes it.</span>],
           ["3. Check", <Code key="c">GET /v1/me/payouts</Code>, "Payout status, including awaiting_authorization, rejected and failed, with eligibleAt on each row. GET /v1/me also returns payoutEligibility: available, pending-opens-tomorrow and processing amounts."],
         ]}
       />
       <P>
-        One withdrawal is at most GH&#8373;10,000 (<Code>400 amount_too_large</Code>). A
+        One withdrawal is capped (default GH₵10,000, admin-configurable; <Code>400 amount_too_large</Code>). A
         successful request returns <Code>201</Code> with status{" "}
         <Code>awaiting_authorization</Code> and <Code>eligible_at</Code>, plus{" "}
         <Code>{"{ id, status, currency, amount_minor, commission_minor: 0, provider_fee_minor, provider, net_minor, message }"}</Code>{" "}
@@ -308,9 +309,7 @@ Content-Type: application/json
       <P>
         Admins authorize or reject queued payouts in the console
         (<Code>POST /v1/admin/payouts/{"{publicId}"}/authorize</Code> and{" "}
-        <Code>/reject</Code>; authorizing a failed payout retries it). A payout can
-        only be created against next-day-eligible money — today&apos;s collections
-        open tomorrow and are shown separately as pending. Readiness reports{" "}
+        <Code>/reject</Code>; authorizing a failed payout with no provider reference retries it; one already dispatched answers <Code>409 already_dispatched</Code> and is never re-sent). A payout request can be created ahead, but it only becomes payable on its <Code>eligible_at</Code> date — today&apos;s collections open tomorrow, are shown separately as pending, and authorizing early answers <Code>409 not_yet_eligible</Code>. Moving money into the payout account is immediate; next-day eligibility gates authorization and sending. Readiness reports{" "}
         <Code>ready_minor</Code> (next-day eligible only),{" "}
         <Code>pending_tomorrow_minor</Code>, <Code>opens_at</Code> and{" "}
         <Code>processing_minor</Code>. Admin-created payouts also start{" "}

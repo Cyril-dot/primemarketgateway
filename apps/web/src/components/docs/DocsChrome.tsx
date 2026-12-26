@@ -53,6 +53,7 @@ const SECTIONS: NavSection[] = [
     links: [
       { label: "Introduction", href: "/docs", blurb: "Quickstart, payment lifecycle, live build check" },
       { label: "Authentication", href: "/docs/authentication", blurb: "API keys, test and live modes, idempotency" },
+      { label: "Integration guide", href: "/docs/integration", blurb: "Ordered flow, first-time OTP, Node sample, live preview" },
     ],
   },
   {
@@ -82,6 +83,9 @@ const SEARCH_INDEX: { label: string; href: string; section: string; keywords: st
   { label: "Test and live keys", href: "/docs/authentication#modes", section: "Authentication", keywords: "sk_test sk_live publishable secret key mode" },
   { label: "Idempotency", href: "/docs/authentication#idempotency", section: "Authentication", keywords: "Idempotency-Key replay 409 double charge" },
   { label: "Rotating a key", href: "/docs/authentication#rotation", section: "Authentication", keywords: "rotate revoke leaked secret" },
+  { label: "First-time payment OTP", href: "/docs/integration#otp", section: "Integration", keywords: "otp sms code first payment submit_otp validate pin prompt" },
+  { label: "Live preview test", href: "/preview", section: "Integration", keywords: "preview test live key GH₵5 prompt otp receipt" },
+  { label: "Full Node sample", href: "/docs/integration#sample", section: "Integration", keywords: "node fetch sample deposit webhook handler code" },
   { label: "Create a payment intent", href: "/docs/payments#create", section: "Payments", keywords: "POST payment_intents amount pesewas reference method" },
   { label: "Ghana mobile money", href: "/docs/payments#ghana-example", section: "Payments", keywords: "MTN Telecel AirtelTigo MoMo prompt GHS" },
   { label: "Handling next_action", href: "/docs/payments#next-action", section: "Payments", keywords: "await_prompt redirect submit_otp submit_pin" },

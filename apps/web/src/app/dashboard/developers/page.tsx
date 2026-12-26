@@ -332,7 +332,14 @@ export default function Developers() {
             <CopyButton text="https://primemarketgateway.onrender.com/v1" label="Copy base URL" />
           </div>
           <div className="mt-5 grid gap-2">
-            <a href="/docs" className={`${BTN_GREEN} w-full`}>
+            <a href="/preview" className={`${BTN_GREEN} w-full`}>
+              Live preview — test with your key
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </a>
+            <a href="/docs/integration" className={`${BTN_GHOST} !h-11 w-full`}>
+              Integration guide (OTP first-time flow)
+            </a>
+            <a href="/docs" className={`${BTN_GHOST} !h-11 w-full`}>
               Read the documentation
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </a>

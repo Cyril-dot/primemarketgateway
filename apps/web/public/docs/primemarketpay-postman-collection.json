@@ -11,7 +11,7 @@
   },
   "info": {
     "_postman_id": "5b8f2c41-3a9d-4e77-b2c1-primemarketpay01",
-    "description": "PrimeMarket Pay API v1 — Ghana collections (GHS), Paystack only: mobile money by Paystack direct push, plus card and Ghana bank transfer through Paystack hosted checkout when the admin enables those methods. A method that is not configured refuses plainly — no other gateway is substituted.\n\nLive API base: https://primemarketgateway.onrender.com/v1 — hosted checkout: https://primemarketgateway-murex.vercel.app/checkout/{id}?cs={client_secret} — full reference: download primemarketpay-api-reference.md from Dashboard → Developers, or read https://primemarketgateway-murex.vercel.app/docs.\n\nSet the collection variables before you start: `secret_key` (your sk_live_... or sk_test_... from Dashboard → Developers, issued once your merchant application is approved and your account is active — while it is pending the dashboard, including Developers, is blocked), and after creating an intent, `intent_id` and `client_secret` from the 201 response.\n\nAmounts are integers in minor units: GH₵ 250.00 is 25000. Fees are admin-set rates with defaults — customer fee on top (default 3%), collection fee at settlement (default 1%), withdrawal commission (default 5%), payout platform fee on automatic withdrawals (default 2%). Worked examples are at default rates; your admin-set rate may differ — GET /v1/rates (public, no key) returns the current rates. Webhook deliveries are signed in the x-primemarketpay-signature header.",
+    "description": "PrimeMarket Pay API v1 \u2014 Ghana collections (GHS), Paystack only: mobile money by Paystack direct push, plus card and Ghana bank transfer through Paystack hosted checkout when the admin enables those methods. A method that is not configured refuses plainly \u2014 no other gateway is substituted.\n\nLive API base: https://primemarketgateway.onrender.com/v1 \u2014 hosted checkout: https://primemarketgateway-murex.vercel.app/checkout/{id}?cs={client_secret} \u2014 full reference: download primemarketpay-api-reference.md from Dashboard \u2192 Developers, or read https://primemarketgateway-murex.vercel.app/docs.\n\nSet the collection variables before you start: `secret_key` (your sk_live_... or sk_test_... from Dashboard \u2192 Developers, issued once your merchant application is approved and your account is active \u2014 while it is pending the dashboard, including Developers, is blocked), and after creating an intent, `intent_id` and `client_secret` from the 201 response.\n\nAmounts are integers in minor units: GH\u20b5 250.00 is 25000. Fees are admin-set rates with defaults \u2014 customer fee on top (default 3%), collection fee at settlement (default 1%), withdrawal commission (default 5%), payout platform fee on automatic withdrawals (default 2%). Worked examples are at default rates; your admin-set rate may differ \u2014 GET /v1/rates (public, no key) returns the current rates. Webhook deliveries are signed in the x-primemarketpay-signature header.\n\nINTEGRATION ORDER: 1) Reference data > Check your key (GET /v1/account). 2) Create intent. 3) Checkout > Start MoMo collection. 4) FIRST-TIME OTP: if next_action.type is submit_otp, Paystack texted an SMS code instead of the PIN prompt \u2014 run Validate OTP at checkout with that code (never the MoMo PIN); wrong code = 402 otp_invalid verbatim; accepted = await_prompt, PIN prompt lands. 5) Poll Get checkout intent every 5s / webhook payment_intent.succeeded, credit merchant_amount once keyed on reference. Live preview: https://primemarketgateway-murex.vercel.app/preview \u2014 guide: https://primemarketgateway-murex.vercel.app/docs/integration",
     "name": "PrimeMarket Pay API",
     "schema": "https://schema.getpostman.com/json/collection/v2.1/collection.json"
   },
@@ -19,7 +19,7 @@
     {
       "item": [
         {
-          "name": "Create — Ghana mobile money",
+          "name": "Create \u2014 Ghana mobile money",
           "request": {
             "body": {
               "mode": "raw",
@@ -30,7 +30,7 @@
               },
               "raw": "{\n  \"amount\": 25000,\n  \"currency\": \"GHS\",\n  \"method\": \"mobile_money\",\n  \"network\": \"MTN\",\n  \"customer\": { \"phone\": \"0244123456\", \"email\": \"ama@example.com\" },\n  \"reference\": \"order-4471\",\n  \"description\": \"Order #4471\",\n  \"metadata\": { \"cart_id\": \"c_9912\" }\n}"
             },
-            "description": "Creates a payment intent (201, no prompt sent yet — initiation is deferred). Copy `id` → {{intent_id}} and `client_secret` → {{client_secret}} from the 201 response, then use the Checkout requests: account check → MoMo prompt. Or open `checkout_url` — the ?cs= client secret in it is required. The 201 amount is the total the customer pays (requested plus the customer fee — 3% at the default rate, so 25000 → 25750; rates are admin-set, GET /v1/rates); merchant_amount is the requested figure, credited less the collection fee (default 1%) at settlement. checkout_url is on https://primemarketgateway-murex.vercel.app.",
+            "description": "Creates a payment intent (201, no prompt sent yet \u2014 initiation is deferred). Copy `id` \u2192 {{intent_id}} and `client_secret` \u2192 {{client_secret}} from the 201 response, then use the Checkout requests: account check \u2192 MoMo prompt. Or open `checkout_url` \u2014 the ?cs= client secret in it is required. The 201 amount is the total the customer pays (requested plus the customer fee \u2014 3% at the default rate, so 25000 \u2192 25750; rates are admin-set, GET /v1/rates); merchant_amount is the requested figure, credited less the collection fee (default 1%) at settlement. checkout_url is on https://primemarketgateway-murex.vercel.app.",
             "header": [
               {
                 "key": "Content-Type",
@@ -54,7 +54,7 @@
           }
         },
         {
-          "name": "Create — Ghana card (Paystack hosted, when enabled)",
+          "name": "Create \u2014 Ghana card (Paystack hosted, when enabled)",
           "request": {
             "body": {
               "mode": "raw",
@@ -65,7 +65,7 @@
               },
               "raw": "{\n  \"amount\": 25000,\n  \"currency\": \"GHS\",\n  \"method\": \"card\",\n  \"customer\": {\n    \"email\": \"ama@example.com\"\n  },\n  \"reference\": \"order-4474\",\n  \"return_url\": \"https://yourshop.com/thanks\"\n}"
             },
-            "description": "Ghana card (GHS) through Paystack hosted checkout — opens only when the admin enables card, saves usable Paystack keys, and switches card on; otherwise a plain 503 gateway_unavailable and no other gateway is substituted. customer.email is required. Send the customer to checkout_url, or start the hosted page with POST /v1/checkout/{id}/paystack. Card details are entered only on the secure hosted page.",
+            "description": "Ghana card (GHS) through Paystack hosted checkout \u2014 opens only when the admin enables card, saves usable Paystack keys, and switches card on; otherwise a plain 503 gateway_unavailable and no other gateway is substituted. customer.email is required. Send the customer to checkout_url, or start the hosted page with POST /v1/checkout/{id}/paystack. Card details are entered only on the secure hosted page.",
             "header": [
               {
                 "key": "Content-Type",
@@ -137,7 +137,8 @@
               ],
               "raw": "{{base_url}}/payment_intents/{{intent_id}}/validate"
             }
-          }
+          },
+          "description": "FIRST-TIME PAYMENT: when Start MoMo collection answers next_action.type=submit_otp, Paystack sent an SMS code instead of the PIN prompt. Submit that code here (never the MoMo PIN). Wrong code = 402 otp_invalid with provider message verbatim; accepted = processing + await_prompt, then the PIN prompt lands. Repeat submit_otp = fresh code sent."
         }
       ],
       "name": "Payment intents"
@@ -187,7 +188,7 @@
               },
               "raw": "{\n  \"phone\": \"0244123456\",\n  \"network\": \"MTN\"\n}"
             },
-            "description": "Step 2 of the direct MoMo flow: sends the prompt to the customer's phone. network must be MTN, TELECEL or AIRTELTIGO. Returns 201 { status, next_action }. The body may be empty — it then uses the number bound by the account check. 409 already_submitted when a prompt is already waiting: poll instead, never a second prompt.",
+            "description": "Step 2 of the direct MoMo flow: sends the prompt to the customer's phone. network must be MTN, TELECEL or AIRTELTIGO. Returns 201 { status, next_action }. The body may be empty \u2014 it then uses the number bound by the account check. 409 already_submitted when a prompt is already waiting: poll instead, never a second prompt.",
             "header": [
               {
                 "key": "Content-Type",
@@ -253,7 +254,8 @@
               ],
               "raw": "{{base_url}}/checkout/{{intent_id}}/validate?cs={{client_secret}}"
             }
-          }
+          },
+          "description": "FIRST-TIME PAYMENT: when Start MoMo collection answers next_action.type=submit_otp, Paystack sent an SMS code instead of the PIN prompt. Submit that code here (never the MoMo PIN). Wrong code = 402 otp_invalid with provider message verbatim; accepted = processing + await_prompt, then the PIN prompt lands. Repeat submit_otp = fresh code sent."
         },
         {
           "name": "Start hosted card/bank checkout (Paystack)",
@@ -291,7 +293,7 @@
                 }
               ]
             },
-            "description": "Client-secret authenticated. method is card or bank. Opens only when the admin has selected Paystack for that method, saved usable keys, and switched it on — otherwise plain 503 gateway_unavailable, never substituted. Response carries a redirect next_action; send the browser to next_action.url. Card/bank details are entered only on the secure hosted page. Returning is not proof of payment — poll or wait for the webhook.",
+            "description": "Client-secret authenticated. method is card or bank. Opens only when the admin has selected Paystack for that method, saved usable keys, and switched it on \u2014 otherwise plain 503 gateway_unavailable, never substituted. Response carries a redirect next_action; send the browser to next_action.url. Card/bank details are entered only on the secure hosted page. Returning is not proof of payment \u2014 poll or wait for the webhook.",
             "auth": {
               "type": "noauth"
             }
@@ -323,7 +325,7 @@
           }
         },
         {
-          "name": "List banks — Ghana",
+          "name": "List banks \u2014 Ghana",
           "request": {
             "auth": {
               "type": "noauth"
@@ -345,7 +347,7 @@
               ],
               "raw": "{{base_url}}/banks?country=GH"
             },
-            "description": "Public — no key needed. Returns { data: [{ code, name }] }. this is Paystack's Ghana bank list, fetched with the admin-set Paystack keys (keys not saved → plain 503 gateway_unavailable, no other list substituted)."
+            "description": "Public \u2014 no key needed. Returns { data: [{ code, name }] }. this is Paystack's Ghana bank list, fetched with the admin-set Paystack keys (keys not saved \u2192 plain 503 gateway_unavailable, no other list substituted)."
           }
         },
         {
@@ -379,7 +381,7 @@
                 "rates"
               ]
             },
-            "description": "Public — no key needed. Returns the current admin-set fee rates: customer fee on top (default 3%), collection fee at settlement (default 1%), withdrawal commission (default 5%), payout platform fee on automatic withdrawals (default 2%). Worked examples in the docs are at default rates; your admin-set rate may differ — read the live rates here.",
+            "description": "Public \u2014 no key needed. Returns the current admin-set fee rates: customer fee on top (default 3%), collection fee at settlement (default 1%), withdrawal commission (default 5%), payout platform fee on automatic withdrawals (default 2%). Worked examples in the docs are at default rates; your admin-set rate may differ \u2014 read the live rates here.",
             "auth": {
               "type": "noauth"
             }
@@ -402,7 +404,7 @@
               },
               "raw": "{\n  \"url\": \"https://yourshop.com/hooks/primemarketpay\",\n  \"events\": [\"*\"]\n}"
             },
-            "description": "Secret-key only. Body { url, events }; URL must be HTTPS (http://localhost accepted in test mode only). The 201 response contains the whsec_ signing secret — shown ONCE. Deliveries are signed in the x-primemarketpay-signature header (t=<unix>,v1=HMAC-SHA256(secret, t + '.' + raw body)), with x-primemarketpay-event-type and x-primemarketpay-delivery-id alongside. Verify before trusting; see the reference for the code sample.",
+            "description": "Secret-key only. Body { url, events }; URL must be HTTPS (http://localhost accepted in test mode only). The 201 response contains the whsec_ signing secret \u2014 shown ONCE. Deliveries are signed in the x-primemarketpay-signature header (t=<unix>,v1=HMAC-SHA256(secret, t + '.' + raw body)), with x-primemarketpay-event-type and x-primemarketpay-delivery-id alongside. Verify before trusting; see the reference for the code sample.",
             "header": [
               {
                 "key": "Content-Type",
@@ -425,7 +427,7 @@
       "name": "Webhooks"
     },
     {
-      "description": "Session-authenticated (cookie), NOT API-key — the same endpoints the dashboard's Settlements page uses. Set {{session_cookie}} from a signed-in browser session. Withdrawals run through the payout account: move money there first (withdrawal commission taken at the move — 5% at the default rate; rates are admin-set, GET /v1/rates), then send it. The send is instant at any amount — no approval lock (owner order, 2026-11-27). There is deliberately no secret-key endpoint that moves money out.",
+      "description": "Session-authenticated (cookie), NOT API-key \u2014 the same endpoints the dashboard's Settlements page uses. Set {{session_cookie}} from a signed-in browser session. Withdrawals run through the payout account: move money there first (withdrawal commission taken at the move \u2014 5% at the default rate; rates are admin-set, GET /v1/rates), then send it. The send is instant at any amount \u2014 no approval lock (owner order, 2026-11-27). There is deliberately no secret-key endpoint that moves money out.",
       "item": [
         {
           "name": "Move to payout account",
@@ -442,7 +444,7 @@
               },
               "raw": "{\n  \"amount_minor\": 100000,\n  \"currency\": \"GHS\"\n}"
             },
-            "description": "Moves money from your balance into your payout account. The withdrawal commission is taken here — 5% at the default rate; rates are admin-set (a per-merchant override can also apply), check GET /v1/rates. 201 returns the move with commission_minor and net_minor.",
+            "description": "Moves money from your balance into your payout account. The withdrawal commission is taken here \u2014 5% at the default rate; rates are admin-set (a per-merchant override can also apply), check GET /v1/rates. 201 returns the move with commission_minor and net_minor.",
             "header": [
               {
                 "key": "Content-Type",
@@ -482,7 +484,7 @@
               },
               "raw": "{\n  \"amount_minor\": 100000,\n  \"currency\": \"GHS\",\n  \"account\": \"0244123456\",\n  \"account_name\": \"Ama Serwaa\",\n  \"network\": \"MTN\"\n}"
             },
-            "description": "Creates a disbursement from the payout account. account_name is required and must match the account. It is sent instantly at any amount — no approval lock (owner order, 2026-11-27). Omit network for a bank destination. The old POST /v1/me/payouts answers 410 withdrawals_replaced.",
+            "description": "Creates a disbursement from the payout account. account_name is required and must match the account. It is sent instantly at any amount \u2014 no approval lock (owner order, 2026-11-27). Omit network for a bank destination. The old POST /v1/me/payouts answers 410 withdrawals_replaced.",
             "header": [
               {
                 "key": "Content-Type",
@@ -569,7 +571,7 @@
       "name": "Payouts (dashboard session)"
     },
     {
-      "description": "Public — no API key. A refund is matched to a succeeded charge by its provider reference and the number it was paid with, so only someone who knows both can ask for one. An admin approves it before any money moves.",
+      "description": "Public \u2014 no API key. A refund is matched to a succeeded charge by its provider reference and the number it was paid with, so only someone who knows both can ask for one. An admin approves it before any money moves.",
       "item": [
         {
           "name": "Request a refund",
@@ -586,7 +588,7 @@
               },
               "raw": "{\n  \"provider_ref\": \"MVN-261126-CF3D0D56\",\n  \"phone\": \"0244123456\",\n  \"reason\": \"Customer requested a refund\"\n}"
             },
-            "description": "201 returns { data: { id, status: \"pending\" } } — copy id → {{refund_id}}. A second request for the same payment returns 200 already_requested: true; no matching succeeded charge returns 404 refund_not_matched. The refund amount is the requested amount — the gross charge amount minus the pinned customer fee.",
+            "description": "201 returns { data: { id, status: \"pending\" } } \u2014 copy id \u2192 {{refund_id}}. A second request for the same payment returns 200 already_requested: true; no matching succeeded charge returns 404 refund_not_matched. The refund amount is the requested amount \u2014 the gross charge amount minus the pinned customer fee.",
             "header": [
               {
                 "key": "Content-Type",

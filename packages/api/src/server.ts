@@ -2266,10 +2266,21 @@ async function validateOtp(
     log,
     recordAttempt: () => {},
   };
-  const result = await (provider as any).validateOtp(handling.providerRef, body.otp, providerCtx);
+  // Parity with the public checkout validate (docs integration
+  // audit 2026-12-26): honour the stored next_action.input kind
+  // (otp | phone | birthday), move the charge to processing on
+  // any post-OTP state, and report the real status — this route
+  // used to always answer requires_action, which bounced
+  // server-side integrators back to the code box forever.
+  const otpInput = (charge.nextAction as { input?: string } | null)?.input;
+  const inputKind = otpInput === 'phone' || otpInput === 'birthday' ? otpInput : 'otp';
+  const result = await (provider as any).validateOtp(handling.providerRef, body.otp, providerCtx, inputKind);
 
   if (!result.ok) {
     return sendError(res, 402, 'otp_invalid', result.error.message);
+  }
+  if (result.value.nextAction?.type !== 'submit_otp') {
+    await cfg.payments.updateChargeStatus(charge.id, 'processing').catch(() => {});
   }
 
   // If validation returns a different providerRef, persist it —
@@ -2298,7 +2309,11 @@ async function validateOtp(
     cfg.payments.updateIntentNextAction(charge.intentId, result.value.nextAction).catch(() => {});
   }
 
-  return send(res, 200, { status: 'requires_action', next_action: result.value.nextAction });
+  return send(res, 200, {
+    status: result.value.nextAction?.type === 'submit_otp' ? 'requires_action' : 'processing',
+    provider_status: result.value.status,
+    next_action: result.value.nextAction,
+  });
 }
 
 async function getCheckoutIntent(req: IncomingMessage, res: ServerResponse, cfg: ApiConfig, publicId: string): Promise<void> {

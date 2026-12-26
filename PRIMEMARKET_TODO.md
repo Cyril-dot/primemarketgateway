@@ -386,3 +386,38 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
 - Redeploy Render backend first (migration 047 auto-runs),
   then Vercel web. Test: collect today → request shows opens
   tomorrow → admin authorizes tomorrow → Paystack sends.
+
+## v18 — API docs integration + live preview (26 Dec 2026)
+- New /docs/integration ordered guide: key test, intent, direct
+  prompt, FIRST-TIME SMS OTP prominent (submit_otp box, validate,
+  PIN prompt, wrong-code verbatim, repeat code), webhook+polling,
+  fee maths GH₵100->103/99, card/bank hosted, Node sample +
+  webhook handler, links/refunds/rates, next-day admin-authorized
+  payouts, errors, go-live checklist. Nav + search wired.
+- New /preview live test UI: merchant key browser-memory only
+  (password field, never stored/logged), Test connection
+  GET /v1/account, amount/phone/network, intent, MoMo prompt,
+  OTP box on submit_otp, PIN waiting, 5s poll, receipt, masked
+  [PM-PREVIEW] step log; card/bank hosted option. Linked from
+  docs guide + dashboard Developers.
+- Docs audit fixes: momo-verify + verify-number documented,
+  submit_pin removed (never emitted), momo_ready/input/hint,
+  currency optional, email required at hosted start not create,
+  description not on prompt, retrieve fields/no-requery,
+  409 narrower, payout future-eligible/advisory name/cap
+  configurable, method_disabled/email_required codes.
+  Reference md + merchant-api.md + Postman synced (integration
+  order + OTP + preview).
+- Backend: merchant POST /v1/payment_intents/{id}/validate now
+  parity with checkout validate (input kind, processing status,
+  provider_status) — was always requires_action.
+- Proof: tests/docs-integration.test.ts follows guide literally
+  (account->intent->prompt submit_otp->wrong/right OTP->poll
+  succeeded->webhook HMAC dedupe). Suite 662: 659 pass, 3
+  skipped, 0 fail. Backend tsc, web tsc, next build pass
+  (/preview + /docs/integration routes). Screenshots
+  primemarket-preview-v18-* + primemarket-docs-v18-* desktop/
+  360/320 overflow 0 (preview API stubbed for OTP state).
+- Redeploy Vercel web (docs+preview) and Render backend
+  (validate parity). Test: /preview paste key, GH₵5, phone,
+  prompt/OTP/PIN, receipt.

@@ -19,6 +19,47 @@ otherwise in writing.
 
 ---
 
+## Integration order — follow exactly
+
+Live preview (runs this flow in your browser with your key):
+https://primemarketgateway-murex.vercel.app/preview
+Full guide: https://primemarketgateway-murex.vercel.app/docs/integration
+
+1. `GET /v1/account` with `Authorization: Bearer sk_live_...` — test the key first.
+2. `POST /v1/payment_intents` (secret key + `Idempotency-Key`) — amount in
+   pesewas, `reference`, `method`, `network`, `customer.phone`. Response:
+   `id`, `client_secret`, `amount` (customer total incl. fee),
+   `merchant_amount` (your requested figure). GH₵100 requested at default
+   rates prompts GH₵103 and credits GH₵99 after collection fee.
+3. Customer confirms, then `POST /v1/checkout/{id}/momo?cs={client_secret}`
+   sends the direct MoMo prompt. Branch on `next_action.type`:
+   `await_prompt` (PIN prompt out), `submit_otp` (Step 4), `redirect`
+   (hosted card/bank), `none`.
+4. **First-time payment OTP — do not skip.** The first time a number pays
+   through Paystack, an SMS code is sent instead of the PIN prompt. Your UI
+   MUST show a code box ("Enter the SMS code — it is not your MoMo PIN"),
+   then `POST /v1/checkout/{id}/validate?cs={client_secret}` with
+   `{ "otp": "123456" }`. Wrong code: `402 otp_invalid`, provider message
+   verbatim, keep the box open. Accepted: `processing` + `await_prompt` —
+   now the PIN prompt lands. A repeat `submit_otp` means a fresh code was
+   sent; show the box again. No code box = code received, no prompt, dead
+   payment. This is the number one integration failure.
+5. Confirm by webhook (`payment_intent.succeeded` / `.failed`, HMAC
+   `x-primemarketpay-signature: t=...,v1=...` over `t.rawBody`, dedupe on
+   `event.id`, credit `merchant_amount` once keyed on `reference`) and/or
+   poll `GET /v1/checkout/{id}?cs={client_secret}` every 5 seconds:
+   `created` / `requires_action` / `processing` = waiting (Paystack
+   "abandoned" while waiting is still pending, never a failure inside the
+   action window), `succeeded` = credit once, `failed` = terminal.
+   The browser returning to `return_url` is never proof of payment.
+
+There are no `/v1/transactions`, `/v1/collections`, `/v1/collect`,
+`/v1/momo` or `/v1/pay` endpoints. Collections are `/v1/payment_intents`
+only. Payouts are next day (today's money opens tomorrow, Africa/Accra)
+and every payout needs admin authorization before transfer.
+
+---
+
 ## Your credentials
 
 You have three. They do different jobs and only one of them is dangerous.
@@ -83,7 +124,7 @@ POST /v1/payment_intents
   "amount": 5000,
   "currency": "GHS",
   "reference": "order-4471",
-  "customer": { "phone": "0244123456", "email": "ama@example.com" },
+  "customer": { "phone": "0244123456", "email": "ama@gmail.com" },
   "method": "mobile_money",
   "network": "MTN",
   "return_url": "https://yourshop.com/orders/4471",
@@ -257,7 +298,7 @@ POST /v1/checkout/{id}/paystack?cs={client_secret}
 ```
 
 ```json
-{ "method": "card", "email": "customer@example.com" }
+{ "method": "card", "email": "customer@gmail.com" }
 ```
 
 `method` is `card` or `bank`. This opens only when the admin has
@@ -268,7 +309,7 @@ to `next_action.url` and the customer enters card or bank details only on
 that secure hosted page. Returning to PrimeMarket Pay is not proof of
 payment — poll the checkout or wait for the webhook, and fulfil only on
 verified `succeeded`. The same applies at intent creation: `method: "card"`
-or `"bank_transfer"` with `currency: "GHS"` (customer email required for
+or `"bank_transfer"` with `currency: "GHS"` (customer email required at hosted-checkout start for
 hosted checkout). NGN payments cannot complete — no Nigeria gateway.
 
 ### Verify a number before prompting
