@@ -2373,7 +2373,7 @@ async function createWebhookEndpoint(
       url,
       secret: secret.plaintext,
       events: body.events ?? ['*'],
-      message: 'Store this secret now — it is shown only once. Use it to verify the X-PrimeMarket Pay-Signature header.',
+      message: 'Store this secret now — it is shown only once. Use it to verify the x-primemarketpay-signature header.',
     });
   } catch (err) {
     return sendError(res, 400, 'endpoint_rejected', String((err as Error).message));

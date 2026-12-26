@@ -86,14 +86,14 @@ export const ONBOARDING = [
   {
     when: "On approval",
     title: "Go live",
-    body: "Live keys and hosted MoMo checkout once approved. Test keys work from the moment you sign up, so integration never waits on us.",
+    body: "Live keys and hosted MoMo checkout once approved. API keys are issued once your application is approved.",
   },
 ];
 
 /**
- * THE FEE MODEL (inherited; rates unconfirmed for PrimeMarket Pay
- * go-live — the 1% collection deduction and 5% withdrawal
- * commission must be confirmed before they are published as final).
+ * THE FEE MODEL (inherited; admin-set rates, defaults 1% collection / 5% withdrawal /
+ * 3% customer / 2% payout platform (migration 044); displays
+ * read GET /v1/rates, this file only carries default examples).
  *
  * Three charges, each taken at its own moment. Deposits carry a
  * 3% fee paid by the CUSTOMER on top of the payment — a GH₵ 100

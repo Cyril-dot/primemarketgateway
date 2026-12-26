@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import { api, ApiError } from "@/lib/api";
+import { usePlatformRates, fmtBps } from "@/lib/rates";
 import { AuthShell } from "@/components/ui/AuthShell";
 import { Mark, MarkGlyph } from "@/components/ui/Mark";
 import { Field } from "@/components/ui/Field";
@@ -192,6 +193,7 @@ function loadDraft(): {
 }
 
 export default function RegisterPage() {
+  const rates = usePlatformRates();
   const still = useReducedMotion();
   const [view, setView] = useState<"probing" | "steps">("probing");
   const [step, setStep] = useState(1);
@@ -408,7 +410,7 @@ export default function RegisterPage() {
       expected_monthly_volume_minor: data.volume
         ? Math.round(Number(data.volume) * 100)
         : null,
-      // Withdrawal commission is fixed at 5% for every merchant,
+      // Withdrawal commission is admin-set for every merchant,
       // so no rate is requested — or sent — from registration.
     };
   }
@@ -712,7 +714,7 @@ export default function RegisterPage() {
       }
       sub={
         step === 1
-          ? "One signup for everything — your account and your merchant application, together. Test keys are issued immediately."
+          ? "One signup for everything — your account and your merchant application, together. API keys are issued after approval."
           : step === 2
             ? "This is the merchant application. Short on purpose — we onboard in person and ask directly if we need more."
             : step === 3
@@ -774,8 +776,8 @@ export default function RegisterPage() {
 
               <div className="grid grid-cols-3 gap-2 text-center" aria-label="What you get">
                 {[
-                  { big: "Test keys", small: "from sign-up" },
-                  { big: "1% / 5%", small: "collection / payout" },
+                  { big: "API keys", small: "after approval" },
+                  { big: `${fmtBps(rates.collectionBps)} / ${fmtBps(rates.withdrawalBps)}`, small: "collection / payout" },
                   { big: "MoMo+Card", small: "and bank, one link" },
                 ].map((b) => (
                   <div key={b.big} className="rounded-xl border border-[#DCE5DF] bg-[#F2F8F4] px-2 py-2.5">
@@ -822,11 +824,11 @@ export default function RegisterPage() {
                   Signing up as <span className="text-[#0C1210]">{account.email}</span>
                 </p>
               )}
-              {/* The left panel carries the fixed-5% note on desktop;
+              {/* The left panel carries the withdrawal-rate note on desktop;
                   on mobile it shows here, where the old field was. */}
               <p className="lg:hidden flex items-start gap-2 rounded-xl border border-[#BFE3D2] bg-[#EAF6F0] px-3.5 py-2.5 text-[0.85rem] text-[#052E22] leading-relaxed">
                 <ShieldCheck size={16} weight="bold" className="mt-0.5 shrink-0 text-[#0A7C42]" aria-hidden="true" />
-                Withdrawal commission is fixed at 5% for every merchant — nothing to request.
+                Withdrawal commission is {fmtBps(rates.withdrawalBps)} for every merchant — nothing to request.
               </p>
               <div className="grid gap-5 sm:grid-cols-2">
                 <Field
@@ -1067,7 +1069,7 @@ export default function RegisterPage() {
 
 /**
  * Split layout for the steps view only: brand, the step list and
- * the fixed-5% note on the left; the form on the right. The
+ * the withdrawal-rate note on the left; the form on the right. The
  * probing / fatal views keep AuthShell, unchanged.
  */
 function SplitShell({
@@ -1086,6 +1088,7 @@ function SplitShell({
   onGo: (n: number) => void;
 }) {
   const still = useReducedMotion();
+  const rates = usePlatformRates();
 
   const rise = (delay: number) =>
     still
@@ -1134,7 +1137,7 @@ function SplitShell({
                 <span className="text-[#7BD6A4]">{m.icon}</span>{m.label}
               </span>
             ))}
-            <span className="inline-flex items-center rounded-full bg-[#D92D20] px-3 py-1.5 text-[0.78rem] font-bold text-white">1% collection</span>
+            <span className="inline-flex items-center rounded-full bg-[#D92D20] px-3 py-1.5 text-[0.78rem] font-bold text-white">{fmtBps(rates.collectionBps)} collection</span>
           </div>
         </motion.div>
 
@@ -1153,15 +1156,15 @@ function SplitShell({
 
           <div className="rounded-2xl border border-white/20 bg-white/[0.07] px-4 py-3.5 mt-8">
             <p className="type-label text-[0.8rem] text-white">
-              Withdrawal commission — fixed at 5%
+              Withdrawal commission — {fmtBps(rates.withdrawalBps)}
             </p>
             <p className="text-[0.85rem] text-[#C8D8CE] leading-relaxed mt-1">
-              Every merchant pays the same 5% on withdrawals. There is no rate to request, so the
+              Every merchant pays the same {fmtBps(rates.withdrawalBps)} on withdrawals. There is no rate to request, so the
               form does not ask for one.
             </p>
           </div>
 
-          <p className="type-mono text-[0.7rem] text-[#9DB3A8] mt-8">Test keys issued on signup</p>
+          <p className="type-mono text-[0.7rem] text-[#9DB3A8] mt-8">API keys issued after approval</p>
         </motion.div>
       </aside>
 

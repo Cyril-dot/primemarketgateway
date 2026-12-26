@@ -5,12 +5,13 @@ import type { ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { DeviceMobile, ShieldCheck, CreditCard, Bank, ArrowUpRight, Lock } from "@phosphor-icons/react";
 import { Wordmark, Mark, MarkGlyph } from "@/components/ui/Mark";
+import { usePlatformRates, fmtBps } from "@/lib/rates";
 
 /**
  * Split auth layout (v8): deep-green brand panel + clean form
  * panel. Brand side carries the headline, MoMo/card/bank chips,
  * a labelled demo balance + checkout fragment and the pricing
- * facts (1% collection / 5% withdrawal). Mobile collapses to a
+ * facts (admin-set collection / withdrawal rates, live from /v1/rates). Mobile collapses to a
  * compact deep-green brand band above the form card — true
  * phone sizing, nothing to scroll past. The fragments are
  * generic demos, labelled as such; no real merchant, no
@@ -28,6 +29,7 @@ export function AuthShell({
   aside: { quote: string; name: string; role: string };
 }) {
   const still = useReducedMotion();
+  const rates = usePlatformRates();
 
   const rise = (delay: number) =>
     still
@@ -68,7 +70,7 @@ export function AuthShell({
               <span className="type-display block whitespace-nowrap text-[0.98rem] tracking-tight text-white">PrimeMarket Pay<span aria-hidden="true" className="text-[#D92D20]">.</span></span>
               <span className="eyebrow block whitespace-nowrap text-[#9DB3A8] mt-0.5">MoMo · Card · Bank</span>
             </span>
-            <span className="ml-auto hidden min-[360px]:inline-block shrink-0 rounded-full border border-white/25 bg-white/10 px-2.5 py-1 type-mono text-[0.66rem] text-white">1% / 5%</span>
+            <span className="ml-auto hidden min-[360px]:inline-block shrink-0 rounded-full border border-white/25 bg-white/10 px-2.5 py-1 type-mono text-[0.66rem] text-white">{fmtBps(rates.collectionBps)} / {fmtBps(rates.withdrawalBps)}</span>
           </div>
           <p className="relative type-heading text-[1.12rem] leading-snug text-white mt-4">
             Get paid by MoMo, card and bank — from one checkout.
@@ -94,7 +96,7 @@ export function AuthShell({
           </span>
           <span className="hidden sm:flex items-center gap-1.5">
             <Lock size={13} weight="bold" className="text-[#0A7C42]" aria-hidden="true" />
-            Test keys issued on signup
+            API keys issued after approval
           </span>
         </p>
       </div>
@@ -186,8 +188,8 @@ export function AuthShell({
         <motion.div {...rise(0.28)} className="relative">
           <div className="grid grid-cols-3 gap-3 max-w-[460px]">
             {[
-              { big: "1%", small: "collection fee" },
-              { big: "5%", small: "withdrawal fee" },
+              { big: fmtBps(rates.collectionBps), small: "collection fee" },
+              { big: fmtBps(rates.withdrawalBps), small: "withdrawal fee" },
               { big: "3", small: "ways to get paid" },
             ].map((f) => (
               <div key={f.small} className="rounded-2xl border border-white/15 bg-white/[0.06] px-4 py-3">

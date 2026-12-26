@@ -168,7 +168,7 @@ export function authenticate(input: {
         kind: 'mode_not_available',
         message:
           key.mode === 'live'
-            ? 'Live mode is not enabled yet — your business verification is still in review. Your test keys work now.'
+            ? 'Live mode is not enabled yet — your business verification is still in review.'
             : 'Test mode is not available for this account.',
       },
     };
