@@ -118,7 +118,7 @@ export default function CheckoutPage({
           <span>Never share your PIN on this page. Mobile money is approved on your phone.</span>
         </p>
         <p className="mt-3 text-[0.88rem] text-[#55645C]">
-          Need help? <a href="/docs/payments" className="font-bold text-[#0A7C42] underline underline-offset-2">Payment help</a> · <a href="mailto:support@primemarketpay.com" className="font-bold text-[#0A7C42] underline underline-offset-2">support@primemarketpay.com</a>
+          Need help? <a href="/docs/payments" className="font-bold text-[#0A7C42] underline underline-offset-2">Payment help</a>
         </p>
         <p className="type-mono mt-3 text-[0.68rem] uppercase tracking-[0.12em] text-[#8A978F]">
           Powered by PrimeMarket Pay

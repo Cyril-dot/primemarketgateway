@@ -28,7 +28,7 @@
 import type { RedisQueue, QueueJob } from '@primemarketpay/queue';
 import { QUEUES } from '@primemarketpay/queue';
 import type { PaymentsRepo, LedgerRepo, PaymentStatus, Mode, PayoutRepo, ChargeRow } from '@primemarketpay/db';
-import { calculateFees, resolveSettlementFeeConfig, pinnedSettlementFees, reportedAmountReconciles } from '@primemarketpay/db';
+import { calculateFees, resolveSettlementFeeConfig, pinnedSettlementFees, reportedAmountReconciles, DEFAULT_COLLECTION_FEE_BPS } from '@primemarketpay/db';
 import { collectionSucceeded } from '@primemarketpay/ledger';
 import type { PaymentProvider, ProviderContext, RawCallback } from '@primemarketpay/providers-contract';
 import type { WebhookRepo } from '@primemarketpay/db';
@@ -346,14 +346,16 @@ export class CallbackWorker {
     // the 2026-10-07 fee-model change the platform takes NO commission
     // at settlement (it is charged on withdrawals instead), so the
     // primemarketpay portion is hard-coded to zero and the gateway portion to
-    // GATEWAY_FEE_BPS there — this.deps.feeConfig can no longer put a
+    // the collection rate stamped on the charge at creation (the
+    // admin-set rate, migration 044; 1% default for older charges) —
+    // this.deps.feeConfig can no longer put a
     // platform fee into a settlement. Only the reserve withholding and
     // the fee cap still flow from config/override.
     const fees = charge.primemarketpayFeeMinorPinned != null
-      ? pinnedSettlementFees(charge.amountMinor, charge.primemarketpayFeeMinorPinned)
+      ? pinnedSettlementFees(charge.amountMinor, charge.primemarketpayFeeMinorPinned, charge.collectionFeeBpsPinned ?? DEFAULT_COLLECTION_FEE_BPS)
       : calculateFees(
           charge.amountMinor,
-          resolveSettlementFeeConfig(this.deps.feeConfig, await this.deps.payments.getFeeOverride(charge.merchantId)),
+          resolveSettlementFeeConfig(this.deps.feeConfig, await this.deps.payments.getFeeOverride(charge.merchantId), charge.collectionFeeBpsPinned ?? DEFAULT_COLLECTION_FEE_BPS),
         );
 
     // 6. Move the status. The database refuses illegal transitions.

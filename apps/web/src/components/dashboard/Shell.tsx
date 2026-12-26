@@ -8,7 +8,6 @@ import { LiveMark } from "@/components/dashboard/bits";
 import { CediAvatar, useCediAvatar } from "@/components/dashboard/CediAvatar";
 import { PageTransition } from "@/components/PageTransition";
 import { api, ApiError } from "@/lib/api";
-import { DEMO_ME } from "@/lib/demo";
 
 export interface Me {
   merchant: {
@@ -29,12 +28,11 @@ const MeContext = createContext<Me | null>(null);
 export const useMe = () => useContext(MeContext);
 
 /**
- * Demo mode: true while the dashboard is showing sample data
- * because the backend isn't live. The overview (and only the
- * overview, for now) reads this to serve demo numbers instead
- * of calling the dead API — everything else keeps its own
- * empty/error states. The moment /me answers, demo flips off
- * and the real account takes over.
+ * Demo mode is gone: the backend is live, and falling back to
+ * sample data put the wrong merchant name and a TEST MODE badge
+ * on screen for real (pending) merchants. The context stays —
+ * always false — so dashboard pages reading useDemo() keep
+ * compiling and always take their live path.
  */
 const DemoContext = createContext(false);
 export const useDemo = () => useContext(DemoContext);
@@ -406,18 +404,18 @@ function NavList({
 export function Shell({ children }: { children: React.ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [demo, setDemo] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  /* The account load, retryable. When the backend is not live,
-     /me fails — instead of a dead page, the dashboard falls back
-     to labelled demo data (DEMO_ME) so the overview still reads
-     as a dashboard. A real /me answer always wins: it clears
-     demo mode and the sample numbers disappear. */
+  /* The account load, retryable. Until /me answers, NOTHING of
+     the dashboard renders — no shell, no nav, no children, no
+     mode badge (see the gate below). That is the pending-flash
+     fix: a merchant still awaiting approval used to see the
+     TEST MODE shell (and, on a /me error, demo data under the
+     wrong name) before the redirect to /pending landed. */
   const loadMe = useCallback(() => {
     setError(null);
     api<Me>("/me")
@@ -427,20 +425,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
         // — no merchant yet, card under review, more info needed,
         // rejected — waits on /pending. `me` stays null so no
         // dashboard surface flashes before the redirect lands.
-        // Demo mode (backend unreachable) never reaches here.
+        // Only an active merchant ever reaches the shell below.
         if (!m.merchant || m.merchant.status !== "active") {
+          // `me` stays null, so the loading gate stays up while
+          // the redirect to /pending lands — no dashboard flash.
           router.replace("/pending");
           return;
         }
         setMe(m);
-        setDemo(false);
       })
       .catch((e) => {
         if (e instanceof ApiError && e.status === 401) router.replace("/login");
-        else {
-          setMe(DEMO_ME);
-          setDemo(true);
-        }
+        else setError(e instanceof Error ? e.message : "Could not load your account.");
       });
   }, [router]);
 
@@ -451,7 +447,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   useEffect(() => { setMenuOpen(false); setDrawerOpen(false); }, [pathname]);
 
   const live = me?.merchant?.status === "active";
-  const modeVariant: "live" | "test" = live && !demo ? "live" : "test";
+  const modeVariant: "live" | "test" = live ? "live" : "test";
   /** The merchant's avatar: id-derived, or their shuffled
       override from the account page (see CediAvatar). */
   const { seed: avatarSeed } = useCediAvatar(me?.merchant?.id ?? null);
@@ -468,12 +464,56 @@ export function Shell({ children }: { children: React.ReactNode }) {
     merchantName: me?.merchant?.name,
     merchantId: me?.merchant?.id,
     modeVariant,
-    demo,
+    demo: false,
   };
+
+  /* Approval gate: the shell and its children render only once
+     /me has confirmed an ACTIVE merchant. While that check is
+     in flight — or while a pending merchant is being redirected
+     to /pending — this plain loading screen is all that shows:
+     no merchant name, no TEST MODE badge, no dashboard data. */
+  if (!me) {
+    return (
+      <div className="min-h-[100dvh] bg-[#F4F7F5] text-[#0C1210] flex items-center justify-center px-4">
+        {error ? (
+          <div className="pm-card w-full max-w-[560px] p-6 sm:p-8">
+            <h1 className="font-bold text-[1.3rem] sm:text-[1.5rem] text-[#0C1210] mb-2">
+              Could not load your account
+            </h1>
+            <p className="text-[0.9rem] sm:text-[0.95rem] text-[#5B6B61] mb-2 leading-relaxed">
+              The dashboard could not reach PrimeMarket Pay to confirm your account.
+              Nothing was lost — try again in a moment.
+            </p>
+            <p className="type-mono text-[0.7rem] text-[#7A8A80] mb-6">{error}</p>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <button
+                onClick={loadMe}
+                className="font-semibold inline-flex items-center justify-center px-5 py-2.5 rounded-full bg-[#052E22] text-white hover:bg-[#0A7C42] active:scale-[0.98] transition cursor-pointer"
+              >
+                Try again
+              </button>
+              <Link
+                href="/login"
+                className="font-semibold inline-flex items-center justify-center px-5 py-2.5 rounded-full border border-[#DCE5DF] text-[#0C1210] hover:border-[#0A7C42] transition-colors"
+              >
+                Back to sign in
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <div role="status" aria-label="Loading your dashboard" className="flex flex-col items-center gap-4">
+            <Mark size={48} />
+            <span className="h-6 w-6 animate-spin rounded-full border-[3px] border-[#DCE5DF] border-t-[#0A7C42]" aria-hidden="true" />
+            <p className="text-[0.9rem] font-semibold text-[#5B6B61]">Loading your dashboard…</p>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <MeContext.Provider value={me}>
-    <DemoContext.Provider value={demo}>
+    <DemoContext.Provider value={false}>
       <div className="min-h-[100dvh] bg-[#F4F7F5] text-[#0C1210] pt-[64px] lg:pl-[264px]">
         {/* ── Sidebar (lg and up): fixed deep-green rail, full
             height, logo at the top. The topbar and content sit
@@ -631,51 +671,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        {/* Demo mode: every number on this dashboard is sample
-            data until the backend is live. Said once, up top, in
-            plain words — so nobody mistakes it for real money.
-            The strip renders (invisible) while /me is still
-            resolving, so it appearing in demo mode doesn't shove
-            the page down — that was the dashboard's CLS culprit
-            on mobile (0.124). */}
-        {(demo || me === null) && (
-          <div className="bg-[#FBF3DF] border-b border-[#E8D9A8]" aria-hidden={me === null || undefined}>
-            <div className="px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center gap-x-3 gap-y-2 max-w-[1240px] mx-auto w-full">
-              <span aria-hidden="true" className={`h-2 w-2 rounded-full bg-[#E8A13A] shrink-0 ${me === null ? "invisible" : ""}`} />
-              <p className={`text-[0.84rem] sm:text-[0.87rem] text-[#7A5510] leading-relaxed flex-1 min-w-[200px] ${me === null ? "invisible" : ""}`}>
-                <span className="font-semibold">Demo data</span> — the backend isn&apos;t live yet, so this
-                dashboard is showing sample numbers for Ama&apos;s Mart. No real money here.
-              </p>
-              <button
-                onClick={loadMe}
-                tabIndex={me === null ? -1 : undefined}
-                className={`font-semibold text-[0.8rem] px-4 py-2 rounded-full bg-[#052E22] text-white hover:bg-[#0A7C42] active:scale-[0.98] transition cursor-pointer shrink-0 ${me === null ? "invisible" : ""}`}
-              >
-                Try the real backend
-              </button>
-            </div>
-          </div>
-        )}
-
-        {me?.merchant && me.merchant.status !== "active" && (
-          <div className="bg-[#FBF3DF] border-b border-[#E8D9A8]">
-            <div className="px-4 sm:px-6 lg:px-8 py-3 text-[0.84rem] sm:text-[0.87rem] text-[#7A5510] leading-relaxed max-w-[1240px] mx-auto w-full">
-              {me.merchant.status === "kyb_rejected" ? (
-                <>Verification was not accepted: {me.merchant.rejectReason ?? "no reason recorded"}. Resubmit your documents.</>
-              ) : me.merchant.status === "suspended" ? (
-                <>This account is suspended: {me.merchant.suspendedReason ?? "contact support"}.</>
-              ) : (
-                <>Verification in progress. Test keys work now; live keys are issued on approval.</>
-              )}
-              {(me.merchant.status === "kyb_rejected" || me.merchant.status === "pending_kyb") && (
-                <Link href="/register" className="font-semibold underline ml-2">
-                  {me.merchant.status === "kyb_rejected" ? "Resubmit" : "View application"}
-                </Link>
-              )}
-            </div>
-          </div>
-        )}
-
         {/* Click outside to close the account menu */}
         {menuOpen && (
           <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} aria-hidden />
@@ -683,54 +678,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
         <main className="max-w-[1240px] mx-auto w-full px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-14">
           <PageTransition>
-          {me && !me.merchant && pathname !== "/dashboard" ? (
-            <div className="pm-card max-w-[560px] p-6 sm:p-8">
-              <h1 className="font-bold text-[1.3rem] sm:text-[1.5rem] text-[#0C1210] mb-2">
-                Not available yet
-              </h1>
-              <p className="text-[0.9rem] sm:text-[0.95rem] text-[#5B6B61] mb-6 leading-relaxed">
-                This opens once your business is verified. Applying takes about fifteen minutes and
-                we aim to decide within seven days. Your test keys work throughout.
-              </p>
-              <div className="flex flex-col sm:flex-row gap-3">
-                <Link
-                  href="/register"
-                  className="font-semibold inline-flex items-center justify-center px-5 py-2.5 rounded-full bg-[#052E22] text-white hover:bg-[#0A7C42] transition-colors"
-                >
-                  Become a merchant
-                </Link>
-                <Link
-                  href="/dashboard"
-                  className="font-semibold inline-flex items-center justify-center px-5 py-2.5 rounded-full border border-[#DCE5DF] text-[#0C1210] hover:border-[#0A7C42] transition-colors"
-                >
-                  Back to overview
-                </Link>
-              </div>
-            </div>
-          ) : error ? (
-            /* Backend not live: say so plainly and offer a retry,
-               instead of a raw error banner above skeleton rows
-               that never resolve. Skeletons elsewhere only show
-               while a load is genuinely in flight. */
-            <div className="pm-card max-w-[560px] p-6 sm:p-8">
-              <h1 className="font-bold text-[1.3rem] sm:text-[1.5rem] text-[#0C1210] mb-2">
-                PrimeMarket Pay backend isn&apos;t live yet
-              </h1>
-              <p className="text-[0.9rem] sm:text-[0.95rem] text-[#5B6B61] mb-2 leading-relaxed">
-                This page needs the PrimeMarket Pay backend to load your account, and it isn&apos;t live yet.
-                Nothing was lost — try again once it is.
-              </p>
-              <p className="type-mono text-[0.7rem] text-[#7A8A80] mb-6">{error}</p>
-              <button
-                onClick={loadMe}
-                className="font-semibold inline-flex items-center justify-center px-5 py-2.5 rounded-full bg-[#052E22] text-white hover:bg-[#0A7C42] active:scale-[0.98] transition cursor-pointer"
-              >
-                Try again
-              </button>
-            </div>
-          ) : (
             <>{children}</>
-          )}
           </PageTransition>
         </main>
       </div>

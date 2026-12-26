@@ -58,6 +58,17 @@ export interface ChargeRow {
    * as "compute the fee normally," never as zero.
    */
   primemarketpayFeeMinorPinned: bigint | null;
+  /**
+   * The admin-set collection rate (bps) stamped on the charge at
+   * creation (migration 044), beside the customer-fee pin: settlement
+   * prices the merchant-side deduction at THIS rate, so an admin
+   * rate change never reprices an in-flight charge. Null for charges
+   * created before migration 044 — they were created under the old
+   * hard-coded 1% and settle at exactly that (the default).
+   * Selects read it via to_jsonb(c) so a pre-044 database answers
+   * NULL instead of 42703-ing every charge lookup.
+   */
+  collectionFeeBpsPinned: number | null;
 }
 
 export interface RawCallbackInput {
@@ -135,6 +146,31 @@ export class IllegalStatusTransitionError extends Error {
 export class PaymentsRepo {
   constructor(private readonly sql: NeonQueryFunction<false, false>) {}
 
+  /** Cached once true: migration 044's collection-rate pin column. */
+  private collectionPinColumnSeen = false;
+
+  /**
+   * Whether charges.collection_fee_bps_pinned exists yet (migration
+   * 044). Auto-migrate runs at boot, but its failure is non-fatal —
+   * the server keeps serving — so naming the column unguarded would
+   * 42703 every charge creation on a database the migration has not
+   * reached. Probe instead (same guard as the admin settings
+   * surface); a negative answer is NOT cached, so the first create
+   * after the migration lands starts stamping without a restart.
+   */
+  private async hasCollectionPinColumn(): Promise<boolean> {
+    if (this.collectionPinColumnSeen) return true;
+    try {
+      const probe = (await this.sql`
+        SELECT 1 AS ok FROM information_schema.columns
+        WHERE table_name = 'charges' AND column_name = 'collection_fee_bps_pinned'
+        LIMIT 1
+      `) as unknown as Array<{ ok: number }>;
+      this.collectionPinColumnSeen = probe.length > 0;
+    } catch { /* pre-migration 044 — create without the stamp */ }
+    return this.collectionPinColumnSeen;
+  }
+
   /**
    * Persist the callback body exactly as received, before anything interprets it.
    *
@@ -173,6 +209,7 @@ export class PaymentsRepo {
       SELECT c.id, c.public_id, c.intent_id, c.merchant_id, c.mode,
              c.amount_minor::text AS amount, c.currency, c.status, c.settled_provider_key,
              c.akwapay_fee_minor::text AS primemarketpay_fee_minor_pinned,
+             (to_jsonb(c) ->> 'collection_fee_bps_pinned')::int AS collection_fee_bps_pinned,
              i.public_id AS intent_public_id, i.reference
       FROM provider_attempts pa
       JOIN charges c ON c.id = pa.charge_id
@@ -214,6 +251,7 @@ export class PaymentsRepo {
       SELECT c.id, c.public_id, c.intent_id, c.merchant_id, c.mode,
              c.amount_minor::text AS amount, c.currency, c.status, c.settled_provider_key,
              c.akwapay_fee_minor::text AS primemarketpay_fee_minor_pinned,
+             (to_jsonb(c) ->> 'collection_fee_bps_pinned')::int AS collection_fee_bps_pinned,
              i.public_id AS intent_public_id, i.reference, i.next_action
       FROM charges c
       JOIN payment_intents i ON i.id = c.intent_id
@@ -527,6 +565,15 @@ export class PaymentsRepo {
      * rule via resolveSettlementFeeConfig.
      */
     pinnedPrimeMarketPayFeeMinor?: bigint;
+    /**
+     * The admin-set collection rate (bps) in force at creation
+     * (migration 044). Stamped on the charge beside the customer-fee
+     * pin so settlement deducts at the rate the charge was created
+     * under, even if an admin changes the rate while the prompt is
+     * in flight. Omitted/null = no stamp; settlement then falls back
+     * to the 1% default those charges were created under.
+     */
+    pinnedCollectionFeeBps?: number | null;
   }): Promise<{
     intentId: string;
     chargeId: string;
@@ -565,6 +612,31 @@ export class PaymentsRepo {
                  ${input.providerKey}, ${input.adapterVersion}, 1, 'collection', ${input.providerRef}, 'ok', now())
             `,
           ];
+    // Stamp the collection rate in force at creation (migration
+    // 044) when the column exists; pre-migration the charge is
+    // created exactly as before and settles at the 1% default it
+    // was created under — an admin cannot have changed the rate
+    // before the settings columns exist either.
+    const chargeInsert = (await this.hasCollectionPinColumn())
+      ? sql`
+          INSERT INTO charges
+            (id, public_id, intent_id, merchant_id, mode, amount_minor, currency, status, akwapay_fee_minor, collection_fee_bps_pinned)
+          VALUES
+            (${chargeId}::uuid, ${chargePublicId}, ${intentId}::uuid, ${input.merchantId}::uuid,
+             ${input.mode}::api_mode, ${input.amountMinor.toString()}::bigint, ${input.currency},
+             ${initialStatus}::payment_status,
+             ${input.pinnedPrimeMarketPayFeeMinor != null ? input.pinnedPrimeMarketPayFeeMinor.toString() : null}::bigint,
+             ${input.pinnedCollectionFeeBps ?? null}::int)
+        `
+      : sql`
+          INSERT INTO charges
+            (id, public_id, intent_id, merchant_id, mode, amount_minor, currency, status, akwapay_fee_minor)
+          VALUES
+            (${chargeId}::uuid, ${chargePublicId}, ${intentId}::uuid, ${input.merchantId}::uuid,
+             ${input.mode}::api_mode, ${input.amountMinor.toString()}::bigint, ${input.currency},
+             ${initialStatus}::payment_status,
+             ${input.pinnedPrimeMarketPayFeeMinor != null ? input.pinnedPrimeMarketPayFeeMinor.toString() : null}::bigint)
+        `;
     // No metadata → '{}', NEVER an explicit NULL below: the column is
     // NOT NULL DEFAULT '{}' (migration 004), and an explicit NULL
     // overrides the default. Passing NULL 500d EVERY API-key create
@@ -586,15 +658,7 @@ export class PaymentsRepo {
            ${initialNextActionJson}::jsonb,
            ${clientSecret}, ${input.metadata != null ? JSON.stringify(input.metadata) : '{}'}::jsonb)
       `,
-      sql`
-        INSERT INTO charges
-          (id, public_id, intent_id, merchant_id, mode, amount_minor, currency, status, akwapay_fee_minor)
-        VALUES
-          (${chargeId}::uuid, ${chargePublicId}, ${intentId}::uuid, ${input.merchantId}::uuid,
-           ${input.mode}::api_mode, ${input.amountMinor.toString()}::bigint, ${input.currency},
-           ${initialStatus}::payment_status,
-           ${input.pinnedPrimeMarketPayFeeMinor != null ? input.pinnedPrimeMarketPayFeeMinor.toString() : null}::bigint)
-      `,
+      chargeInsert,
       ...attemptInsert,
     ]);
 
@@ -710,6 +774,7 @@ export class PaymentsRepo {
       SELECT c.id, c.public_id, c.intent_id, c.merchant_id, c.mode,
              c.amount_minor::text AS amount, c.currency, c.status, c.settled_provider_key,
              c.akwapay_fee_minor::text AS primemarketpay_fee_minor_pinned,
+             (to_jsonb(c) ->> 'collection_fee_bps_pinned')::int AS collection_fee_bps_pinned,
              c.poll_attempts, c.created_at,
              i.public_id AS intent_public_id, i.reference,
              pa.provider_key, pa.provider_ref
@@ -809,6 +874,7 @@ export class PaymentsRepo {
       SELECT c.id, c.public_id, c.intent_id, c.merchant_id, c.mode,
              c.amount_minor::text AS amount, c.currency, c.status, c.settled_provider_key,
              c.akwapay_fee_minor::text AS primemarketpay_fee_minor_pinned,
+             (to_jsonb(c) ->> 'collection_fee_bps_pinned')::int AS collection_fee_bps_pinned,
              c.poll_attempts, c.created_at, c.last_polled_at,
              i.public_id AS intent_public_id, i.reference,
              pa.provider_key, pa.provider_ref
@@ -864,6 +930,7 @@ export class PaymentsRepo {
       SELECT c.id, c.public_id, c.intent_id, c.merchant_id, c.mode,
              c.amount_minor::text AS amount, c.currency, c.status, c.settled_provider_key,
              c.akwapay_fee_minor::text AS primemarketpay_fee_minor_pinned,
+             (to_jsonb(c) ->> 'collection_fee_bps_pinned')::int AS collection_fee_bps_pinned,
              c.poll_attempts, c.created_at,
              i.public_id AS intent_public_id, i.reference,
              pa.provider_key, pa.provider_ref
@@ -924,6 +991,7 @@ export class PaymentsRepo {
       SELECT c.id, c.public_id, c.intent_id, c.merchant_id, c.mode,
              c.amount_minor::text AS amount, c.currency, c.status, c.settled_provider_key,
              c.akwapay_fee_minor::text AS primemarketpay_fee_minor_pinned,
+             (to_jsonb(c) ->> 'collection_fee_bps_pinned')::int AS collection_fee_bps_pinned,
              c.poll_attempts, c.created_at,
              i.public_id AS intent_public_id, i.reference,
              pa.provider_key, pa.provider_ref
@@ -1023,6 +1091,8 @@ export class PaymentsRepo {
     const rows = (await this.sql`
       SELECT c.id, c.public_id, c.intent_id, c.merchant_id, c.mode,
              c.amount_minor::text AS amount, c.currency, c.status, c.settled_provider_key,
+             c.akwapay_fee_minor::text AS primemarketpay_fee_minor_pinned,
+             (to_jsonb(c) ->> 'collection_fee_bps_pinned')::int AS collection_fee_bps_pinned,
              i.public_id AS intent_public_id, i.reference
       FROM charges c
       JOIN payment_intents i ON i.id = c.intent_id
@@ -1051,6 +1121,7 @@ function mapCharge(r: Record<string, unknown>): ChargeRow {
     settledProviderKey: (r.settled_provider_key as string) ?? null,
     nextAction: r.next_action ?? null,
     primemarketpayFeeMinorPinned: r.primemarketpay_fee_minor_pinned != null ? BigInt(r.primemarketpay_fee_minor_pinned as string) : null,
+    collectionFeeBpsPinned: r.collection_fee_bps_pinned != null ? Number(r.collection_fee_bps_pinned) : null,
   };
 }
 
@@ -1094,12 +1165,23 @@ function mapCharge(r: Record<string, unknown>): ChargeRow {
  * withdrawal commission 7% -> 5% 2026-11-17 (admin default) and the
  * backend default followed 2026-11-23.
  *
- * Both rates are HARD-CODED here, deliberately not env vars: a rate an
- * operator can change by editing a service's environment is a rate that
- * can change silently under merchants who agreed to something else. The
- * per-merchant lever that DOES exist is the admin-set override
- * (migration 015), and for withdrawals the merchant's own requested rate
- * (migration 019) sits underneath it — see resolveWithdrawalCommissionBps.
+ * UPDATE (owner order, 2026-12-26): the rates are ADMIN-SET variables
+ * now — "the percentage/commission percentage is set by the admin".
+ * They live on platform_settings (migration 044: collection_fee_bps,
+ * withdrawal_commission_bps, customer_fee_bps, payout_platform_fee_bps),
+ * read fresh from the DB at transaction creation / payout move time via
+ * getCommissionRates() in platform-settings.ts, and changed from Admin
+ * → Settings → Fees & commissions. The constants below are only the
+ * DEFAULTS those settings are seeded with (and the fail-soft values
+ * before migration 044 runs) — at the defaults every figure is exactly
+ * what the hard-coded model produced. A rate change applies to NEW
+ * transactions immediately: the customer fee and the collection rate
+ * are stamped on the charge at creation, payout splits are stamped on
+ * the payout/move row, and settled money is never repriced. Still
+ * deliberately not env vars. The per-merchant lever also still exists:
+ * the admin-set override (migration 015), and for withdrawals the
+ * merchant's own requested rate (migration 019) sits underneath it —
+ * see resolveWithdrawalCommissionBps.
  *
  * There is NO reserve withholding (owner decision, 2026-10-07, later
  * the same day): the 5% rolling reserve was removed. The 1% is
@@ -1111,10 +1193,14 @@ function mapCharge(r: Record<string, unknown>): ChargeRow {
  * reserve_released ledger path.
  * ------------------------------------------------------------------ */
 
-/** The merchant-side deposit deduction (1% of the requested amount), taken at settlement when the money comes in. Hard-coded; no longer env-driven. Applies to EVERY charge created after this change — pinned charges via pinnedSettlementFees, legacy unpinned ones via resolveSettlementFeeConfig. Charges created before it keep the rate pinned at their creation. Owner correction 2026-11-17 (3% -> 1%); the code caught up 2026-11-23 — before that the site said 1% while this constant still read 300. */
-export const GATEWAY_FEE_BPS = 100;
-/** Customer-borne deposit fee (3%), added on top of the requested amount at charge creation (owner order 2026-11-27; replaces the 2% set 2026-11-23). Hard-coded, same as every rate here. */
-export const CUSTOMER_FEE_BPS = 300;
+/** DEFAULT merchant-side deposit deduction (1% of the requested amount), taken at settlement when the money comes in. The live rate is the admin-set platform_settings.collection_fee_bps (migration 044), stamped on each charge at creation; this constant is its seed/fail-soft value and the rate pre-044 charges settle at. Owner correction 2026-11-17 (3% -> 1%); the code caught up 2026-11-23 — before that the site said 1% while this constant still read 300. */
+export const DEFAULT_COLLECTION_FEE_BPS = 100;
+/** @deprecated Alias of DEFAULT_COLLECTION_FEE_BPS — the live rate is admin-set; read getCommissionRates(). */
+export const GATEWAY_FEE_BPS = DEFAULT_COLLECTION_FEE_BPS;
+/** DEFAULT customer-borne deposit fee (3%), added on top of the requested amount at charge creation (owner order 2026-11-27; replaces the 2% set 2026-11-23). The live rate is the admin-set platform_settings.customer_fee_bps (migration 044); this is its seed/fail-soft value. */
+export const DEFAULT_CUSTOMER_FEE_BPS = 300;
+/** @deprecated Alias of DEFAULT_CUSTOMER_FEE_BPS — the live rate is admin-set; read getCommissionRates(). */
+export const CUSTOMER_FEE_BPS = DEFAULT_CUSTOMER_FEE_BPS;
 
 /** The largest single deposit the platform accepts: 5,000.00 in the charge currency (500_000 minor units), judged on the REQUESTED amount before the customer fee is grossed on top (owner decision, 2026-10-15). Anything above is refused at intent creation on every path (API, checkout, payment links). Hard-coded, same as every limit here. */
 export const MAX_DEPOSIT_MINOR = 500_000;
@@ -1127,8 +1213,11 @@ export const MAX_DEPOSIT_MINOR = 500_000;
  * deduction from the grossed amount: (requested + fee) − pinned fee
  * − 1% of requested = 99% of requested credited.
  */
-export function customerFeeMinor(requestedMinor: bigint): bigint {
-  return (requestedMinor * BigInt(CUSTOMER_FEE_BPS)) / 10_000n;
+export function customerFeeMinor(
+  requestedMinor: bigint,
+  customerFeeBps: number = DEFAULT_CUSTOMER_FEE_BPS,
+): bigint {
+  return (requestedMinor * BigInt(customerFeeBps)) / 10_000n;
 }
 
 /**
@@ -1144,11 +1233,12 @@ export function customerFeeMinor(requestedMinor: bigint): bigint {
 export function pinnedSettlementFees(
   amountMinor: bigint,
   pinnedFeeMinor: bigint,
+  collectionFeeBps: number = DEFAULT_COLLECTION_FEE_BPS,
 ): { primemarketpayMinor: bigint; gatewayMinor: bigint; reserveMinor: bigint } {
   const requestedMinor = amountMinor - pinnedFeeMinor;
   return {
     primemarketpayMinor: pinnedFeeMinor,
-    gatewayMinor: (requestedMinor * BigInt(GATEWAY_FEE_BPS)) / 10_000n,
+    gatewayMinor: (requestedMinor * BigInt(collectionFeeBps)) / 10_000n,
     reserveMinor: 0n,
   };
 }
@@ -1203,7 +1293,7 @@ export function reportedAmountReconciles(
   if (reportedFeeMinor != null && reportedMinor - reportedFeeMinor === grossMinor) return 'gross-plus-fee';
   return null;
 }
-/** Platform commission at withdrawal when neither an admin override nor a merchant request exists. The admin-set per-merchant rate is final. */
+/** DEFAULT platform commission at withdrawal when neither an admin override nor a merchant request exists. The live platform rate is the admin-set platform_settings.withdrawal_commission_bps (migration 044); this is its seed/fail-soft value. The admin-set per-merchant rate is final. */
 export const DEFAULT_WITHDRAWAL_COMMISSION_BPS = 500;
 
 /**
@@ -1260,10 +1350,13 @@ export function resolveFeeConfig(
 /**
  * The fee config a charge actually SETTLES with.
  *
- * This is the one place the hard-coded settlement rates are applied:
- * the platform commission is ZERO (it is charged at withdrawal now, not
- * here) and the gateway portion is GATEWAY_FEE_BPS — whatever a base
- * config or an env var used to say about either rate no longer reaches
+ * This is the one place the settlement rates are applied: the
+ * platform commission is ZERO (it is charged at withdrawal now, not
+ * here) and the gateway portion is the collection rate the charge
+ * was created under — `collectionFeeBps`, stamped on the charge at
+ * creation from the admin-set platform rate (migration 044), or the
+ * 1% default for charges created before the stamp existed. Whatever
+ * a base config or an env var says about either rate never reaches
  * the ledger. The reserve is forced to ZERO (removed by the owner,
  * 2026-10-07 — the 1% is the whole settlement deduction); only the fee
  * cap passes through untouched, as a platform-wide safety ceiling.
@@ -1276,9 +1369,10 @@ export function resolveFeeConfig(
 export function resolveSettlementFeeConfig(
   base: { primemarketpayBps: number; gatewayBps: number; reserveBps: number; capMinor?: bigint | null },
   override: { primemarketpayBps: number | null; reserveBps: number | null } | null,
+  collectionFeeBps: number = DEFAULT_COLLECTION_FEE_BPS,
 ): { primemarketpayBps: number; gatewayBps: number; reserveBps: number; capMinor?: bigint | null } {
   const resolved = resolveFeeConfig(base, override);
-  return { ...resolved, primemarketpayBps: 0, gatewayBps: GATEWAY_FEE_BPS, reserveBps: 0 };
+  return { ...resolved, primemarketpayBps: 0, gatewayBps: collectionFeeBps, reserveBps: 0 };
 }
 
 /**
@@ -1289,7 +1383,11 @@ export function resolveSettlementFeeConfig(
  *      0: an admin who sets 0% means 0%, not "fall through to default".
  *   2. `requestedBps` — what the merchant asked for on their application
  *      (migration 019). A request, honoured unless an admin overrode it.
- *   3. DEFAULT_WITHDRAWAL_COMMISSION_BPS (500 = 5.0%).
+ *   3. `platformBps` — the admin-set platform rate
+ *      (platform_settings.withdrawal_commission_bps, migration 044),
+ *      read fresh at move/queue time. Wins even when it is 0.
+ *   4. DEFAULT_WITHDRAWAL_COMMISSION_BPS (500 = 5.0%) — only when no
+ *      platform rate was supplied (pre-044 / unreadable settings).
  *
  * Every withdrawal path — the manual /v1/me/payouts endpoint and the
  * automated queue — resolves through here, so the rate a merchant is
@@ -1299,8 +1397,9 @@ export function resolveSettlementFeeConfig(
 export function resolveWithdrawalCommissionBps(input: {
   overrideBps?: number | null;
   requestedBps?: number | null;
+  platformBps?: number | null;
 }): number {
-  return input.overrideBps ?? input.requestedBps ?? DEFAULT_WITHDRAWAL_COMMISSION_BPS;
+  return input.overrideBps ?? input.requestedBps ?? input.platformBps ?? DEFAULT_WITHDRAWAL_COMMISSION_BPS;
 }
 
 /**
@@ -1342,15 +1441,17 @@ export function calculateWithdrawalCommission(
 }
 
 /**
- * The platform's cut of every payout: a flat 2% of the gross, taken
- * ALONGSIDE the withdrawal commission (owner decision, 2026-10-15 —
- * the same 2% the merchant bears on collections, applied on the way
- * out too). FORCED: it stacks on top of every commission rate,
- * including an admin override and a 0% rate, and no configuration
- * changes it. The withdrawal cap, where set, caps the commission
- * only — never this fee.
+ * DEFAULT platform cut of every payout: a flat 2% of the gross, taken
+ * ALONGSIDE the withdrawal commission (owner decision, 2026-10-15).
+ * FORCED: it stacks on top of every commission rate, including an
+ * admin override and a 0% rate. The live rate is the admin-set
+ * platform_settings.payout_platform_fee_bps (migration 044); this
+ * constant is its seed/fail-soft value. The withdrawal cap, where
+ * set, caps the commission only — never this fee.
  */
-export const PAYOUT_PLATFORM_FEE_BPS = 200;
+export const DEFAULT_PAYOUT_PLATFORM_FEE_BPS = 200;
+/** @deprecated Alias of DEFAULT_PAYOUT_PLATFORM_FEE_BPS — the live rate is admin-set; read getCommissionRates(). */
+export const PAYOUT_PLATFORM_FEE_BPS = DEFAULT_PAYOUT_PLATFORM_FEE_BPS;
 
 /**
  * The full deduction split for a payout of `grossMinor`: the
@@ -1365,13 +1466,13 @@ export const PAYOUT_PLATFORM_FEE_BPS = 200;
  */
 export function calculatePayoutSplit(
   grossMinor: bigint,
-  cfg: { bps: number; capMinor?: bigint | null },
+  cfg: { bps: number; capMinor?: bigint | null; platformFeeBps?: number },
 ): { commissionMinor: bigint; platformFeeMinor: bigint; totalFeeMinor: bigint; netMinor: bigint } {
   const { commissionMinor } = calculateWithdrawalCommission(grossMinor, {
     bps: cfg.bps,
     capMinor: cfg.capMinor ?? null,
   });
-  const platformFeeMinor = (grossMinor * BigInt(PAYOUT_PLATFORM_FEE_BPS)) / 10_000n;
+  const platformFeeMinor = (grossMinor * BigInt(cfg.platformFeeBps ?? DEFAULT_PAYOUT_PLATFORM_FEE_BPS)) / 10_000n;
   const totalFeeMinor = commissionMinor + platformFeeMinor;
   const netMinor = grossMinor - totalFeeMinor;
   if (netMinor <= 0n) {

@@ -136,11 +136,12 @@ const SECTIONS = [
  *
  * Honesty notes: routing is one active gateway today (Yebeck or
  * BluPay) for mobile-money collections — card and bank have no
- * routing endpoint yet and say so. Platform fee rates (inherited
- * 1% collection / 5% withdrawal, unconfirmed) have no save
- * endpoint yet either; the fields are editable for review but
- * saving is disabled and labelled, never faked. Merchant-level
- * commission IS wired, on the Merchants page.
+ * routing endpoint yet and say so. Platform commission rates are
+ * admin-set here (migration 044): collection, withdrawal, customer
+ * fee and payout platform fee save to /admin/settings/commission
+ * and apply to new transactions immediately; settled money keeps
+ * its stamped fees. Merchant-level commission is wired separately,
+ * on the Merchants page.
  */
 export default function SettingsPage() {
   const [view, setView] = useState<YebeckView | null>(null);
@@ -195,10 +196,16 @@ export default function SettingsPage() {
   const [poEnabled, setPoEnabled] = useState<boolean | null>(null);
   const [platformBusy, setPlatformBusy] = useState<string | null>(null);
 
-  // Inherited fee rates, unconfirmed. Local edit state only —
-  // there is no platform-fee save endpoint yet (see header).
+  // Admin-set commission rates (migration 044), in percent as
+  // typed. Loaded from /admin/settings/commission; the snapshot
+  // is the last saved values, for the dirty check and reset.
   const [collectionFee, setCollectionFee] = useState("1");
   const [withdrawalFee, setWithdrawalFee] = useState("5");
+  const [customerFee, setCustomerFee] = useState("3");
+  const [payoutPlatformFee, setPayoutPlatformFee] = useState("2");
+  const [savedFees, setSavedFees] = useState({ collection: "1", withdrawal: "5", customer: "3", payoutPlatform: "2" });
+  const [feesSaving, setFeesSaving] = useState(false);
+  const [feesNote, setFeesNote] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
   // Auto-sweep (owner order, 2026-11-27): the platform float out
   // of the gateway to an admin wallet at the threshold.
@@ -278,6 +285,25 @@ export default function SettingsPage() {
       })
       .catch(() => {
         setPsView((prev) => prev);
+      });
+    api<{ collection_fee_percent: number; withdrawal_commission_percent: number; customer_fee_percent: number; payout_platform_fee_percent: number }>("/admin/settings/commission")
+      .then((r) => {
+        const fmt = (n: number) => String(Number(n.toFixed(2)));
+        const loaded = {
+          collection: fmt(r.collection_fee_percent),
+          withdrawal: fmt(r.withdrawal_commission_percent),
+          customer: fmt(r.customer_fee_percent),
+          payoutPlatform: fmt(r.payout_platform_fee_percent),
+        };
+        setCollectionFee(loaded.collection);
+        setWithdrawalFee(loaded.withdrawal);
+        setCustomerFee(loaded.customer);
+        setPayoutPlatformFee(loaded.payoutPlatform);
+        setSavedFees(loaded);
+      })
+      .catch(() => {
+        // Demo/default values survive; a live failure leaves the
+        // last known rates on screen rather than guessed ones.
       });
     api<SweepSettingsView>("/admin/settings/sweep")
       .then((r) => {
@@ -654,7 +680,61 @@ export default function SettingsPage() {
   }
 
   const yebeckActive = activeGateway === "yebeck";
-  const feesDirty = collectionFee !== "1" || withdrawalFee !== "5";
+  const feesDirty =
+    collectionFee !== savedFees.collection ||
+    withdrawalFee !== savedFees.withdrawal ||
+    customerFee !== savedFees.customer ||
+    payoutPlatformFee !== savedFees.payoutPlatform;
+
+  async function saveFees() {
+    if (demo) return;
+    setFeesNote(null);
+    const fields: Array<[string, string]> = [
+      ["Collection fee", collectionFee],
+      ["Withdrawal commission", withdrawalFee],
+      ["Customer fee", customerFee],
+      ["Payout platform fee", payoutPlatformFee],
+    ];
+    const bps: Record<string, number> = {};
+    const keys = ["collection_fee_bps", "withdrawal_commission_bps", "customer_fee_bps", "payout_platform_fee_bps"];
+    for (let i = 0; i < fields.length; i++) {
+      const [label, raw] = fields[i];
+      const percent = Number(raw);
+      if (raw.trim() === "" || !Number.isFinite(percent) || percent < 0 || percent > 20) {
+        setFeesNote({ tone: "error", text: `${label} must be a percentage between 0 and 20.` });
+        return;
+      }
+      if (Math.abs(percent * 100 - Math.round(percent * 100)) > 1e-9) {
+        setFeesNote({ tone: "error", text: `${label} can have at most two decimals (e.g. 2.5).` });
+        return;
+      }
+      bps[keys[i]] = Math.round(percent * 100);
+    }
+    setFeesSaving(true);
+    try {
+      const saved = await api<{ collection_fee_percent: number; withdrawal_commission_percent: number; customer_fee_percent: number; payout_platform_fee_percent: number }>(
+        "/admin/settings/commission",
+        { method: "PUT", body: JSON.stringify(bps) },
+      );
+      const fmt = (n: number) => String(Number(n.toFixed(2)));
+      const loaded = {
+        collection: fmt(saved.collection_fee_percent),
+        withdrawal: fmt(saved.withdrawal_commission_percent),
+        customer: fmt(saved.customer_fee_percent),
+        payoutPlatform: fmt(saved.payout_platform_fee_percent),
+      };
+      setCollectionFee(loaded.collection);
+      setWithdrawalFee(loaded.withdrawal);
+      setCustomerFee(loaded.customer);
+      setPayoutPlatformFee(loaded.payoutPlatform);
+      setSavedFees(loaded);
+      setFeesNote({ tone: "ok", text: "Commission rates saved. They apply to new transactions immediately; settled money is unchanged." });
+    } catch (e) {
+      setFeesNote({ tone: "error", text: (e as Error).message });
+    } finally {
+      setFeesSaving(false);
+    }
+  }
 
   return (
     <div className="grid gap-5 sm:gap-6">
@@ -1217,57 +1297,104 @@ export default function SettingsPage() {
             <SectionCard
               id="settings-fees"
               title="Fees & commissions"
-              sub="Inherited platform rates — unconfirmed. Confirm these before go-live; they are what the pricing page currently promises."
-              actions={<Pill tone="warn">Unconfirmed</Pill>}
+              sub="Set by you. A change applies to new transactions immediately; settled money keeps the fees it was stamped with."
             >
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="grid gap-1.5 min-w-0">
                   <span className={labelCls}>Collection fee (%)</span>
                   <input
-                    type="number" min="0" max="100" step="0.05"
+                    type="number" min="0" max="20" step="0.05"
                     value={collectionFee}
                     onChange={(e) => setCollectionFee(e.target.value)}
+                    disabled={demo}
                     className={`${inputCls} type-mono`}
                   />
-                  <span className={hintCls}>Taken from each successful collection (inherited 1%).</span>
+                  <span className={hintCls}>Deducted from the merchant when a payment settles.</span>
                 </label>
                 <label className="grid gap-1.5 min-w-0">
                   <span className={labelCls}>Withdrawal commission (%)</span>
                   <input
-                    type="number" min="0" max="100" step="0.05"
+                    type="number" min="0" max="20" step="0.05"
                     value={withdrawalFee}
                     onChange={(e) => setWithdrawalFee(e.target.value)}
+                    disabled={demo}
                     className={`${inputCls} type-mono`}
                   />
-                  <span className={hintCls}>Kept from each merchant withdrawal (inherited 5%).</span>
+                  <span className={hintCls}>Kept when a merchant moves money to their payout account. A per-merchant rate set on Merchants still wins.</span>
+                </label>
+                <label className="grid gap-1.5 min-w-0">
+                  <span className={labelCls}>Customer fee (%)</span>
+                  <input
+                    type="number" min="0" max="20" step="0.05"
+                    value={customerFee}
+                    onChange={(e) => setCustomerFee(e.target.value)}
+                    disabled={demo}
+                    className={`${inputCls} type-mono`}
+                  />
+                  <span className={hintCls}>Added on top for the customer to pay when a payment is created.</span>
+                </label>
+                <label className="grid gap-1.5 min-w-0">
+                  <span className={labelCls}>Payout platform fee (%)</span>
+                  <input
+                    type="number" min="0" max="20" step="0.05"
+                    value={payoutPlatformFee}
+                    onChange={(e) => setPayoutPlatformFee(e.target.value)}
+                    disabled={demo}
+                    className={`${inputCls} type-mono`}
+                  />
+                  <span className={hintCls}>Extra platform cut stacked on automatic payouts, on top of the withdrawal commission.</span>
                 </label>
               </div>
               <div className="flex gap-2 flex-wrap items-center mt-5">
-                <button type="button" disabled className="type-label inline-flex items-center justify-center gap-2 text-[0.86rem] px-5 py-2.5 rounded-full bg-[#E3EBE5] text-[#7A8A80] cursor-not-allowed whitespace-nowrap" aria-disabled="true">
-                  Save fee rates
+                <button
+                  type="button"
+                  onClick={() => void saveFees()}
+                  disabled={demo || feesSaving || !feesDirty}
+                  className={BTN_PRIMARY}
+                >
+                  {feesSaving ? "Saving…" : "Save fee rates"}
                 </button>
                 {feesDirty && (
                   <button
                     type="button"
                     className={BTN_GHOST}
-                    onClick={() => { setCollectionFee("1"); setWithdrawalFee("5"); }}
+                    onClick={() => {
+                      setCollectionFee(savedFees.collection);
+                      setWithdrawalFee(savedFees.withdrawal);
+                      setCustomerFee(savedFees.customer);
+                      setPayoutPlatformFee(savedFees.payoutPlatform);
+                      setFeesNote(null);
+                    }}
                   >
-                    Reset to inherited rates
+                    Reset to saved rates
                   </button>
                 )}
               </div>
-              <p className="flex items-start gap-2 text-[0.84rem] leading-relaxed text-[#7A5510] bg-[#FBF3DF] border border-[#E8A13A]/55 rounded-2xl px-4 py-3 mt-4">
-                <IconAlert size={16} className="shrink-0 mt-[1px]" />
-                <span>
-                  Platform fee saving isn&apos;t wired to the backend yet, so this save stays disabled
-                  rather than pretending. Per-merchant commission and reserve ARE wired — edit them
-                  from{" "}
-                  <Link href="/admin/merchants" className="font-semibold underline underline-offset-2">
-                    Merchants
-                  </Link>
-                  .
-                </span>
+              {feesNote && (
+                <p
+                  role="status"
+                  className={`flex items-start gap-2 text-[0.87rem] leading-relaxed rounded-2xl px-4 py-3 border mt-4 ${
+                    feesNote.tone === "ok"
+                      ? "bg-[#EAF4EE] border-[#0A7C42]/35 text-[#14532D]"
+                      : "bg-[#FDECEC] border-[#D92D20]/40 text-[#8F1D14]"
+                  }`}
+                >
+                  {feesNote.tone === "ok" ? <IconCheck size={16} className="shrink-0 mt-[1px]" /> : <IconAlert size={16} className="shrink-0 mt-[1px]" />}
+                  <span>{feesNote.text}</span>
+                </p>
+              )}
+              <p className="text-[0.84rem] leading-relaxed text-[#5B6B61] mt-4">
+                Each rate can be 0–20%. Per-merchant commission is separate — edit it from{" "}
+                <Link href="/admin/merchants" className="font-semibold underline underline-offset-2">
+                  Merchants
+                </Link>
+                .
               </p>
+              {demo && (
+                <p className="text-[0.82rem] text-[#7A5510] mt-3">
+                  Demo preview — rates save against the real backend once it answers.
+                </p>
+              )}
             </SectionCard>
 
             {/* ── Platform toggles ────────────────────────────── */}

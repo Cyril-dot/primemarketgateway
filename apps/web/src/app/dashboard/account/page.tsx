@@ -11,6 +11,7 @@ import {
 import { CediAvatar, useCediAvatar } from "@/components/dashboard/CediAvatar";
 import { AccountQr } from "@/components/dashboard/AccountQr";
 import { api, ApiError } from "@/lib/api";
+import { usePlatformRates, fmtBps } from "@/lib/rates";
 import { demoTeam } from "@/lib/demo";
 
 /**
@@ -200,6 +201,7 @@ function Notifications() {
 }
 
 export default function Account() {
+  const rates = usePlatformRates();
   const me = useMe();
   const demo = useDemo();
   const [savedName, setSavedName] = useState<string | null>(null);
@@ -219,8 +221,7 @@ export default function Account() {
         <PageHead eyebrow="Merchant" title="Account" demo={demo} />
         <section className="pm-card p-5 sm:p-6">
           <p className="text-[0.92rem] leading-relaxed text-[#33413A]">
-            Your account page opens once your business is verified. Your test keys work
-            throughout — head to the Developers page to start building.
+            Your account page opens once your business is verified and approved.
           </p>
           <Link href="/dashboard/developers" className={`${BTN_GREEN} mt-4`}>
             Go to Developers <IconArrowRight size={12} />
@@ -453,8 +454,8 @@ export default function Account() {
               </div>
               <dl className="mt-4 divide-y divide-[#EEF3F0]">
                 {[
-                  { dt: "Collection fee", dd: "1% deducted when a payment settles" },
-                  { dt: "Withdrawal commission", dd: "5% on moving to the payout account" },
+                  { dt: "Collection fee", dd: `${fmtBps(rates.collectionBps)} deducted when a payment settles` },
+                  { dt: "Withdrawal commission", dd: `${fmtBps(rates.withdrawalBps)} on moving to the payout account` },
                   {
                     dt: "Settlement window",
                     dd: merchant.settlementDays

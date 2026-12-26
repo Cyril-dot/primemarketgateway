@@ -169,8 +169,8 @@ export interface DemoWebhook {
 export function demoWebhooks(): DemoWebhook[] {
   const daysAgo = (d: number) => new Date(Date.now() - d * DAY_MS).toISOString();
   return [
-    { id: "wh_demo_1", mode: "live", url: "https://amas-mart.example.com/webhooks/primemarketpay", masked: "whsec_••••••••7d3e", events: ["payment.succeeded", "payout.completed"], active: true, createdAt: daysAgo(9), lastDeliveredAt: new Date(Date.now() - 3 * 60 * 60_000).toISOString(), deadCount: 0 },
-    { id: "wh_demo_2", mode: "test", url: "https://hooks.example.com/test", masked: "whsec_••••••••b81c", events: ["payment.succeeded"], active: false, createdAt: daysAgo(20), lastDeliveredAt: null, deadCount: 2 },
+    { id: "wh_demo_1", mode: "live", url: "https://primemarketgateway.onrender.com/demo/webhooks/primemarketpay", masked: "whsec_••••••••7d3e", events: ["payment.succeeded", "payout.completed"], active: true, createdAt: daysAgo(9), lastDeliveredAt: new Date(Date.now() - 3 * 60 * 60_000).toISOString(), deadCount: 0 },
+    { id: "wh_demo_2", mode: "test", url: "https://primemarketgateway.onrender.com/demo/webhooks/test", masked: "whsec_••••••••b81c", events: ["payment.succeeded"], active: false, createdAt: daysAgo(20), lastDeliveredAt: null, deadCount: 2 },
   ];
 }
 

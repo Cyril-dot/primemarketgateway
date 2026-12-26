@@ -5,8 +5,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const apiUrl = process.env.PRIMEMARKETPAY_API_URL ?? 'http://localhost:3000';
-  const publishableKey = process.env.PRIMEMARKETPAY_PUBLISHABLE_KEY; // paste the pk_test_... value into your root .env
+  const apiUrl = process.env.PRIMEMARKETPAY_API_URL ?? 'https://primemarketgateway.onrender.com';
+  const publishableKey = process.env.PRIMEMARKETPAY_PUBLISHABLE_KEY;
 
   const res = await fetch(`${apiUrl}/v1/payment_intents/${id}`, {
     headers: {

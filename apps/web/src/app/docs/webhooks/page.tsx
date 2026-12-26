@@ -37,9 +37,9 @@ export default function Webhooks() {
 
       <H2 id="payload">What arrives</H2>
       <Pre label="What arrives">{`POST https://yourshop.com/hooks/primemarketpay
-X-PrimeMarket Pay-Signature: t=1754049600,v1=5f3c9a...
-X-PrimeMarket Pay-Event-Type: payment_intent.succeeded
-X-PrimeMarket Pay-Delivery-Id: dlv_01HXYZ
+x-primemarketpay-signature: t=1754049600,v1=5f3c9a...
+x-primemarketpay-event-type: payment_intent.succeeded
+x-primemarketpay-delivery-id: dlv_01HXYZ
 Content-Type: application/json
 
 {
@@ -59,15 +59,16 @@ Content-Type: application/json
       <Table
         head={["Header", "Meaning"]}
         rows={[
-          [<Code key="a">X-PrimeMarket Pay-Signature</Code>, <span key="1"><Code>t=&lt;unix seconds&gt;,v1=&lt;hex HMAC-SHA256&gt;</Code> over <Code>{"{t}.{raw body}"}</Code>, keyed with your <Code>whsec_...</Code> secret.</span>],
-          [<Code key="b">X-PrimeMarket Pay-Event-Type</Code>, "The event type, e.g. payment_intent.succeeded. The same value is in the body's type field."],
-          [<Code key="c">X-PrimeMarket Pay-Delivery-Id</Code>, "One delivery attempt's id. The event's own id in the body is what you deduplicate on."],
+          [<Code key="a">x-primemarketpay-signature</Code>, <span key="1"><Code>t=&lt;unix seconds&gt;,v1=&lt;hex HMAC-SHA256&gt;</Code> over <Code>{"{t}.{raw body}"}</Code>, keyed with your <Code>whsec_...</Code> secret.</span>],
+          [<Code key="b">x-primemarketpay-event-type</Code>, "The event type, e.g. payment_intent.succeeded. The same value is in the body's type field."],
+          [<Code key="c">x-primemarketpay-delivery-id</Code>, "One delivery attempt's id. The event's own id in the body is what you deduplicate on."],
           [<Code key="d">Content-Type</Code>, <Code key="2">application/json</Code>],
         ]}
       />
       <P>
         <Code>data.amount</Code> is the amount you asked for — the figure to settle against.
-        When the customer was charged more than that (the 3% customer fee), the event also
+        When the customer was charged more than that (the customer fee on top — 3% at the
+        default rate; rates are admin-set, see <Code>GET /v1/rates</Code>), the event also
         carries <Code>amount_charged</Code> and <Code>customer_fee</Code> with the grossed
         total and the fee.
       </P>
@@ -192,11 +193,12 @@ await fulfilOrder(event.data.reference);`}</Pre>
         status with <Code>GET /v1/me/payouts</Code> instead.
       </P>
 
-      <Note tone="info" title="Local testing">
-        Gateways and our own webhooks cannot reach <Code>localhost</Code>. Use{" "}
-        <Code>ngrok http 4000</Code> or <Code>cloudflared tunnel</Code> and register the public URL.
-        In test mode we also accept <Code>http://localhost</Code> directly, so you can skip the
-        tunnel for our webhooks, though not for gateway callbacks.
+      <Note tone="info" title="Local testing (local development only)">
+        The live API cannot deliver webhooks to your machine. For local development only,
+        expose your handler with <Code>ngrok http 4000</Code> or{" "}
+        <Code>cloudflared tunnel</Code> and register the public HTTPS URL. A local
+        test-mode server also accepts an <Code>http://localhost</Code> webhook URL
+        directly; live endpoints must be HTTPS.
       </Note>
     </article>
   );

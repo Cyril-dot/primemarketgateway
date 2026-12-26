@@ -710,7 +710,7 @@ export async function handleApplyRoutes(
     return send(res, 200, {
       status: "submitted",
       reviewDueAt: due.toISOString(),
-      message: `Submitted. We aim to decide within ${REVIEW_DAYS} days. Your test keys keep working meanwhile.`,
+      message: `Submitted. We aim to decide within ${REVIEW_DAYS} days. Your dashboard and API keys open once approved.`,
     });
   }
 

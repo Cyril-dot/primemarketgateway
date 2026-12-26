@@ -43,14 +43,14 @@ export default function Auth() {
         tabs={[
           {
             label: "cURL",
-            code: `curl http://localhost:3000/v1/payment_intents/pi_01HXYZ \\
+            code: `curl https://primemarketgateway.onrender.com/v1/payment_intents/pi_01HXYZ \\
   -H "Authorization: Bearer <redacted>"`,
           },
           {
             label: "Node",
             code: `// Server-side only — the secret key never ships to a browser.
 const res = await fetch(
-  "http://localhost:3000/v1/payment_intents/pi_01HXYZ",
+  "https://primemarketgateway.onrender.com/v1/payment_intents/pi_01HXYZ",
   { headers: { Authorization: \`Bearer \${process.env.PRIMEMARKETPAY_SECRET_KEY}\` } },
 );
 const intent = await res.json();`,
@@ -67,14 +67,17 @@ const intent = await res.json();`,
 
       <H2 id="modes">Test and live</H2>
       <P>
-        You can create test keys the moment you sign up, before your business verification
-        clears — Dashboard → Developers → New test key. Everything behaves identically
-        except that no money moves and no prompts reach real handsets. Live keys are only
-        issued once your verification is approved; asking for one before that returns
-        <Code>403 live_not_available</Code>. One honest caveat: the mock rail only loads
-        when the API server boots in test mode — the production server boots live, so
-        test behaviour on the production URL is not the mock. Run a local server in
-        test mode for mock testing and verify production with a real GH₵1 payment.
+        Keys are created at Dashboard → Developers — and the dashboard is for active
+        merchants only. While your merchant application is pending or under review you
+        wait on the pending screen and the dashboard, including Developers, is blocked:
+        test keys do <strong>not</strong> work meanwhile, because you cannot create them
+        there yet. Once your application is approved and your account is active, create
+        your test and live keys from Developers; asking for a live key before approval
+        returns <Code>403 live_not_available</Code>. One honest caveat: the mock rail only
+        loads when an API server boots in test mode — the production API at 
+        <Code>https://primemarketgateway.onrender.com</Code> boots live, so there is no mock behaviour on the live URL.
+        Run a local server in test mode for mock testing (see Testing scenarios) and
+        verify production with a real GH₵1 payment.
       </P>
       <Pre>{`sk_test_...   test mode — the mock rail, fake money
 sk_live_...   real customers, real cedis`}</Pre>
@@ -86,7 +89,7 @@ sk_live_...   real customers, real cedis`}</Pre>
       <H2 id="idempotency">Idempotency</H2>
       <Endpoint method="POST" path="/v1/payment_intents" auth="Secret key + Idempotency-Key" />
       <P>
-        Every mutating request needs an <Code>Idempotency-Key</Code> header. Send the same key with
+        Creating a payment intent needs an <Code>Idempotency-Key</Code> header. Send the same key with
         the same body and you get the stored response back rather than a second charge.
       </P>
 

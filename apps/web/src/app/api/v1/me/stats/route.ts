@@ -23,7 +23,7 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export const runtime = 'nodejs';
 
-const PRIMEMARKETPAY_API_URL = process.env.PRIMEMARKETPAY_API_URL ?? 'http://localhost:3000';
+const PRIMEMARKETPAY_API_URL = process.env.PRIMEMARKETPAY_API_URL ?? 'https://primemarketgateway.onrender.com';
 
 export async function GET(req: NextRequest) {
   try {

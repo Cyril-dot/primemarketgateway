@@ -7,7 +7,10 @@
  * is charged on PAYOUTS. These tests pin the properties that make
  * the model real rather than aspirational:
  *
- *   1. the hard-coded constants are the owner's rates (300 / 100 / 500);
+ *   1. the seeded defaults are the owner's rates (300 / 100 / 500) —
+ *      since 2026-12-26 the live rates are admin-set on
+ *      platform_settings (migration 044, tests/commission-rates.test.ts)
+ *      and these constants are only their defaults;
  *   2. a pinned charge settles as pin + 1% of the requested amount —
  *      the merchant is credited exactly 99% of the request;
  *   3. settlement cannot be made to take a platform fee by ANY config
@@ -34,12 +37,12 @@ import {
   resolveWithdrawalCommissionBps,
 } from '@primemarketpay/db';
 
-test('the fee constants are the hard-coded rates: 1% per deposit, 5% default withdrawal commission', () => {
+test('the fee defaults are the seeded rates: 1% per deposit, 5% default withdrawal commission', () => {
   assert.equal(GATEWAY_FEE_BPS, 100);
   assert.equal(DEFAULT_WITHDRAWAL_COMMISSION_BPS, 500);
 });
 
-test('the customer fee constant is the hard-coded 3% (owner order 2026-11-27)', () => {
+test('the customer fee default is 3% (owner order 2026-11-27)', () => {
   assert.equal(CUSTOMER_FEE_BPS, 300);
 });
 
@@ -162,7 +165,7 @@ test('withdrawal commission at the default rate: 5% off the way out, nothing at 
   assert.equal(netMinor, 95_000n);
 });
 
-test('payout split: the flat 2% platform fee stacks on the withdrawal commission (owner decision, 2026-10-15)', () => {
+test('payout split: the default flat 2% platform fee stacks on the withdrawal commission (owner decision, 2026-10-15)', () => {
   assert.equal(PAYOUT_PLATFORM_FEE_BPS, 200);
   // The owner's worked example: GHS 880.00 out at the default 5%.
   const split = calculatePayoutSplit(88_000n, { bps: 500 });

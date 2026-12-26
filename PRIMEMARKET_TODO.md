@@ -262,3 +262,34 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
   image build + boot-twice migrate/seed not proven; webhook-sender
   claim + sweep unique index (deploy-overlap double-delivery) still
   open — one instance only. Deploy still his tap.
+
+## v13 — live URLs, docs truth, admin-set commission (26 Dec 2026)
+- Localhost/placeholder sweep: user-facing defaults now live backend
+  https://primemarketgateway.onrender.com + web
+  https://primemarketgateway-murex.vercel.app (env overrides). Invented
+  support@ mailbox removed (no mailer/reset endpoint exists — real
+  contact route still needed from Chuks). Kept local only: CORS dev
+  origins, labelled local mock walkthrough in /docs/testing, camera
+  localhost logic, webhook test-mode localhost acceptance, tests,
+  .env.example.
+- Docs: live base/checkout URLs everywhere incl Postman; webhook
+  headers x-primemarketpay-signature/-event-type/-delivery-id match
+  sender; fees admin-set with defaults; Nigeria not live wording.
+- Banks: GET /v1/banks?country=GH now resolves selected bank gateway
+  (Paystack GET /bank?country=ghana with admin keys) else active Ghana
+  gateway; selected-but-unusable refuses plainly, never substitutes.
+  NG plain 501 not_supported (no Nigeria gateway live).
+- Commission ADMIN-SET (migration 044 platform_settings):
+  collection_fee_bps default 100 (1%), withdrawal_commission_bps
+  500 (5%), customer_fee_bps 300 (3%), payout_platform_fee_bps 200
+  (2%); 0-20% validated, Admin Settings Fees & commissions card saves,
+  GET /v1/rates public, homepage/docs/dashboard display live rates,
+  new txns use new rate, settled keep stamped fees, per-merchant
+  override still wins. Pricing-confirm question closed: defaults
+  1/5, admin changes anytime.
+- Pending merchant: dashboard gate renders only after /me active;
+  pending goes straight /pending, no TEST MODE flash/demo fallback.
+- Verified: backend+web tsc, next build, suite 776 (770 pass, 5
+  skipped, 1 timing flake passed on rerun), screenshots
+  primemarket-docs-v11-* desktop/360/320 overflow 0.
+- Not live until Chuks redeploys Render backend + Vercel web.

@@ -50,6 +50,7 @@ function charge(over: Partial<PollableCharge> = {}): PollableCharge {
     settledProviderKey: null,
     nextAction: null,
     primemarketpayFeeMinorPinned: null,
+    collectionFeeBpsPinned: null,
     providerKey: 'mock',
     providerRef: 'REF-paid-1',
     // Deep in backoff: the normal poller would not touch this charge

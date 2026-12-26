@@ -35,7 +35,7 @@ export default function Errors() {
 }`}</Pre>
 
       <H2 id="payment">Payment failures</H2>
-      <P>These reach you in the webhook when a charge resolves. (On rails that initiate at create, they can also arrive as a 402 on create — the live Yebeck rail defers initiation, so there they only ever arrive through the webhook.)</P>
+      <P>These reach you in the webhook when a charge resolves. (On rails that initiate at create, they can also arrive as a 402 on create — the direct-prompt Ghana rails defer initiation, so there they only ever arrive through the webhook.)</P>
       <Table
         head={["Code", "Cause", "What to tell the customer"]}
         rows={[
@@ -88,7 +88,7 @@ export default function Errors() {
           ["500", <Code key="i3">internal_error</Code>, <span key="3">Something went wrong on our side. The response carries a <Code>request_id</Code> — quote it to support; it matches the same id on the server log line.</span>],
           ["502", <Code key="i4">verification_unavailable</Code>, "Number verification could not run. Try again later — do not send the prompt until verification approves it."],
           ["503", <Code key="i5">yebeck_unavailable</Code>, "Yebeck is not configured, or is not the active gateway."],
-          ["503", <Code key="i6">gateway_unavailable</Code>, "No payment gateway available."],
+          ["503", <Code key="i6">gateway_unavailable</Code>, "The selected gateway is not available — not enabled, keys not saved, or switched off. The message names which; no other gateway is substituted."],
         ]}
       />
 
@@ -99,7 +99,7 @@ export default function Errors() {
           ["400", <Code key="a">unsupported_currency</Code>, "Only GHS and NGN are supported."],
           ["400", <Code key="b">reference_required</Code>, "reference is missing."],
           ["400", <Code key="c">invalid_method</Code>, "method is not one of mobile_money, card, bank_transfer, ussd."],
-          ["400", <Code key="d">invalid_method_for_currency</Code>, "e.g. mobile_money with NGN, or bank_transfer with GHS."],
+          ["400", <Code key="d">invalid_method_for_currency</Code>, "e.g. mobile_money with NGN, or ussd with GHS. (GHS bank_transfer is valid when Paystack is selected for bank.)"],
           ["400", <Code key="e">customer_phone_required</Code>, "mobile_money needs customer.phone."],
           ["400", <Code key="f">bank_code_required</Code>, "ussd needs bank_code."],
           ["400", <Code key="g">invalid_phone</Code>, "Not a valid MoMo number."],
@@ -112,14 +112,19 @@ export default function Errors() {
           ["413", <Code key="n">payload_too_large</Code>, "Body over the limit."],
           ["429", <Code key="o">rate_limited</Code>, "A payment-link public route over its per-IP limit (120/min read, 12/min pay)."],
           ["501", <Code key="p">not_configured</Code>, "The feature is not configured on this deployment."],
-          ["501", <Code key="q">not_supported</Code>, "The active gateway does not support that call."],
+          ["501", <Code key="q">not_supported</Code>, "The selected gateway does not support that call — e.g. GET /v1/banks?country=NG while no Nigeria gateway is live. No other gateway is substituted."],
+          ["501", <Code key="q2">number_verification_unavailable</Code>, "Number verification is not configured for the active gateway."],
+          ["400", <Code key="q3">invalid_body</Code>, "Verify-number body is not valid JSON."],
+          ["400", <Code key="q4">otp_required</Code>, "Validate called without an otp."],
+          ["400", <span key="q5"><Code>url_required</Code> / <Code>https_required</Code></span>, "Webhook endpoint registration without a URL, or with a non-HTTPS URL (http://localhost is accepted in test mode only)."],
+          ["400", <Code key="q7">endpoint_rejected</Code>, "The webhook endpoint could not be registered; the message says why."],
           ["502", <Code key="s">gateway_error</Code>, "The gateway answered with an error."],
           ["400", <Code key="u">amount_too_small</Code>, "Payout move too small to cover the fee."],
           ["400", <Code key="v">insufficient_balance</Code>, "More than the main balance."],
           ["400", <Code key="w">insufficient_payout_balance</Code>, "More than the payout account holds."],
-          ["400", <Code key="w2">insufficient_float</Code>, "The Yebeck float cannot cover the net this admin withdrawal would send. Nothing was sent."],
+          ["400", <Code key="w2">insufficient_float</Code>, "The gateway float cannot cover the net this admin withdrawal would send. Nothing was sent."],
           ["503", <Code key="w3">float_unavailable</Code>, "The Yebeck float balance could not be read. Nothing was sent."],
-          ["503", <Code key="w4">balance_unavailable</Code>, "The live Yebeck balance could not be read. Try again — no figure is shown."],
+          ["503", <Code key="w4">balance_unavailable</Code>, "The active gateway float balance could not be read. Try again — no figure is shown."],
           ["400", <Code key="x">amount_too_large</Code>, "One withdrawal above GH₵10,000."],
           ["400", <Code key="y">destination_required</Code>, "A destination number (and name, on rails that do not verify) is required."],
           ["400", <Code key="z">no_previous_destination</Code>, "use_last_destination with no previous disbursement."],

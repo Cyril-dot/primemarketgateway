@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readCookie, hashToken, MERCHANT_COOKIE, mintApiKey } from "@primemarketpay/identity";
 import type { SessionRepo, IdentityRepo, Vault, DispatchablePayout } from "@primemarketpay/db";
-import { calculatePayoutSplit, PAYOUT_PLATFORM_FEE_BPS, resolveWithdrawalCommissionBps, LedgerRepo, providerSendFeeMinor, sendFeeBpsForProvider, presentPayoutStatus, getPaystackToggles } from "@primemarketpay/db";
+import { calculatePayoutSplit, resolveWithdrawalCommissionBps, getCommissionRates, LedgerRepo, providerSendFeeMinor, sendFeeBpsForProvider, presentPayoutStatus, getPaystackToggles } from "@primemarketpay/db";
 import { payoutAccountMove } from "@primemarketpay/ledger";
 import { handleWebhookEndpointRoutes } from "./me-webhooks.js";
 import { handlePaymentLinkMeRoutes } from "./me-payment-links.js";
@@ -548,7 +548,7 @@ export async function handleMeRoutes(
       return send(res, 403, {
         error: {
           code: "live_not_available",
-          message: "Live keys are issued once your business verification is approved. Your test keys work now.",
+          message: "Keys are issued once your business verification is approved and your account is active.",
         },
       });
     }
@@ -587,11 +587,18 @@ export async function handleMeRoutes(
       ? await deps.resolveDisbursementProviderKey().catch(() => "blupay")
       : "blupay";
     const sendFeeBps = sendFeeBpsForProvider(sendProviderKey);
+    // The admin-set platform rates (migration 044), read fresh so
+    // every dashboard fee line quotes the rate now in force.
+    const rates = await getCommissionRates(deps.sql);
     return send(res, 200, {
       withdrawal_fee_bps: bps,
       withdrawal_fee_percent: bps / 100,
-      platform_fee_bps: PAYOUT_PLATFORM_FEE_BPS,
-      platform_fee_percent: PAYOUT_PLATFORM_FEE_BPS / 100,
+      platform_fee_bps: rates.payoutPlatformFeeBps,
+      platform_fee_percent: rates.payoutPlatformFeeBps / 100,
+      collection_fee_bps: rates.collectionFeeBps,
+      collection_fee_percent: rates.collectionFeeBps / 100,
+      customer_fee_bps: rates.customerFeeBps,
+      customer_fee_percent: rates.customerFeeBps / 100,
       cap_minor: capMinor,
       send_provider: sendProviderKey,
       send_fee_bps: sendFeeBps,
@@ -719,10 +726,11 @@ export async function handleMeRoutes(
 
     // The ONE deduction at the move is the withdrawal COMMISSION
     // at the merchant's resolved rate (admin override > requested
-    // > 5% default) — it comes off the moved amount and is the
-    // figure the merchant sees. (Owner's flow restatement,
-    // 2026-10-15 late evening: deposits carry the 3% on the
-    // customer side at creation; the move carries the 5%; a send
+    // > admin-set platform rate, default 5%) — it comes off the
+    // moved amount and is the figure the merchant sees. (Owner's
+    // flow restatement, 2026-10-15 late evening: deposits carry
+    // the customer fee on the customer side at creation; the move
+    // carries the commission; a send
     // carries nothing.) calculatePayoutSplit still prices the
     // legacy auto-withdrawal queue; the move takes only its
     // commission part. The move row's commission_minor stores
@@ -732,9 +740,11 @@ export async function handleMeRoutes(
     let totalFeeMinor = 0n;
     let netMinor = amount;
     try {
+      const rates = await getCommissionRates(deps.sql);
       const split = calculatePayoutSplit(amount, {
         bps,
         capMinor: process.env.FEE_WITHDRAWAL_CAP_MINOR ? BigInt(process.env.FEE_WITHDRAWAL_CAP_MINOR) : null,
+        platformFeeBps: rates.payoutPlatformFeeBps,
       });
       commissionMinor = split.commissionMinor;
       totalFeeMinor = split.commissionMinor;
@@ -1039,8 +1049,8 @@ export async function handleMeRoutes(
     }
 
     // NO commission deduction at the send (owner decision, 2026-10-15
-    // late evening): the withdrawal commission and the 2% platform
-    // fee were already taken at the MOVE into this account. The only
+    // late evening): the withdrawal commission was already taken
+    // at the MOVE into this account. The only
     // send-time deduction is the provider send fee above, taken out
     // of this amount at dispatch — so the row records the full
     // amount, and the fee lands on it there (net_minor below stays
@@ -1291,7 +1301,8 @@ export async function handleMeRoutes(
  * This merchant's withdrawal commission rate, resolved through the ONE
  * shared order (resolveWithdrawalCommissionBps in @primemarketpay/db):
  * admin override (final) > the rate requested on their application >
- * the 500 bps platform default. FEE_WITHDRAWAL_BPS no longer sets the
+ * the admin-set platform rate (migration 044, default 500 bps).
+ * FEE_WITHDRAWAL_BPS no longer sets the
  * rate. The requested-rate lookup tolerates a pre-migration-019
  * database by treating "column missing" as "never requested".
  */
@@ -1312,7 +1323,10 @@ async function withdrawalCommissionBpsFor(deps: MeDeps, merchantId: string): Pro
     `) as Array<{ requested_commission_bps: number | null }>;
     requestedBps = a?.requested_commission_bps ?? null;
   } catch { /* pre-migration-019 database — no request on file */ }
-  return resolveWithdrawalCommissionBps({ overrideBps, requestedBps });
+  // The admin-set platform rate (migration 044) is the floor of
+  // the order, read fresh at move/quote time.
+  const platformBps = (await getCommissionRates(deps.sql)).withdrawalCommissionBps;
+  return resolveWithdrawalCommissionBps({ overrideBps, requestedBps, platformBps });
 }
 
 function fmt(minor: bigint, currency: string = "GHS"): string {

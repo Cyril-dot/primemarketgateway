@@ -60,7 +60,7 @@ export default function Settlements() {
   const [payouts, setPayouts] = useState<Payout[] | null>(null);
   const [moves, setMoves] = useState<Move[] | null>(null);
   const [feePercent, setFeePercent] = useState(5);
-  const [platformFeePercent, setPlatformFeePercent] = useState(1);
+  const [collectionFeePercent, setCollectionFeePercent] = useState(1);
   // The send fee on the gateway rail disbursements currently ride,
   // in basis points of the amount — quoted by /me/withdrawal-fee for
   // the same rail the API will resolve at send time. 0 on rails
@@ -89,10 +89,10 @@ export default function Settlements() {
 
   // ── Reference data ───────────────────────────────────────────────────────
   useEffect(() => {
-    api<{ withdrawal_fee_percent?: number; platform_fee_percent?: number; send_fee_bps?: number }>("/me/withdrawal-fee")
+    api<{ withdrawal_fee_percent?: number; collection_fee_percent?: number; send_fee_bps?: number }>("/me/withdrawal-fee")
       .then((r) => {
         if (typeof r.withdrawal_fee_percent === "number") setFeePercent(r.withdrawal_fee_percent);
-        if (typeof r.platform_fee_percent === "number") setPlatformFeePercent(r.platform_fee_percent);
+        if (typeof r.collection_fee_percent === "number") setCollectionFeePercent(r.collection_fee_percent);
         if (typeof r.send_fee_bps === "number") setSendFeeBps(r.send_fee_bps);
       })
       .catch(() => {});
@@ -283,7 +283,7 @@ export default function Settlements() {
     ...moves.map((m) => ({
       key: `m-${m.id}`, at: m.created_at, kind: "move" as const,
       amountMinor: String(m.net_minor), currency: m.currency,
-      detail: `${formatMoney(m.amount_minor, m.currency)} moved · ${feePercent}% fee`,
+      detail: `${formatMoney(m.amount_minor, m.currency)} moved · ${m.amount_minor > 0 ? Number(((m.commission_minor * 100) / m.amount_minor).toFixed(2)) : 0}% fee`,
       status: null as string | null, note: null as string | null,
     })),
     ...payouts.map((p) => ({
@@ -557,8 +557,8 @@ export default function Settlements() {
             <ol className="mt-5 grid gap-0">
               {[
                 {
-                  title: `Customer pays — ${platformFeePercent}% collection fee`,
-                  body: `When a payment settles, ${platformFeePercent}% is deducted and the rest lands in your main balance.`,
+                  title: `Customer pays — ${collectionFeePercent}% collection fee`,
+                  body: `When a payment settles, ${collectionFeePercent}% is deducted and the rest lands in your main balance.`,
                   color: "#0A7C42",
                 },
                 {

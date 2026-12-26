@@ -279,7 +279,7 @@ function OnThisPage({ pathname }: { pathname: string }) {
         <div className="mt-7 rounded-2xl border border-[#dce5df] bg-[#f4f8f5] p-4">
           <p className="text-[0.84rem] font-semibold text-[#052E22]">Need your keys?</p>
           <p className="mt-1 text-[0.8rem] leading-relaxed text-[#5b6b60]">
-            Test keys work from sign-up. Live keys follow verification.
+            Keys are issued from Developers once your merchant application is approved. While it is pending, the dashboard is blocked.
           </p>
           <Link
             href="/dashboard/developers"
@@ -449,8 +449,8 @@ export function DocsChrome({ children }: { children: React.ReactNode }) {
 
           <footer className="mt-10 flex flex-wrap items-center gap-x-5 gap-y-2 text-[0.79rem] text-[#7a8a80]">
             <span>
-              PrimeMarket Pay API <code className="type-mono text-[#0A7C42]">/v1</code> · placeholder domain{" "}
-              <code className="type-mono">primemarketpay.example.com</code>
+              PrimeMarket Pay API <code className="type-mono text-[#0A7C42]">/v1</code> · 
+              <code className="type-mono">primemarketgateway.onrender.com</code>
             </span>
             <Link href="/" className="font-semibold text-[#374151] hover:text-[#D92D20]">Home</Link>
             <Link href="/dashboard/developers" className="font-semibold text-[#374151] hover:text-[#D92D20]">Developers</Link>

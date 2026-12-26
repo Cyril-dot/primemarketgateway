@@ -362,9 +362,9 @@ test('session routes reflect a listed frontend origin with credentials; unlisted
   await withApi({}, async (base) => {
     const listed = await fetch(`${base}/v1/auth/logout`, {
       method: 'POST',
-      headers: { accept: 'application/json', origin: 'https://primemarketpay.example.com' },
+      headers: { accept: 'application/json', origin: 'https://primemarketgateway-murex.vercel.app' },
     });
-    assert.equal(listed.headers.get('access-control-allow-origin'), 'https://primemarketpay.example.com');
+    assert.equal(listed.headers.get('access-control-allow-origin'), 'https://primemarketgateway-murex.vercel.app');
     assert.equal(listed.headers.get('access-control-allow-credentials'), 'true');
     assert.match(listed.headers.get('vary') ?? '', /Origin/);
 
@@ -377,7 +377,7 @@ test('session routes reflect a listed frontend origin with credentials; unlisted
 
     // A public route keeps `*` even from a listed origin.
     const pub = await fetch(`${base}/health`, {
-      headers: { origin: 'https://primemarketpay.example.com' },
+      headers: { origin: 'https://primemarketgateway-murex.vercel.app' },
     });
     assert.equal(pub.headers.get('access-control-allow-origin'), '*');
     assert.equal(pub.headers.get('access-control-allow-credentials'), null);
@@ -389,19 +389,19 @@ test('preflight on a session route reflects a listed origin with credentials', a
     const listed = await fetch(`${base}/v1/auth/login`, {
       method: 'OPTIONS',
       headers: {
-        origin: 'https://primemarketpay.example.com',
+        origin: 'https://primemarketgateway-murex.vercel.app',
         'access-control-request-method': 'POST',
         'access-control-request-headers': 'content-type',
       },
     });
     assert.equal(listed.status, 204);
-    assert.equal(listed.headers.get('access-control-allow-origin'), 'https://primemarketpay.example.com');
+    assert.equal(listed.headers.get('access-control-allow-origin'), 'https://primemarketgateway-murex.vercel.app');
     assert.equal(listed.headers.get('access-control-allow-credentials'), 'true');
 
     const pub = await fetch(`${base}/v1/checkout/pi_x`, {
       method: 'OPTIONS',
       headers: {
-        origin: 'https://primemarketpay.example.com',
+        origin: 'https://primemarketgateway-murex.vercel.app',
         'access-control-request-method': 'GET',
       },
     });

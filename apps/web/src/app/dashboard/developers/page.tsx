@@ -20,7 +20,7 @@ const SNIPPETS: Record<string, { label: string; code: string }> = {
   curl: {
     label: "cURL",
     code: `curl \\
-  http://localhost:3000/v1/payment_intents \\
+  https://primemarketgateway.onrender.com/v1/payment_intents \\
   -H "Authorization: Bearer <your secret key>" \\
   -H "Idempotency-Key: $(uuidgen)" \\
   -H "Content-Type: application/json" \\
@@ -35,7 +35,7 @@ const SNIPPETS: Record<string, { label: string; code: string }> = {
   },
   node: {
     label: "Node.js",
-    code: `const res = await fetch("http://localhost:3000/v1/payment_intents", {
+    code: `const res = await fetch("https://primemarketgateway.onrender.com/v1/payment_intents", {
   method: "POST",
   headers: {
     Authorization: \`Bearer \${process.env.PRIMEMARKET_SECRET_KEY}\`,
@@ -58,7 +58,7 @@ const intent = await res.json();`,
     code: `import os, uuid, requests
 
 res = requests.post(
-    "http://localhost:3000/v1/payment_intents",
+    "https://primemarketgateway.onrender.com/v1/payment_intents",
     headers={
         "Authorization": f"Bearer {os.environ['PRIMEMARKET_SECRET_KEY']}",
         "Idempotency-Key": str(uuid.uuid4()),
@@ -171,8 +171,8 @@ export default function Developers() {
 
       <section aria-label="Developer summary" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <KpiCard label="Live keys" accent="#D92D20" value={<span className="pm-num">{keys === null ? "—" : liveKeys}</span>} sub="Active, moving real money" />
-        <KpiCard label="Test keys" accent="#E8A13A" value={<span className="pm-num">{keys === null ? "—" : testKeys}</span>} sub="Active, safe to experiment" />
-        <KpiCard label="Base URL" accent="#052E22" value={<span className="type-mono whitespace-nowrap text-[0.85rem] font-semibold sm:text-[0.95rem]">localhost:3000</span>} sub="Base path /v1 — every call starts here" />
+        <KpiCard label="Test keys" accent="#E8A13A" value={<span className="pm-num">{keys === null ? "—" : testKeys}</span>} sub="Active test-mode keys" />
+        <KpiCard label="Base URL" accent="#052E22" value={<span className="type-mono break-all text-[0.72rem] font-semibold leading-snug sm:text-[0.8rem]">primemarketgateway.onrender.com</span>} sub="Base path /v1 — every call starts here" />
         <KpiCard label="Last key used" accent="#0A7C42" value={<span className="text-[1rem] sm:text-[1.15rem]">{keys === null ? "—" : lastUsed ? timeAgo(lastUsed) : "Never"}</span>} sub={lastUsed ? new Date(lastUsed).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "No API calls yet"} />
       </section>
 
@@ -220,7 +220,7 @@ export default function Developers() {
           <div className="px-5 pb-6 sm:px-6">
             <Empty
               title={modeFilter === "all" ? "No API keys yet" : `No ${modeFilter} keys`}
-              body="Create a test key above and make your first charge in minutes."
+              body="Create a key above and make your first charge in minutes."
             />
           </div>
         )}
@@ -276,7 +276,9 @@ export default function Developers() {
         )}
         {me?.merchant?.status !== "active" && (
           <p className="border-t border-[#EEF3F0] px-5 py-3.5 text-[0.82rem] leading-relaxed text-[#7A5510] sm:px-6">
-            Live keys are issued once your business verification is approved. Test keys work now.
+            Keys are issued once your merchant application is approved and your account is
+            active. While the application is pending, the dashboard — including this page —
+            is blocked.
           </p>
         )}
       </motion.section>
@@ -311,7 +313,7 @@ export default function Developers() {
           <div className="flex flex-wrap items-center gap-3 px-5 py-4 sm:px-6">
             <CopyButton text={SNIPPETS[snippet].code} label="Copy snippet" className="!border-white/25 !bg-transparent text-white hover:!border-white" />
             <p className="min-w-[200px] flex-1 text-[0.8rem] leading-relaxed text-white/60">
-              Swap in your test secret key, run it, approve the MoMo prompt — then watch it land on Payments.
+              Swap in your secret key, run it against the live API, approve the MoMo prompt — then watch it land on Payments.
             </p>
           </div>
         </motion.section>
@@ -325,9 +327,9 @@ export default function Developers() {
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <code className="type-mono break-all rounded-full border border-[#DCE5DF] bg-[#F7FAF8] px-3.5 py-2 text-[0.78rem] text-[#0C1210]">
-              http://localhost:3000/v1
+              https://primemarketgateway.onrender.com/v1
             </code>
-            <CopyButton text="http://localhost:3000/v1" label="Copy base URL" />
+            <CopyButton text="https://primemarketgateway.onrender.com/v1" label="Copy base URL" />
           </div>
           <div className="mt-5 grid gap-2">
             <a href="/docs" className={`${BTN_GREEN} w-full`}>
@@ -344,7 +346,7 @@ export default function Developers() {
           <ul className="mt-5 grid gap-2.5 border-t border-[#EEF3F0] pt-4 text-[0.84rem] leading-relaxed text-[#5B6B61]">
             <li className="flex gap-2.5"><span aria-hidden="true" className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#0A7C42]" />Idempotency-Key on every charge — safe retries, no double debits.</li>
             <li className="flex gap-2.5"><span aria-hidden="true" className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#D92D20]" />Verify webhook signatures before shipping goods.</li>
-            <li className="flex gap-2.5"><span aria-hidden="true" className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#052E22]" />Test mode never moves real money.</li>
+            <li className="flex gap-2.5"><span aria-hidden="true" className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#052E22]" />Live API: https://primemarketgateway.onrender.com/v1 — checkout on https://primemarketgateway-murex.vercel.app.</li>
           </ul>
         </motion.section>
       </div>

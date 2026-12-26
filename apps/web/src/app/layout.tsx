@@ -21,12 +21,11 @@ const DESCRIPTION =
   "PrimeMarket Pay is the payment infrastructure platform for mobile money collections, payment links, payouts and settlements in Ghana — one integration, signed webhooks, a real double-entry ledger.";
 
 /**
- * Placeholder domain until the real one is confirmed: every absolute
- * URL (canonical, Open Graph) resolves against
- * primemarketpay.example.com, the same placeholder the docs use.
+ * Every absolute URL (canonical, Open Graph) resolves against the
+ * live web host.
  */
 export const metadata: Metadata = {
-  metadataBase: new URL("https://primemarketpay.example.com"),
+  metadataBase: new URL("https://primemarketgateway-murex.vercel.app"),
   title: {
     default: TITLE,
     template: "%s — PrimeMarket Pay",

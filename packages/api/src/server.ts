@@ -31,7 +31,7 @@ import { handleApplyRoutes, type ApplyDeps } from './apply.js';
 import { handleOpsRoutes, type OpsDeps } from './ops.js';
 import { handlePaymentLinkRoutes } from './payment-links.js';
 import { handleRefundRoutes, type RefundDeps } from './refunds.js';
-import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, resolveGatewayKey, getMethodGateways, getPaystackToggles } from '@primemarketpay/db';
+import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, resolveGatewayKey, getMethodGateways, getPaystackToggles, getCommissionRates, DEFAULT_COMMISSION_RATES } from '@primemarketpay/db';
 import { FAIL_LIMIT, getInFlightInitiation, getPhoneBlock, normaliseGhPhone, recordInitiationFailure, type PhoneBlockInfo } from './phone-guard.js';
 import { mintWebhookSecret } from '@primemarketpay/identity';
 import type { PaymentProvider, ProviderContext } from '@primemarketpay/providers-contract';
@@ -65,7 +65,7 @@ const YEBECK_LOOKUP_DEADLINE_MS = 2_500;
 /* ------------------------------------------------------------------ *
  * Cross-origin browser calls (2026-11-23).
  *
- * The web UI calls this API straight at its Railway host, not
+ * The web UI calls this API straight at its live host, not
  * through the frontend's same-origin rewrite — so the browser
  * enforces CORS on every call. The session cookie is
  * SameSite=None; Secure in production, which only rides along
@@ -80,7 +80,6 @@ const YEBECK_LOOKUP_DEADLINE_MS = 2_500;
  * team deployment that still serves traffic, and local dev.
  * ------------------------------------------------------------------ */
 const FRONTEND_ORIGINS = new Set([
-  'https://primemarketpay.example.com',
   'https://primemarketgateway-murex.vercel.app',
   'http://localhost:3000',
   'http://localhost:3002',
@@ -198,7 +197,8 @@ export interface ApiConfig {
    * compatibility but no longer prices anything.
    *
    * UPDATE (2026-10-14 fee model): the customer-borne fee is now the
-   * ONLY mode — every charge grosses up by CUSTOMER_FEE_BPS and pins
+   * ONLY mode — every charge grosses up by the admin-set customer
+   * fee (default 3%, migration 044) and pins
    * that fee (see createPaymentIntent). `customerPaysFee` no longer
    * gates anything; the field remains only for host compatibility.
    */
@@ -424,6 +424,50 @@ async function route(
   // Nigerian/Ghanaian bank names and codes), needed by the checkout page
   // BEFORE a payment method is even chosen, so it cannot be gated behind
   // the same client_secret the rest of /v1/checkout/ uses.
+  //
+  // Selected = active, never substituted (same rule as charge routing):
+  // bank codes are rail-specific, so the list must come from the rail
+  // that will actually use them. For GH that is the bank-method gateway
+  // when one is selected (Paystack: its adapter calls Paystack's
+  // GET /bank?country=ghana with the admin-set secret key), else the
+  // active MoMo gateway (Yebeck lists the Ghana banks), else the
+  // configured default when nothing is selected. A selected gateway
+  // that is unregistered or cannot list banks refuses plainly — the
+  // old behaviour read defaultProviderKey unconditionally, which went
+  // stale the moment the admin flipped the gateway toggle after boot
+  // and answered 501 not_supported on the live deployment even with a
+  // bank-capable gateway selected. For NG there is no Nigeria gateway
+  // live: only a registered Flutterwave adapter may answer, anything
+  // else is a plain not_supported rather than a Ghana rail's error.
+  // Public — the admin-set commission rates (migration 044), so the
+  // homepage pricing, dashboards and checkout quote the rate now in
+  // force instead of a hard-coded figure. Rates only, no secrets.
+  // Read fresh per request; fail-soft to the seeded defaults
+  // (1% collection / 5% withdrawal / 3% customer / 2% payout
+  // platform) before the migration runs.
+  if (req.method === 'GET' && path === '/v1/rates') {
+    const sql = (cfg as any).sql;
+    const rates = sql ? await getCommissionRates(sql) : DEFAULT_COMMISSION_RATES;
+    return send(res, 200, {
+      collection_bps: rates.collectionFeeBps,
+      collection_percent: rates.collectionFeeBps / 100,
+      withdrawal_bps: rates.withdrawalCommissionBps,
+      withdrawal_percent: rates.withdrawalCommissionBps / 100,
+      customer_bps: rates.customerFeeBps,
+      customer_percent: rates.customerFeeBps / 100,
+      payout_platform_bps: rates.payoutPlatformFeeBps,
+      payout_platform_percent: rates.payoutPlatformFeeBps / 100,
+      collection_fee_bps: rates.collectionFeeBps,
+      collection_fee_percent: rates.collectionFeeBps / 100,
+      withdrawal_commission_bps: rates.withdrawalCommissionBps,
+      withdrawal_commission_percent: rates.withdrawalCommissionBps / 100,
+      customer_fee_bps: rates.customerFeeBps,
+      customer_fee_percent: rates.customerFeeBps / 100,
+      payout_platform_fee_bps: rates.payoutPlatformFeeBps,
+      payout_platform_fee_percent: rates.payoutPlatformFeeBps / 100,
+    });
+  }
+
   if (req.method === 'GET' && path === '/v1/banks') {
     const country = url.searchParams.get('country');
     if (country !== 'NG' && country !== 'GH') {
@@ -432,9 +476,41 @@ async function route(
     if (!cfg.providers || !cfg.defaultProviderKey) {
       return sendError(res, 501, 'not_configured', 'No payment provider configured.');
     }
-    const provider = cfg.providers.get(cfg.defaultProviderKey);
+    let providerKey: string;
+    if (country === 'NG') {
+      if (!cfg.providers.has('flutterwave')) {
+        return sendError(res, 501, 'not_supported', 'Nigeria bank list is not available: no Nigeria gateway is live on this deployment.');
+      }
+      providerKey = 'flutterwave';
+    } else {
+      const sql = (cfg as any).sql;
+      const methodGateways = sql
+        ? await getMethodGateways(sql).catch(() => ({ cardGateway: null, bankGateway: null }))
+        : { cardGateway: null, bankGateway: null };
+      if (methodGateways.bankGateway === 'paystack') {
+        // Lazy-ensure so keys saved after boot work without reload —
+        // the same pattern charge creation uses. Admin-set keys only;
+        // no keys means a plain refusal, never another gateway's list.
+        if (!cfg.providers.has('paystack')) {
+          await ensurePaystackProvider(
+            { providers: cfg.providers, defaultProviderKey: cfg.defaultProviderKey, summary: [] },
+            { sql, vault: cfg.vault ?? null },
+          ).catch(() => undefined);
+        }
+        if (!cfg.providers.has('paystack')) {
+          return sendError(res, 503, 'gateway_unavailable', 'Paystack is selected for bank payments but its keys are not saved yet. An admin must save them in Settings → Paystack. No other gateway was substituted.');
+        }
+        providerKey = 'paystack';
+      } else {
+        const activeGatewayKey = cfg.resolveActiveGatewayKey
+          ? await cfg.resolveActiveGatewayKey().catch(() => null)
+          : null;
+        providerKey = activeGatewayKey ?? cfg.defaultProviderKey;
+      }
+    }
+    const provider = cfg.providers.get(providerKey);
     if (!provider || !('listBanks' in provider) || typeof provider.listBanks !== 'function') {
-      return sendError(res, 501, 'not_supported', 'Bank list is not available for the active gateway.');
+      return sendError(res, 501, 'not_supported', 'Bank list is not available for the selected gateway. No other gateway was substituted.');
     }
     const result = await provider.listBanks(country, {
       correlationId: `banks-${country}-${Date.now()}`,
@@ -1500,10 +1576,14 @@ async function verifyNumber(
 
   const canonical = normaliseGhPhone(phone) ?? phone;
   const result = await checker({ network, phone: canonical });
-  // The amount the customer will actually pay: requested + the 3%
-  // customer fee, exactly as createPaymentIntent grosses it up — so
-  // the figure the merchant shows here matches the prompt.
-  const feeMinor = amountMinor !== null ? customerFeeMinor(amountMinor) : null;
+  // The amount the customer will actually pay: requested + the
+  // admin-set customer fee (default 3%, migration 044), exactly as
+  // createPaymentIntent grosses it up — so the figure the merchant
+  // shows here matches the prompt.
+  const rates = (cfg as any).sql
+    ? await getCommissionRates((cfg as any).sql)
+    : DEFAULT_COMMISSION_RATES;
+  const feeMinor = amountMinor !== null ? customerFeeMinor(amountMinor, rates.customerFeeBps) : null;
   const totalMinor = amountMinor !== null && feeMinor !== null ? amountMinor + feeMinor : null;
   const amount = {
     requested_minor: amountMinor !== null ? Number(amountMinor) : null,
@@ -1855,7 +1935,7 @@ export async function executeCreateIntent(
               ...(ownIntent && inFlight.intentClientSecret
                 ? {
                     client_secret: inFlight.intentClientSecret,
-                    checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'http://localhost:3002'}/checkout/${inFlight.intentPublicId}?cs=${inFlight.intentClientSecret}`,
+                    checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'https://primemarketgateway-murex.vercel.app'}/checkout/${inFlight.intentPublicId}?cs=${inFlight.intentClientSecret}`,
                   }
                 : {}),
             },
@@ -1913,12 +1993,14 @@ export async function executeCreateIntent(
     const amount = money(BigInt(body.amount!), currency);
     const reference = body.reference!;
 
-    // ── The deposit fee stack (owner-confirmed 2026-11-23) ─────
-    // The customer pays the requested amount PLUS 3% (CUSTOMER_FEE_BPS
-    // in @primemarketpay/db); at settlement a further 1% of the requested
-    // amount is deducted when the money comes in, so the merchant is
-    // credited 99% of the request. (Unpinned legacy charges settle at
-    // the same 1% with no customer layer — see payments-repo.)
+    // ── The deposit fee stack (owner-confirmed 2026-11-23; rates
+    // admin-set since 2026-12-26, migration 044) ─────
+    // The customer pays the requested amount PLUS the customer fee
+    // (default 3%); at settlement the collection fee (default 1%)
+    // of the requested amount is deducted when the money comes in,
+    // so at the defaults the merchant is credited 99% of the
+    // request. (Unpinned legacy charges settle at the 1% default
+    // with no customer layer — see payments-repo.)
     //
     // Mechanics (the platform's original customer-pays-fee design):
     //   - the stored charge/intent amount is the GROSSED amount, so the
@@ -1926,11 +2008,15 @@ export async function executeCreateIntent(
     //     the stored figure exactly, and settlement's gross is the
     //     money that actually moved;
     //   - the customer fee is PINNED on the charge
-    //     (pinnedPrimeMarketPayFeeMinor), and both settlement paths price the
-    //     charge through pinnedSettlementFees: pin plus 1% of the
-    //     requested amount — the merchant receives
-    //     grossed − pin − 1% = 99% of the request, to the pesewa.
-    const customerFee = customerFeeMinor(amount.amount);
+    //     (pinnedPrimeMarketPayFeeMinor) and the collection rate is
+    //     STAMPED beside it (pinnedCollectionFeeBps), both read
+    //     fresh from the admin settings here at creation — an admin
+    //     rate change applies to the next charge, never to this one
+    //     in flight. Both settlement paths price the charge through
+    //     pinnedSettlementFees: pin plus the stamped collection
+    //     rate on the requested amount.
+    const rates = sql ? await getCommissionRates(sql) : DEFAULT_COMMISSION_RATES;
+    const customerFee = customerFeeMinor(amount.amount, rates.customerFeeBps);
     const chargeAmountMinor = amount.amount + customerFee;
     const pinnedPrimeMarketPayFeeMinor: bigint = customerFee;
 
@@ -1965,6 +2051,7 @@ export async function executeCreateIntent(
       adapterVersion: provider.version,
       providerRef,
       pinnedPrimeMarketPayFeeMinor,
+      pinnedCollectionFeeBps: rates.collectionFeeBps,
       metadata: body.metadata,
       // Yebeck deferral (see above): born 'created', no
       // attempt row, no initiation here.
@@ -2000,7 +2087,7 @@ export async function executeCreateIntent(
         // through Yebeck will build on that, and then you cannot change it.
         next_action: null,
         client_secret: created.clientSecret,
-        checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'http://localhost:3002'}/checkout/${created.intentPublicId}?cs=${created.clientSecret}`,
+        checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'https://primemarketgateway-murex.vercel.app'}/checkout/${created.intentPublicId}?cs=${created.clientSecret}`,
         created_at: new Date().toISOString(),
       };
       await cfg.identity.completeIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode, 201, deferredResponse);
@@ -2150,7 +2237,7 @@ export async function executeCreateIntent(
       // through Nalo will build on that, and then you cannot change it.
       next_action: ack.value.nextAction,
       client_secret: created.clientSecret,
-      checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'http://localhost:3002'}/checkout/${created.intentPublicId}?cs=${created.clientSecret}`,
+      checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'https://primemarketgateway-murex.vercel.app'}/checkout/${created.intentPublicId}?cs=${created.clientSecret}`,
       created_at: new Date().toISOString(),
     };
 

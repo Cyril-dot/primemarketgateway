@@ -11,8 +11,10 @@ import { MobileNav } from "@/components/marketing/MobileNav";
  *  all copy, marks and figures here are our own.
  *  No invented volumes, customers, awards or uptime claims —
  *  every preview is labelled DEMO and uses generic names.
- *  Fees use the inherited platform rules (1% collection,
- *  5% withdrawal) — confirm before go-live, see PRIMEMARKET_TODO. */
+ *  Fees are admin-set platform rates, fetched live from the
+ *  backend (GET /v1/rates) at render; the 1% / 5% figures are
+ *  only the labelled starting-rate fallback when it is
+ *  unreachable. */
 
 const wrap = "w-full max-w-[1180px] mx-auto px-5 sm:px-8";
 const DEEP = "#052E22";
@@ -77,11 +79,75 @@ const METHOD_CHIPS: [string, string][] = [
   ["Bank transfer", GREEN],
 ];
 
+/* ── Platform rates (admin-set) ──────────────────────────────
+   Fetched server-side from the live backend so an admin rate
+   change reaches the homepage without a redeploy. Tolerant of
+   field naming (bps or percent, flat or nested) while the
+   endpoint settles; anything unreadable falls back to the
+   starting rates, labelled as such in the pricing section. */
+interface Rates { collectionPct: number; withdrawalPct: number; live: boolean }
+const STARTING_RATES: Rates = { collectionPct: 1, withdrawalPct: 5, live: false };
+
+function pickPct(obj: Record<string, unknown>, bpsNames: string[], pctNames: string[]): number | null {
+  for (const name of bpsNames) {
+    const v = obj[name];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 10_000) return v / 100;
+  }
+  for (const name of pctNames) {
+    const v = obj[name];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100) return v;
+  }
+  // Bare *_rate fields are fractions (0.01 = 1%) when below 1.
+  for (const name of pctNames) {
+    if (!name.endsWith("_percent")) continue;
+    const v = obj[name.replace(/_percent$/, "_rate")];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1) return v * 100;
+  }
+  return null;
+}
+
+async function getRates(): Promise<Rates> {
+  try {
+    const apiBase = process.env.PRIMEMARKETPAY_API_URL ?? "https://primemarketgateway.onrender.com";
+    const res = await fetch(`${apiBase}/v1/rates`, {
+      next: { revalidate: 60 },
+      signal: AbortSignal.timeout(2_500),
+    });
+    if (!res.ok) return STARTING_RATES;
+    const body = (await res.json()) as Record<string, unknown>;
+    const root = (body.rates ?? body.data ?? body) as Record<string, unknown>;
+    const nested = (key: string) =>
+      (typeof root[key] === "object" && root[key] !== null ? (root[key] as Record<string, unknown>) : {});
+    const collectionPct =
+      pickPct(root, ["collection_bps", "collections_bps", "collection_fee_bps", "commission_bps", "collectionBps", "collectionsBps", "commissionBps"],
+              ["collection_percent", "collections_percent", "collection_fee_percent", "collection_rate_percent", "commission_percent", "collectionPercent", "collectionsPercent", "commissionPercent"]) ??
+      pickPct(nested("collections"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]) ??
+      pickPct(nested("collection"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]);
+    const withdrawalPct =
+      pickPct(root, ["withdrawal_bps", "withdrawals_bps", "withdrawal_fee_bps", "payout_bps", "payout_fee_bps", "withdrawalBps", "withdrawalsBps", "payoutBps"],
+              ["withdrawal_percent", "withdrawals_percent", "withdrawal_fee_percent", "withdrawal_rate_percent", "payout_percent", "payout_fee_percent", "withdrawalPercent", "withdrawalsPercent", "payoutPercent"]) ??
+      pickPct(nested("withdrawals"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]) ??
+      pickPct(nested("withdrawal"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]) ??
+      pickPct(nested("payouts"), ["bps", "fee_bps"], ["percent", "fee_percent", "rate_percent"]);
+    if (collectionPct === null || withdrawalPct === null) return STARTING_RATES;
+    return { collectionPct, withdrawalPct, live: true };
+  } catch {
+    return STARTING_RATES;
+  }
+}
+
+const fmtPct = (pct: number) => `${Number(pct.toFixed(2))}%`;
+const fmtCedi = (amount: number) =>
+  `GH₵ ${amount.toLocaleString("en-GH", {
+    minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+
 const FAQS: [string, string][] = [
-  ["How do I start collecting?", "Create an account, complete the short merchant application, and your test keys work straight away. Share a payment link or integrate the API — live collections switch on once your application is approved."],
+  ["How do I start collecting?", "Create an account and complete the short merchant application. Once it is approved, your dashboard and API keys open — share a payment link or integrate the API, and live collections switch on."],
   ["Which payment methods can my customers use?", "Mobile Money (MTN, Telecel, AT), cards and bank transfer from one hosted checkout. Card and bank are enabled per merchant once provider keys are set, so your checkout only ever shows methods that can actually take money."],
   ["When do I get my money?", "Successful collections land in your PrimeMarket Pay balance. You withdraw to mobile money or bank from the dashboard whenever you choose — there is no waiting for a weekly settlement run."],
-  ["What does it cost?", "1% on collections and 5% on withdrawals at the current platform rates, with no monthly fee to start. Collect GH₵1,000 and GH₵990 is credited; withdraw that and GH₵940.50 is paid out. Every deduction is shown before you confirm."],
+  ["What does it cost?", "__COST_ANSWER__"],
   ["Do I need a website?", "No. Payment links and QR codes work on their own — in chat, on social media, or printed at your counter. If you do have a site or app, the API and hosted checkout plug straight in."],
   ["How do I know a payment really succeeded?", "Every payment carries a status in your dashboard, and signed webhooks tell your system the moment money lands. You never have to trust a customer's screenshot again."],
 ];
@@ -98,7 +164,15 @@ const QR_CELLS = Array.from({ length: 121 }, (_, i) => {
   return (x * 7 + y * 13 + x * y * 3) % 5 < 2;
 });
 
-export default function Home() {
+export default async function Home() {
+  const rates = await getRates();
+  const credited = 1000 * (1 - rates.collectionPct / 100);
+  const paidOut = credited * (1 - rates.withdrawalPct / 100);
+  const faqs = FAQS.map(([q, a]): [string, string] =>
+    a === "__COST_ANSWER__"
+      ? [q, `${fmtPct(rates.collectionPct)} on collections and ${fmtPct(rates.withdrawalPct)} on withdrawals at the ${rates.live ? "current" : "starting"} platform rates, with no monthly fee to start. Collect GH₵1,000 and ${fmtCedi(credited)} is credited; withdraw that and ${fmtCedi(paidOut)} is paid out. Every deduction is shown before you confirm.`]
+      : [q, a],
+  );
   return (
     <div className="bg-white overflow-x-clip" style={{ color: INK }}>
       {/* ---------- Announcement ---------- */}
@@ -154,7 +228,7 @@ export default function Home() {
               </Link>
             </div>
             <ul className="mt-7 flex flex-wrap gap-x-6 gap-y-2 text-[0.92rem] font-medium text-slate-600">
-              {["Test keys from sign-up", "Payment links, no code", "Payouts to MoMo or bank"].map((t) => (
+              {["Dashboard and keys on approval", "Payment links, no code", "Payouts to MoMo or bank"].map((t) => (
                 <li key={t} className="inline-flex items-center gap-1.5">
                   <Icon d={I.check} size={15} sw={2.6} /> {t}
                 </li>
@@ -305,8 +379,8 @@ export default function Home() {
           {([
             ["3", "payment methods", "MoMo, card and bank in one checkout"],
             ["1", "balance", "Every collection lands in the same place"],
-            ["1%", "collection fee", "Charged only when a payment succeeds"],
-            ["5%", "withdrawal fee", "Shown in full before you confirm"],
+            [fmtPct(rates.collectionPct), "collection fee", "Charged only when a payment succeeds"],
+            [fmtPct(rates.withdrawalPct), "withdrawal fee", "Shown in full before you confirm"],
           ] as const).map(([big, label, sub], i) => (
             <div key={label} className={`py-8 sm:py-10 pr-4 ${i % 2 === 1 ? "pl-5 border-l border-white/10" : ""} ${i > 1 ? "border-t border-white/10 lg:border-t-0" : ""} ${i === 2 ? "lg:pl-8 lg:border-l lg:border-white/10" : ""} ${i === 3 ? "lg:pl-8" : ""}`}>
               <p className="text-[2.1rem] sm:text-[2.6rem] leading-none font-extrabold tracking-tight">
@@ -322,7 +396,7 @@ export default function Home() {
       <section className={`${wrap} py-14 sm:py-20`}>
         <div className="grid md:grid-cols-3 gap-8 md:gap-6">
           {([
-            ["01", "Create your account", "Sign up, complete the short merchant application, and get test keys immediately."],
+            ["01", "Create your account", "Sign up and complete the short merchant application. Your dashboard opens once it is approved."],
             ["02", "Share a link or add checkout", "Send a payment link in chat, print a QR code, or drop hosted checkout into your site."],
             ["03", "Withdraw when you choose", "Collections build in one balance. Pay out to MoMo or bank from the dashboard."],
           ] as const).map(([n, t, s]) => (
@@ -445,7 +519,7 @@ export default function Home() {
                 <h3 className="mt-4 font-extrabold text-[1.35rem] tracking-tight">Payment links &amp; QR codes</h3>
                 <p className="mt-2 text-slate-600 leading-relaxed max-w-[26rem]">Create a link in the dashboard and share it anywhere — chat, social media, or printed at your counter. No website needed to start collecting today.</p>
                 <div className="mt-5 flex items-center gap-2 rounded-full bg-white border border-slate-200 pl-4 pr-1.5 py-1.5 shadow-sm max-w-[24rem]">
-                  <span className="type-mono text-[0.85rem] font-semibold text-slate-600 truncate">pay.primemarketpay/amas-fabrics</span>
+                  <span className="type-mono text-[0.85rem] font-semibold text-slate-600 truncate">primemarketgateway-murex.vercel.app/pay/amas-fabrics</span>
                   <span className="ml-auto shrink-0 rounded-full text-white text-[0.82rem] font-bold px-3.5 py-2" style={{ background: GREEN }}>Copy</span>
                 </div>
                 <p className="mt-3 text-[0.85rem] text-slate-500">Demo link — yours is created in your dashboard.</p>
@@ -469,19 +543,19 @@ export default function Home() {
             <p className="mt-2 text-emerald-50/75 leading-relaxed text-[0.97rem]">Collections build in your balance. Withdraw to MoMo or bank when it suits your cash flow.</p>
             <div className="mt-auto pt-7">
               <div className="flex flex-wrap items-center gap-2.5 text-[0.88rem] font-semibold">
-                <span className="rounded-xl bg-white/10 px-3 py-2.5 tabular-nums flex-1 min-w-[100px]">Balance<br /><span className="text-[1rem] font-extrabold">GH₵ 990</span></span>
+                <span className="rounded-xl bg-white/10 px-3 py-2.5 tabular-nums flex-1 min-w-[100px]">Balance<br /><span className="text-[1rem] font-extrabold">{fmtCedi(credited)}</span></span>
                 <Icon d={I.arrow} size={18} color="#6CE9A6" sw={2.2} />
-                <span className="rounded-xl bg-white px-3 py-2.5 tabular-nums flex-1 min-w-[100px]" style={{ color: INK }}>MoMo payout<br /><span className="text-[1rem] font-extrabold">GH₵ 940.50</span></span>
+                <span className="rounded-xl bg-white px-3 py-2.5 tabular-nums flex-1 min-w-[100px]" style={{ color: INK }}>MoMo payout<br /><span className="text-[1rem] font-extrabold">{fmtCedi(paidOut)}</span></span>
               </div>
-              <p className="mt-3 text-[0.82rem] text-emerald-50/60">After the 5% withdrawal fee — shown before you confirm.</p>
+              <p className="mt-3 text-[0.82rem] text-emerald-50/60">After the {fmtPct(rates.withdrawalPct)} withdrawal fee — shown before you confirm.</p>
             </div>
           </article>
 
           {/* API keys */}
           <article className="lg:col-span-2 rounded-[1.6rem] border border-slate-200 p-6 sm:p-7">
             <span className="inline-flex w-11 h-11 rounded-2xl items-center justify-center" style={{ background: "#E3F3E9" }}><Icon d={I.key} /></span>
-            <h3 className="mt-4 font-extrabold text-[1.2rem] tracking-tight">API keys, test first</h3>
-            <p className="mt-2 text-slate-600 leading-relaxed text-[0.96rem]">Test keys from sign-up, live keys when you are approved. Roll a key any time from the dashboard.</p>
+            <h3 className="mt-4 font-extrabold text-[1.2rem] tracking-tight">API keys, test and live</h3>
+            <p className="mt-2 text-slate-600 leading-relaxed text-[0.96rem]">Test and live keys open in your dashboard once your merchant application is approved. Roll a key any time.</p>
             <div className="mt-5 space-y-2 type-mono text-[0.8rem]">
               <p className="rounded-xl bg-slate-50 border border-slate-100 px-3.5 py-2.5 flex justify-between gap-2"><span className="truncate">pk_test_••••••••4f2a</span><span className="font-bold shrink-0" style={{ color: GREEN }}>TEST</span></p>
               <p className="rounded-xl bg-slate-50 border border-slate-100 px-3.5 py-2.5 flex justify-between gap-2"><span className="truncate">pk_live_••••••••9c1e</span><span className="font-bold shrink-0" style={{ color: RED }}>LIVE</span></p>
@@ -554,7 +628,7 @@ export default function Home() {
               Create a payment intent, send the customer to PrimeMarket Pay checkout, and listen for the signed webhook. MoMo, card and bank ride the same integration — no separate SDK per network.
             </p>
             <ul className="mt-7 space-y-3">
-              <Check light>Test mode that mirrors live, from sign-up</Check>
+              <Check light>Test mode that mirrors live, once approved</Check>
               <Check light>Signed webhooks for every payment state</Check>
               <Check light>Idempotent requests — safe retries, no double charges</Check>
             </ul>
@@ -563,7 +637,7 @@ export default function Home() {
                 Open developer docs <Icon d={I.arrow} size={17} color={DEEP} sw={2.2} />
               </Link>
               <Link href="/register" className="inline-flex items-center justify-center px-7 py-3.5 rounded-full font-bold border border-white/30 hover:bg-white/10 transition-colors">
-                Get test keys
+                Open an account
               </Link>
             </div>
           </div>
@@ -588,7 +662,7 @@ export default function Home() {
                 {"  "}<span style={{ color: "#9FD8B4" }}>&quot;return_url&quot;</span>{": "}<span style={{ color: "#F5C97B" }}>&quot;https://yourshop.example/thanks&quot;</span>{"\n"}
                 {"}\n\n"}
                 <span className="text-emerald-50/40">{"// → 201 Created"}</span>{"\n"}
-                {"{ "}<span style={{ color: "#9FD8B4" }}>&quot;checkout_url&quot;</span>{": "}<span style={{ color: "#F5C97B" }}>&quot;https://pay.primemarketpay.example/…&quot;</span>{" }"}
+                {"{ "}<span style={{ color: "#9FD8B4" }}>&quot;checkout_url&quot;</span>{": "}<span style={{ color: "#F5C97B" }}>&quot;https://primemarketgateway-murex.vercel.app/checkout/…&quot;</span>{" }"}
               </code></pre>
             </div>
             <div className="mt-4 rounded-[1.4rem] bg-white text-slate-800 border border-white/20 shadow-[0_28px_56px_-24px_rgba(0,0,0,0.55)] p-5 flex items-start gap-4">
@@ -615,7 +689,7 @@ export default function Home() {
             <ul className="mt-7 space-y-3">
               <Check>Payment links and QR codes included</Check>
               <Check>Dashboard, API and webhooks included</Check>
-              <Check>Test mode free, for as long as you need it</Check>
+              <Check>Test mode included once approved</Check>
               <Check>Every fee shown before you confirm — always</Check>
             </ul>
           </div>
@@ -624,19 +698,19 @@ export default function Home() {
             <div className="grid sm:grid-cols-2">
               <div className="p-7 sm:p-8 text-white" style={{ background: DEEP }}>
                 <p className="text-[0.8rem] font-bold tracking-[0.14em] uppercase" style={{ color: "#6CE9A6" }}>Collections</p>
-                <p className="mt-3 text-[3.2rem] leading-none font-extrabold tracking-tight">1%</p>
+                <p className="mt-3 text-[3.2rem] leading-none font-extrabold tracking-tight">{fmtPct(rates.collectionPct)}</p>
                 <p className="mt-3 text-emerald-50/75 leading-relaxed text-[0.95rem]">Per successful payment — MoMo, card or bank. Failed payments cost you nothing.</p>
               </div>
               <div className="p-7 sm:p-8 bg-white">
                 <p className="text-[0.8rem] font-bold tracking-[0.14em] uppercase" style={{ color: RED }}>Withdrawals</p>
-                <p className="mt-3 text-[3.2rem] leading-none font-extrabold tracking-tight">5%</p>
+                <p className="mt-3 text-[3.2rem] leading-none font-extrabold tracking-tight">{fmtPct(rates.withdrawalPct)}</p>
                 <p className="mt-3 text-slate-600 leading-relaxed text-[0.95rem]">When you pay out to MoMo or bank. Leave money in your balance as long as you like.</p>
               </div>
             </div>
             <div className="border-t border-slate-100 p-7 sm:p-8" style={{ background: MINT }}>
               <p className="text-[0.8rem] font-bold tracking-[0.14em] uppercase text-slate-500">Worked example</p>
               <div className="mt-4 grid grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-1.5 sm:gap-3 text-center">
-                {([["You collect", "GH₵ 1,000"], ["Credited", "GH₵ 990"], ["Paid out", "GH₵ 940.50"]] as const).map(([k, v], i) => (
+                {([["You collect", "GH₵ 1,000"], ["Credited", fmtCedi(credited)], ["Paid out", fmtCedi(paidOut)]] as const).map(([k, v], i) => (
                   <Fragment key={k}>
                     {i > 0 && <Icon d={I.arrow} size={16} color="#94A3B8" sw={2.2} />}
                     <div className="rounded-2xl bg-white border border-emerald-900/5 px-1 py-4 min-w-0">
@@ -646,7 +720,12 @@ export default function Home() {
                   </Fragment>
                 ))}
               </div>
-              <p className="mt-4 text-[0.9rem] text-slate-500 leading-relaxed">Collect GH₵1,000, the 1% fee leaves GH₵990 in your balance. Withdraw it all and the 5% fee leaves GH₵940.50 paid out.</p>
+              <p className="mt-4 text-[0.9rem] text-slate-500 leading-relaxed">Collect GH₵1,000, the {fmtPct(rates.collectionPct)} fee leaves {fmtCedi(credited)} in your balance. Withdraw it all and the {fmtPct(rates.withdrawalPct)} fee leaves {fmtCedi(paidOut)} paid out.</p>
+              <p className="mt-2 text-[0.82rem] text-slate-500">
+                {rates.live
+                  ? "Current platform rates."
+                  : "Starting rates shown — your confirmed rates appear before you transact."}
+              </p>
               <Link href="/register" className="mt-6 flex items-center justify-center gap-2 rounded-full py-4 text-white font-bold shadow-[0_16px_32px_-12px_rgba(217,45,32,0.65)] hover:brightness-110 transition" style={{ background: RED }}>
                 Create your account <Icon d={I.arrow} size={17} color="#fff" sw={2.2} />
               </Link>
@@ -692,7 +771,7 @@ export default function Home() {
             </Link>
           </div>
           <div className="space-y-3 min-w-0">
-            {FAQS.map(([q, a]) => (
+            {faqs.map(([q, a]) => (
               <details key={q} className="group rounded-3xl border border-slate-200 bg-white open:shadow-[0_20px_40px_-28px_rgba(5,46,34,0.4)] open:border-emerald-900/15 transition-shadow">
                 <summary className="flex items-center justify-between gap-4 cursor-pointer list-none px-6 py-5 font-extrabold text-[1.02rem] tracking-tight [&::-webkit-details-marker]:hidden">
                   {q}
@@ -712,7 +791,7 @@ export default function Home() {
           <div aria-hidden="true" className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(520px 300px at 50% -80px, rgba(10,124,66,0.55), transparent 65%), radial-gradient(420px 260px at 100% 110%, rgba(217,45,32,0.35), transparent 65%)" }} />
           <div className="relative max-w-[42rem] mx-auto">
             <h2 className="text-[2rem] leading-[1.08] sm:text-[2.9rem] font-extrabold tracking-tight">Open your PrimeMarket Pay account</h2>
-            <p className="mt-4 text-[1.05rem] text-emerald-50/75 leading-relaxed">Test keys today. Payment links in minutes. Live MoMo, card and bank collections once your merchant application is approved.</p>
+            <p className="mt-4 text-[1.05rem] text-emerald-50/75 leading-relaxed">Payment links in minutes once approved. Live MoMo, card and bank collections from one dashboard.</p>
             <div className="mt-9 flex flex-col min-[420px]:flex-row justify-center gap-3">
               <Link href="/register" className="inline-flex items-center justify-center gap-2 px-8 py-4 rounded-full text-white font-bold shadow-[0_18px_36px_-12px_rgba(217,45,32,0.8)] hover:brightness-110 transition" style={{ background: RED }}>
                 Create account <Icon d={I.arrow} size={17} color="#fff" sw={2.2} />
@@ -721,7 +800,7 @@ export default function Home() {
                 Sign in
               </Link>
             </div>
-            <p className="mt-6 text-[0.9rem] text-emerald-50/60">No monthly fee to start · 1% collections · 5% withdrawals</p>
+            <p className="mt-6 text-[0.9rem] text-emerald-50/60">No monthly fee to start · {fmtPct(rates.collectionPct)} collections · {fmtPct(rates.withdrawalPct)} withdrawals</p>
           </div>
         </div>
       </section>

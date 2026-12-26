@@ -11,7 +11,7 @@
   },
   "info": {
     "_postman_id": "5b8f2c41-3a9d-4e77-b2c1-primemarketpay01",
-    "description": "PrimeMarket Pay API v1 \u2014 direct MoMo collections in Ghana (GHS) on the live Yebeck rail, plus bank transfer, USSD and card in Nigeria (NGN) on the Flutterwave rail, checkout, webhooks, refunds and payouts.\n\nSet the collection variables before you start: `secret_key` (your sk_live_... or sk_test_... from Dashboard \u2192 Developers), and after creating an intent, `intent_id` and `client_secret` from the 201 response.\n\nAmounts are integers in minor units: GH\u20b5 250.00 is 25000, \u20a65,000.00 is 500000. Live API: http://localhost:3000/v1 \u2014 full reference: download primemarketpay-api-reference.md from Dashboard \u2192 Developers, or read https://primemarketpay.example.com/docs.",
+    "description": "PrimeMarket Pay API v1 — Ghana collections (GHS): mobile money by direct prompt on the admin-selected gateway, plus card and Ghana bank transfer through Paystack hosted checkout when the admin selects Paystack for those methods and saves usable keys. Nigeria (NGN) methods exist in code but no Nigeria gateway is live on the production API, so NGN payments cannot complete there — the Nigeria requests below document the shape only, do not build against them for live traffic.\n\nLive API base: https://primemarketgateway.onrender.com/v1 — hosted checkout: https://primemarketgateway-murex.vercel.app/checkout/{id}?cs={client_secret} — full reference: download primemarketpay-api-reference.md from Dashboard → Developers, or read https://primemarketgateway-murex.vercel.app/docs.\n\nSet the collection variables before you start: `secret_key` (your sk_live_... or sk_test_... from Dashboard → Developers, issued once your merchant application is approved and your account is active — while it is pending the dashboard, including Developers, is blocked), and after creating an intent, `intent_id` and `client_secret` from the 201 response.\n\nAmounts are integers in minor units: GH₵ 250.00 is 25000. Fees are admin-set rates with defaults — customer fee on top (default 3%), collection fee at settlement (default 1%), withdrawal commission (default 5%), payout platform fee on automatic withdrawals (default 2%). Worked examples are at default rates; your admin-set rate may differ — GET /v1/rates (public, no key) returns the current rates. Webhook deliveries are signed in the x-primemarketpay-signature header.",
     "name": "PrimeMarket Pay API",
     "schema": "https://schema.getpostman.com/json/collection/v2.1/collection.json"
   },
@@ -19,7 +19,7 @@
     {
       "item": [
         {
-          "name": "Create \u2014 Ghana mobile money",
+          "name": "Create — Ghana mobile money",
           "request": {
             "body": {
               "mode": "raw",
@@ -30,7 +30,7 @@
               },
               "raw": "{\n  \"amount\": 25000,\n  \"currency\": \"GHS\",\n  \"method\": \"mobile_money\",\n  \"network\": \"MTN\",\n  \"customer\": { \"phone\": \"0244123456\", \"email\": \"ama@example.com\" },\n  \"reference\": \"order-4471\",\n  \"description\": \"Order #4471\",\n  \"metadata\": { \"cart_id\": \"c_9912\" }\n}"
             },
-            "description": "Creates a payment intent (201, no prompt sent yet \u2014 initiation is deferred). Copy `id` \u2192 {{intent_id}} and `client_secret` \u2192 {{client_secret}} from the 201 response, then use the Checkout requests: account check \u2192 MoMo prompt. Or open `checkout_url` \u2014 the ?cs= client secret in it is required.",
+            "description": "Creates a payment intent (201, no prompt sent yet — initiation is deferred). Copy `id` → {{intent_id}} and `client_secret` → {{client_secret}} from the 201 response, then use the Checkout requests: account check → MoMo prompt. Or open `checkout_url` — the ?cs= client secret in it is required. The 201 amount is the total the customer pays (requested plus the customer fee — 3% at the default rate, so 25000 → 25750; rates are admin-set, GET /v1/rates); merchant_amount is the requested figure, credited less the collection fee (default 1%) at settlement. checkout_url is on https://primemarketgateway-murex.vercel.app.",
             "header": [
               {
                 "key": "Content-Type",
@@ -54,7 +54,7 @@
           }
         },
         {
-          "name": "Create \u2014 Nigeria bank transfer",
+          "name": "Create — Nigeria bank transfer",
           "request": {
             "body": {
               "mode": "raw",
@@ -65,7 +65,7 @@
               },
               "raw": "{\n  \"amount\": 500000,\n  \"currency\": \"NGN\",\n  \"method\": \"bank_transfer\",\n  \"customer\": { \"email\": \"chidi@example.com\" },\n  \"reference\": \"order-4472\"\n}"
             },
-            "description": "Returns a dynamic virtual account in next_action (accountNumber, bankName, expiresAt \u2014 typically 1 hour).",
+            "description": "NOT LIVE: no Nigeria gateway is registered on the live deployment, so an NGN payment cannot complete there today. This documents the shape when a Nigeria gateway is configured: a dynamic virtual account in next_action (accountNumber, bankName, expiresAt — typically 1 hour). Do not build against it for live traffic.",
             "header": [
               {
                 "key": "Content-Type",
@@ -89,7 +89,7 @@
           }
         },
         {
-          "name": "Create \u2014 Nigeria USSD",
+          "name": "Create — Nigeria USSD",
           "request": {
             "body": {
               "mode": "raw",
@@ -100,7 +100,7 @@
               },
               "raw": "{\n  \"amount\": 250000,\n  \"currency\": \"NGN\",\n  \"method\": \"ussd\",\n  \"bank_code\": \"058\",\n  \"customer\": { \"email\": \"ngozi@example.com\" },\n  \"reference\": \"order-4473\"\n}"
             },
-            "description": "bank_code is the customer's own bank's numeric code (058 = GTBank). Fetch valid codes from the Banks requests below.",
+            "description": "NOT LIVE: no Nigeria gateway is registered on the live deployment, so an NGN payment cannot complete there today. bank_code is the customer's own bank's numeric code (058 = GTBank); GET /v1/banks?country=NG answers 501 not_supported until a Nigeria gateway is live. Do not build against it for live traffic.",
             "header": [
               {
                 "key": "Content-Type",
@@ -124,7 +124,7 @@
           }
         },
         {
-          "name": "Create \u2014 Card",
+          "name": "Create — Ghana card (Paystack hosted, when enabled)",
           "request": {
             "body": {
               "mode": "raw",
@@ -133,9 +133,9 @@
                   "language": "json"
                 }
               },
-              "raw": "{\n  \"amount\": 250000,\n  \"currency\": \"NGN\",\n  \"method\": \"card\",\n  \"customer\": {\n    \"email\": \"ngozi@example.com\"\n  },\n  \"reference\": \"order-4474\",\n  \"return_url\": \"https://yourshop.com/thanks\"\n}"
+              "raw": "{\n  \"amount\": 25000,\n  \"currency\": \"GHS\",\n  \"method\": \"card\",\n  \"customer\": {\n    \"email\": \"ama@example.com\"\n  },\n  \"reference\": \"order-4474\",\n  \"return_url\": \"https://yourshop.com/thanks\"\n}"
             },
-            "description": "Card is NGN only. Expect a redirect or submit_otp next_action; easiest via the hosted checkout_url in the response.",
+            "description": "Ghana card (GHS) through Paystack hosted checkout — opens only when the admin selects Paystack for card, saves usable keys, and switches card on; otherwise a plain 503 gateway_unavailable and no other gateway is substituted. customer.email is required. Send the customer to checkout_url, or start the hosted page with POST /v1/checkout/{id}/paystack. Card details are entered only on the secure hosted page. (NGN card exists in code but is not live: no Nigeria gateway is registered.)",
             "header": [
               {
                 "key": "Content-Type",
@@ -193,10 +193,6 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
-              },
-              {
-                "key": "Idempotency-Key",
-                "value": "{{$guid}}"
               }
             ],
             "method": "POST",
@@ -261,7 +257,7 @@
               },
               "raw": "{\n  \"phone\": \"0244123456\",\n  \"network\": \"MTN\"\n}"
             },
-            "description": "Step 1 of the direct MoMo flow: looks the number up and returns the registered account name (201), binding phone + network + name to the intent. The lookup never refuses: a lookup that finds no account, answers without a name, or cannot run returns 201 with account_name null \u2014 the prompt itself is the final check. The body may be empty \u2014 it then falls back to the phone and network the intent was created with. No prompt is sent here.",
+            "description": "Step 1 of the direct MoMo flow: looks the number up and returns the registered account name (201), binding phone + network + name to the intent. The lookup never refuses: a lookup that finds no account, answers without a name, or cannot run returns 201 with account_name null — the prompt itself is the final check. The body may be empty — it then falls back to the phone and network the intent was created with. No prompt is sent here.",
             "header": [
               {
                 "key": "Content-Type",
@@ -303,7 +299,7 @@
               },
               "raw": "{\n  \"phone\": \"0244123456\",\n  \"network\": \"MTN\"\n}"
             },
-            "description": "Step 2 of the direct MoMo flow: sends the prompt to the customer's phone. network must be MTN, TELECEL or AIRTELTIGO. Returns 201 { status, next_action }. The body may be empty \u2014 it then uses the number bound by the account check. 409 already_submitted when a prompt is already waiting: poll instead, never a second prompt.",
+            "description": "Step 2 of the direct MoMo flow: sends the prompt to the customer's phone. network must be MTN, TELECEL or AIRTELTIGO. Returns 201 { status, next_action }. The body may be empty — it then uses the number bound by the account check. 409 already_submitted when a prompt is already waiting: poll instead, never a second prompt.",
             "header": [
               {
                 "key": "Content-Type",
@@ -370,6 +366,48 @@
               "raw": "{{base_url}}/checkout/{{intent_id}}/validate?cs={{client_secret}}"
             }
           }
+        },
+        {
+          "name": "Start hosted card/bank checkout (Paystack)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"method\": \"card\",\n  \"email\": \"ama@example.com\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/checkout/{{intent_id}}/paystack?cs={{client_secret}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "checkout",
+                "{{intent_id}}",
+                "paystack"
+              ],
+              "query": [
+                {
+                  "key": "cs",
+                  "value": "{{client_secret}}"
+                }
+              ]
+            },
+            "description": "Client-secret authenticated. method is card or bank. Opens only when the admin has selected Paystack for that method, saved usable keys, and switched it on — otherwise plain 503 gateway_unavailable, never substituted. Response carries a redirect next_action; send the browser to next_action.url. Card/bank details are entered only on the secure hosted page. Returning is not proof of payment — poll or wait for the webhook.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
         }
       ],
       "name": "Checkout (client secret)"
@@ -382,7 +420,7 @@
             "auth": {
               "type": "noauth"
             },
-            "description": "Public, no key. Answers the build the live API is running: { status, commit }. Confirm a deploy landed before you test against it.",
+            "description": "Public, no key. Answers the build the live API is running: { status, commit, mode, checkoutRecheck, degraded }. Confirm a deploy landed before you test against it. At the API root, not under /v1.",
             "header": [],
             "method": "GET",
             "url": {
@@ -397,12 +435,12 @@
           }
         },
         {
-          "name": "List banks \u2014 Nigeria",
+          "name": "List banks — Nigeria",
           "request": {
             "auth": {
               "type": "noauth"
             },
-            "description": "Public \u2014 no key needed. Returns { data: [{ code, name }] } for the USSD bank picker. On the live Ghana rail (Yebeck) this answers 502 \u2014 Yebeck lists Ghana banks only \u2014 and the Nigeria list is served when the Flutterwave rail is configured.",
+            "description": "Public — no key needed. No Nigeria gateway is live on the production API today, so this answers a plain 501 not_supported. A Ghana rail is never asked for Nigeria banks and no list is substituted.",
             "header": [],
             "method": "GET",
             "url": {
@@ -423,7 +461,7 @@
           }
         },
         {
-          "name": "List banks \u2014 Ghana",
+          "name": "List banks — Ghana",
           "request": {
             "auth": {
               "type": "noauth"
@@ -444,7 +482,8 @@
                 }
               ],
               "raw": "{{base_url}}/banks?country=GH"
-            }
+            },
+            "description": "Public — no key needed. Returns { data: [{ code, name }] }. Bank codes are rail-specific: when Paystack is selected for bank payments this is Paystack's Ghana bank list, fetched with the admin-set Paystack keys (selected but keys not saved → plain 503 gateway_unavailable, no other gateway's list substituted). When no bank gateway is selected, the active Ghana gateway answers (Yebeck: Ghana banks, codes 3003xx). Selected gateway cannot list banks → 501 not_supported."
           }
         },
         {
@@ -476,7 +515,7 @@
               },
               "raw": "{\n  \"phone\": \"0244123456\",\n  \"network\": \"MTN\",\n  \"amount_minor\": 5000,\n  \"currency\": \"GHS\"\n}"
             },
-            "description": "Secret-key only. Confirms the number holds a live MoMo account on the network and returns the registered account name plus the total the customer will pay (requested + 2% customer fee). Only verified: true approves sending the prompt. no_account means do not prompt; a 502 means the check could not run \u2014 retry later.",
+            "description": "Secret-key only. Confirms the number holds a live MoMo account on the network and returns the registered account name plus the total the customer will pay (requested + customer fee — 3% at the default rate; rates are admin-set, GET /v1/rates). Only verified: true approves sending the prompt. no_account means do not prompt; a 502 verification_unavailable means the check could not run — retry later; 501 number_verification_unavailable when verification is not configured for the active gateway.",
             "header": [
               {
                 "key": "Content-Type",
@@ -492,6 +531,26 @@
                 "verify-number"
               ],
               "raw": "{{base_url}}/verify-number"
+            }
+          }
+        },
+        {
+          "name": "Get current rates",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/rates",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "rates"
+              ]
+            },
+            "description": "Public — no key needed. Returns the current admin-set fee rates: customer fee on top (default 3%), collection fee at settlement (default 1%), withdrawal commission (default 5%), payout platform fee on automatic withdrawals (default 2%). Worked examples in the docs are at default rates; your admin-set rate may differ — read the live rates here.",
+            "auth": {
+              "type": "noauth"
             }
           }
         }
@@ -512,15 +571,11 @@
               },
               "raw": "{\n  \"url\": \"https://yourshop.com/hooks/primemarketpay\",\n  \"events\": [\"*\"]\n}"
             },
-            "description": "The 201 response contains the whsec_ signing secret \u2014 shown ONCE. Deliveries are signed in the X-PrimeMarket Pay-Signature header (t=<unix>,v1=HMAC-SHA256(secret, t + '.' + raw body)). Verify before trusting; see the reference for the code sample.",
+            "description": "Secret-key only. Body { url, events }; URL must be HTTPS (http://localhost accepted in test mode only). The 201 response contains the whsec_ signing secret — shown ONCE. Deliveries are signed in the x-primemarketpay-signature header (t=<unix>,v1=HMAC-SHA256(secret, t + '.' + raw body)), with x-primemarketpay-event-type and x-primemarketpay-delivery-id alongside. Verify before trusting; see the reference for the code sample.",
             "header": [
               {
                 "key": "Content-Type",
                 "value": "application/json"
-              },
-              {
-                "key": "Idempotency-Key",
-                "value": "{{$guid}}"
               }
             ],
             "method": "POST",
@@ -539,7 +594,7 @@
       "name": "Webhooks"
     },
     {
-      "description": "Session-authenticated (cookie), NOT API-key \u2014 the same endpoints the dashboard's Settlements page uses. Set {{session_cookie}} from a signed-in browser session. Withdrawals run through the payout account: move money there first (5% commission taken at the move), then send it. The send is instant at any amount \u2014 no approval lock (owner order, 2026-11-27). There is deliberately no secret-key endpoint that moves money out.",
+      "description": "Session-authenticated (cookie), NOT API-key — the same endpoints the dashboard's Settlements page uses. Set {{session_cookie}} from a signed-in browser session. Withdrawals run through the payout account: move money there first (withdrawal commission taken at the move — 5% at the default rate; rates are admin-set, GET /v1/rates), then send it. The send is instant at any amount — no approval lock (owner order, 2026-11-27). There is deliberately no secret-key endpoint that moves money out.",
       "item": [
         {
           "name": "Move to payout account",
@@ -556,7 +611,7 @@
               },
               "raw": "{\n  \"amount_minor\": 100000,\n  \"currency\": \"GHS\"\n}"
             },
-            "description": "Moves money from your balance into your payout account. The 5% withdrawal commission is taken here (an admin override can change the rate; the default is 5%). 201 returns the move with commission_minor and net_minor.",
+            "description": "Moves money from your balance into your payout account. The withdrawal commission is taken here — 5% at the default rate; rates are admin-set (a per-merchant override can also apply), check GET /v1/rates. 201 returns the move with commission_minor and net_minor.",
             "header": [
               {
                 "key": "Content-Type",
@@ -596,7 +651,7 @@
               },
               "raw": "{\n  \"amount_minor\": 100000,\n  \"currency\": \"GHS\",\n  \"account\": \"0244123456\",\n  \"account_name\": \"Ama Serwaa\",\n  \"network\": \"MTN\"\n}"
             },
-            "description": "Creates a disbursement from the payout account. The account name is looked up first \u2014 ADVISORY-ONLY: a lookup that finds no account, answers without a name, or cannot run never refuses the payout; the verified name replaces the typed one when it comes back, and the disbursement itself is the final check. account_name is optional on Yebeck (the lookup supplies the verified name) and required on rails that do not verify. It is sent instantly at any amount \u2014 no approval lock (owner order, 2026-11-27). Omit network for a bank destination. The old POST /v1/me/payouts answers 410 withdrawals_replaced.",
+            "description": "Creates a disbursement from the payout account. The account name is looked up first — ADVISORY-ONLY: a lookup that finds no account, answers without a name, or cannot run never refuses the payout; the verified name replaces the typed one when it comes back, and the disbursement itself is the final check. account_name is optional on Yebeck (the lookup supplies the verified name) and required on rails that do not verify. It is sent instantly at any amount — no approval lock (owner order, 2026-11-27). Omit network for a bank destination. The old POST /v1/me/payouts answers 410 withdrawals_replaced.",
             "header": [
               {
                 "key": "Content-Type",
@@ -694,7 +749,7 @@
               },
               "raw": "{\n  \"amount_minor\": 500000,\n  \"account\": \"0248774213\",\n  \"network\": \"MTN\",\n  \"account_name\": \"Danny\",\n  \"narration\": \"owner draw\"\n}"
             },
-            "description": "Admin-only \u2014 no API key. Withdraws straight from the Yebeck float to a MoMo number, on demand, with an admin session (primemarketpay_admin cookie). NO commission on this path (owner order, 2026-11-28): the 5% is the merchant withdrawal commission, and an admin taking their own money from the float pays none \u2014 commission is always 0, net == gross, whatever any per-merchant override says; no 2% platform fee rides here either. Provider send fee 0 on Yebeck. The actual amount withdrawn is net = gross \u2212 commission \u2212 send fee, which here is just the gross: GH\u20b55,000 \u2192 GH\u20b50 commission \u2192 GH\u20b55,000.00 sent. The account name is looked up first \u2014 ADVISORY-ONLY: a lookup that finds no account, answers without a name, or cannot run never refuses the withdrawal; the verified name replaces the typed one when it comes back, and the disbursement itself is the final check. Goes through the same dispatcher as every merchant payout (atomic claim, re-query-before-resend, amount guard, two-strike rule). At most GH\u20b510,000 per withdrawal (400 amount_too_large); if the float cannot cover the full amount it answers 400 insufficient_float and nothing is sent. Send Idempotency-Key: a retry with the same key returns the original payout and never pays twice. Finance and owner roles only. Needs database migration 041 \u2014 before it runs, the endpoint answers 409 migration_required.",
+            "description": "Admin-only — no API key. Withdraws straight from the active gateway float to a MoMo number, on demand, with an admin session (primemarketpay_admin cookie). NO commission on this path (owner order, 2026-11-28): the withdrawal commission (default 5%) is the merchant commission, and an admin taking their own money from the float pays none — commission is always 0, net == gross, whatever any per-merchant override says; no payout platform fee (default 2%) rides here either. Provider send fee 0 on Yebeck. The actual amount withdrawn is net = gross − commission − send fee, which here is just the gross: GH₵5,000 → GH₵0 commission → GH₵5,000.00 sent. The account name is looked up first — ADVISORY-ONLY: a lookup that finds no account, answers without a name, or cannot run never refuses the withdrawal; the verified name replaces the typed one when it comes back, and the disbursement itself is the final check. Goes through the same dispatcher as every merchant payout (atomic claim, re-query-before-resend, amount guard, two-strike rule). At most GH₵10,000 per withdrawal (400 amount_too_large); if the float cannot cover the full amount it answers 400 insufficient_float and nothing is sent. Send Idempotency-Key: a retry with the same key returns the original payout and never pays twice. Finance and owner roles only. Needs database migration 041 — before it runs, the endpoint answers 409 migration_required.",
             "header": [
               {
                 "key": "Content-Type",
@@ -726,7 +781,7 @@
       "name": "Payouts (dashboard session)"
     },
     {
-      "description": "Public \u2014 no API key. A refund is matched to a succeeded charge by its provider reference and the number it was paid with, so only someone who knows both can ask for one. An admin approves it before any money moves.",
+      "description": "Public — no API key. A refund is matched to a succeeded charge by its provider reference and the number it was paid with, so only someone who knows both can ask for one. An admin approves it before any money moves.",
       "item": [
         {
           "name": "Request a refund",
@@ -743,7 +798,7 @@
               },
               "raw": "{\n  \"provider_ref\": \"MVN-261126-CF3D0D56\",\n  \"phone\": \"0244123456\",\n  \"reason\": \"Customer requested a refund\"\n}"
             },
-            "description": "201 returns { data: { id, status: \"pending\" } } \u2014 copy id \u2192 {{refund_id}}. A second request for the same payment returns 200 already_requested: true; no matching succeeded charge returns 404 refund_not_matched. The refund amount is the charge amount minus the PIN fee.",
+            "description": "201 returns { data: { id, status: \"pending\" } } — copy id → {{refund_id}}. A second request for the same payment returns 200 already_requested: true; no matching succeeded charge returns 404 refund_not_matched. The refund amount is the requested amount — the gross charge amount minus the pinned customer fee.",
             "header": [
               {
                 "key": "Content-Type",
@@ -793,12 +848,12 @@
     {
       "key": "base_url",
       "type": "string",
-      "value": "http://localhost:3000/v1"
+      "value": "https://primemarketgateway.onrender.com/v1"
     },
     {
       "key": "api_root",
       "type": "string",
-      "value": "http://localhost:3000"
+      "value": "https://primemarketgateway.onrender.com"
     },
     {
       "key": "secret_key",

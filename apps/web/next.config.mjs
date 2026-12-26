@@ -41,7 +41,7 @@ const nextConfig = {
     return [
       {
         source: "/api/v1/:path*",
-        destination: `${process.env.PRIMEMARKETPAY_API_URL ?? "http://localhost:3000"}/v1/:path*`,
+        destination: `${process.env.PRIMEMARKETPAY_API_URL ?? "https://primemarketgateway.onrender.com"}/v1/:path*`,
       },
     ];
   },

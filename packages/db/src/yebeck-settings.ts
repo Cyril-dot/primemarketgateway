@@ -172,7 +172,7 @@ export async function yebeckWebhookUrl(
   const creds = await getYebeckSettings(sql, vault);
   const token = creds?.callbackToken ?? process.env.YEBECK_CALLBACK_TOKEN ?? null;
   if (!token) return null;
-  const base = normalizeCallbackBaseUrl(callbackBaseUrl ?? process.env.CALLBACK_BASE_URL ?? 'http://localhost:3001');
+  const base = normalizeCallbackBaseUrl(callbackBaseUrl ?? process.env.CALLBACK_BASE_URL ?? 'https://primemarketgateway.onrender.com');
   return `${base}/provider/yebeck/callback/${token}`;
 }
 

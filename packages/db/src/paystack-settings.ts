@@ -178,7 +178,7 @@ export async function paystackWebhookUrl(
   const creds = await getPaystackSettings(sql, vault);
   const token = creds?.callbackToken ?? process.env.PAYSTACK_CALLBACK_TOKEN ?? null;
   if (!token) return null;
-  const base = normalizeCallbackBaseUrl(callbackBaseUrl ?? process.env.CALLBACK_BASE_URL ?? 'http://localhost:3001');
+  const base = normalizeCallbackBaseUrl(callbackBaseUrl ?? process.env.CALLBACK_BASE_URL ?? 'https://primemarketgateway.onrender.com');
   return `${base}/provider/paystack/callback/${token}`;
 }
 

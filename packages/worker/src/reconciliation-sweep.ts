@@ -65,7 +65,7 @@
  */
 
 import type { PaymentsRepo, LedgerRepo, Mode, PaymentStatus } from '@primemarketpay/db';
-import { calculateFees, resolveSettlementFeeConfig, pinnedSettlementFees, reportedAmountReconciles } from '@primemarketpay/db';
+import { calculateFees, resolveSettlementFeeConfig, pinnedSettlementFees, reportedAmountReconciles, DEFAULT_COLLECTION_FEE_BPS } from '@primemarketpay/db';
 import { collectionSucceeded } from '@primemarketpay/ledger';
 import type { PaymentProvider, ProviderContext } from '@primemarketpay/providers-contract';
 import { nextBackoffSeconds, type PollableCharge, type PollerDeps, type PollOutcome, type StatusPoller } from './status-poller.js';
@@ -434,10 +434,10 @@ export class ReconciliationSweep {
         // status-poller.ts): the pinned customer fee when the charge
         // carries one, the standard settlement config otherwise.
         const fees = charge.primemarketpayFeeMinorPinned != null
-          ? pinnedSettlementFees(charge.amountMinor, charge.primemarketpayFeeMinorPinned)
+          ? pinnedSettlementFees(charge.amountMinor, charge.primemarketpayFeeMinorPinned, charge.collectionFeeBpsPinned ?? DEFAULT_COLLECTION_FEE_BPS)
           : calculateFees(
               charge.amountMinor,
-              resolveSettlementFeeConfig(this.deps.feeConfig, await this.deps.payments.getFeeOverride(charge.merchantId)),
+              resolveSettlementFeeConfig(this.deps.feeConfig, await this.deps.payments.getFeeOverride(charge.merchantId), charge.collectionFeeBpsPinned ?? DEFAULT_COLLECTION_FEE_BPS),
             );
         const entry = collectionSucceeded({
           merchantId: charge.merchantId,

@@ -24,9 +24,9 @@
  * The payer never sees the gateway's name anywhere in this flow —
  * this route just forwards to the backend.
  *
- * No backend host is hardcoded here: PRIMEMARKETPAY_API_URL is the
- * source of truth, falling back to the local dev API (the same
- * default as next.config.mjs and the validate proxy).
+ * PRIMEMARKETPAY_API_URL overrides the host; the fallback is the
+ * live API (the same default as next.config.mjs and the validate
+ * proxy).
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -67,7 +67,7 @@ export async function POST(
   }
 
   const cs = (req.nextUrl.searchParams.get('cs') ?? body.cs ?? '').trim();
-  const apiBase = process.env.PRIMEMARKETPAY_API_URL ?? 'http://localhost:3000';
+  const apiBase = process.env.PRIMEMARKETPAY_API_URL ?? 'https://primemarketgateway.onrender.com';
   const url = `${apiBase}/v1/checkout/${id}/yebeck?cs=${encodeURIComponent(cs)}`;
 
   let apiRes: Response;

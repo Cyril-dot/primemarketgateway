@@ -180,13 +180,15 @@ export default function AdminOverview() {
                 {formatMoney(s.commissionTotalMinor, "GHS")}
               </p>
               <p className="type-mono text-[0.62rem] uppercase tracking-[0.14em] text-[#FF9D94] mt-2.5">
-                5% commission earned
+                Withdrawal commission earned
               </p>
               {/* The base the commission was taken from, next to the
-                  figure: 5% of WITHDRAWALS, all time — not 5% of
-                  "Made today" beside it (owner order, 2026-11-27). */}
+                  figure: commission on WITHDRAWALS, all time — not a
+                  share of "Made today" beside it (owner order,
+                  2026-11-27). The rate is admin-set and per-merchant
+                  rates can differ, so no single % is claimed here. */}
               <p className="text-[0.82rem] text-white/60 mt-1">
-                5% of {formatMoney(s.withdrawnTotalMinor, "GHS")} withdrawn · all time
+                From {formatMoney(s.withdrawnTotalMinor, "GHS")} withdrawn · all time
               </p>
             </div>
             <div className="min-w-0 sm:border-l sm:border-white/12 sm:pl-6">

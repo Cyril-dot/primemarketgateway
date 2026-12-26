@@ -6,8 +6,8 @@
  * JavaScript: nothing to leak through an XSS.
  *
  * Session calls go SAME-ORIGIN, through the Next.js rewrite
- * (/api/v1/* -> the Railway API, see next.config.mjs) — never
- * straight at the Railway host. The session cookie is
+ * (/api/v1/* -> the live API, see next.config.mjs) — never
+ * straight at the API host. The session cookie is
  * SameSite=None; Secure, which Chrome and Firefox accept
  * cross-origin — but iOS Safari blocks third-party cookies, so
  * a cookie set by a direct cross-origin call is discarded and
@@ -15,7 +15,7 @@
  * what happened to iPhone signups on 2026-11-23: register
  * returned 201, the cookie never stuck, GET /apply 401'd and
  * the submit flow bounced the user to /login. Through the
- * rewrite the cookie is first-party (host primemarketpay.example.com)
+ * rewrite the cookie is first-party (host primemarketgateway-murex.vercel.app)
  * and Safari stores it like any other.
  *
  * Default is `credentials: "include"` — but a caller may pass
@@ -30,11 +30,11 @@
  * session (/v1/me, /v1/admin, /v1/auth, /v1/apply).
  *
  * NEXT_PUBLIC_PRIMEMARKETPAY_API_URL overrides the host when set;
- * the default is the live Railway API, following the codebase's
+ * the default is the live API, following the codebase's
  * existing fallback pattern — no new env var is required.
  */
 export const API_BASE =
-  process.env.NEXT_PUBLIC_PRIMEMARKETPAY_API_URL ?? "http://localhost:3000";
+  process.env.NEXT_PUBLIC_PRIMEMARKETPAY_API_URL ?? "https://primemarketgateway.onrender.com";
 
 /** Same-origin session base: the Next.js rewrite to the API. */
 export const SESSION_BASE = "/api/v1";

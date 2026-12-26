@@ -34,6 +34,13 @@
  */
 
 import type { NeonQueryFunction } from '@neondatabase/serverless';
+import {
+  DEFAULT_COLLECTION_FEE_BPS,
+  DEFAULT_CUSTOMER_FEE_BPS,
+  DEFAULT_PAYOUT_PLATFORM_FEE_BPS,
+  DEFAULT_WITHDRAWAL_COMMISSION_BPS,
+} from './payments-repo.js';
+
 
 export type GatewayKey = 'blupay' | 'mojopay' | 'yebeck' | 'paystack';
 
@@ -199,4 +206,163 @@ export async function getMethodGateways(sql: Sql): Promise<MethodGateways> {
   } catch {
     return { cardGateway: null, bankGateway: null };
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * Commission rates (owner order, 2026-12-26; migration 044)
+ *
+ * The percentage/commission rates are set by the admin — Admin →
+ * Settings → Fees & commissions — not hard-coded. The four rates
+ * live on the platform_settings singleton:
+ *
+ *   collectionFeeBps        merchant-side deduction at settlement
+ *                           (default 100 = 1%)
+ *   withdrawalCommissionBps platform commission on withdrawals when
+ *                           no per-merchant override/request exists
+ *                           (default 500 = 5%)
+ *   customerFeeBps          customer-borne gross-up pinned on the
+ *                           charge at creation (default 300 = 3%)
+ *   payoutPlatformFeeBps    flat platform fee stacked on
+ *                           auto-withdrawal payouts (default 200 = 2%)
+ *
+ * Reads are FRESH from the DB at transaction creation / payout move
+ * time — no cache — so an admin change applies to new transactions
+ * immediately. In-flight and settled money keeps its stamped fees:
+ * the customer fee and collection rate are pinned on the charge at
+ * creation, payout splits are stored on the payout/move row.
+ *
+ * Reads FAIL SOFT to the defaults (the exact values the hard-coded
+ * constants carried) before migration 044 runs, when the row is
+ * missing, or when a stored value is somehow out of range — pricing
+ * must never break because a settings read did.
+ * ------------------------------------------------------------------ */
+
+export interface CommissionRates {
+  collectionFeeBps: number;
+  withdrawalCommissionBps: number;
+  customerFeeBps: number;
+  payoutPlatformFeeBps: number;
+}
+
+/** The seeded defaults — identical to the old hard-coded constants. */
+export const DEFAULT_COMMISSION_RATES: CommissionRates = {
+  collectionFeeBps: DEFAULT_COLLECTION_FEE_BPS,
+  withdrawalCommissionBps: DEFAULT_WITHDRAWAL_COMMISSION_BPS,
+  customerFeeBps: DEFAULT_CUSTOMER_FEE_BPS,
+  payoutPlatformFeeBps: DEFAULT_PAYOUT_PLATFORM_FEE_BPS,
+};
+
+/** Every admin-set rate is validated to 0–2000 bps (0–20%). */
+export const MAX_COMMISSION_RATE_BPS = 2_000;
+
+const RATE_FIELDS = [
+  'collectionFeeBps',
+  'withdrawalCommissionBps',
+  'customerFeeBps',
+  'payoutPlatformFeeBps',
+] as const satisfies ReadonlyArray<keyof CommissionRates>;
+
+/** True when `value` is a whole number of basis points, 0–2000. */
+export function isValidCommissionRateBps(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_COMMISSION_RATE_BPS
+  );
+}
+
+/**
+ * Validate a partial rate patch. Returns a plain error message
+ * naming the offending field, or null when every supplied rate is
+ * a whole number of basis points between 0 and 2000 (0–20%).
+ */
+export function validateCommissionRates(
+  patch: Partial<Record<keyof CommissionRates, unknown>>,
+): string | null {
+  const labels: Record<keyof CommissionRates, string> = {
+    collectionFeeBps: 'collection_fee_bps',
+    withdrawalCommissionBps: 'withdrawal_commission_bps',
+    customerFeeBps: 'customer_fee_bps',
+    payoutPlatformFeeBps: 'payout_platform_fee_bps',
+  };
+  for (const field of RATE_FIELDS) {
+    const value = patch[field];
+    if (value === undefined) continue;
+    if (!isValidCommissionRateBps(value)) {
+      return `${labels[field]} must be a whole number of basis points between 0 and ${MAX_COMMISSION_RATE_BPS} (0%–20%).`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The live admin-set rates, read fresh from platform_settings.
+ * Fail-soft per rate: a missing column (pre-migration 044), a
+ * missing row, a NULL, or an out-of-range stored value falls back
+ * to that rate's default — never to a guess, never an exception.
+ */
+export async function getCommissionRates(sql: Sql): Promise<CommissionRates> {
+  try {
+    const rows = (await sql`
+      SELECT collection_fee_bps, withdrawal_commission_bps,
+             customer_fee_bps, payout_platform_fee_bps
+      FROM platform_settings WHERE id = TRUE
+    `) as unknown as Array<{
+      collection_fee_bps: number | null;
+      withdrawal_commission_bps: number | null;
+      customer_fee_bps: number | null;
+      payout_platform_fee_bps: number | null;
+    }>;
+    const row = rows[0];
+    const pick = (value: number | null | undefined, fallback: number): number =>
+      isValidCommissionRateBps(value) ? value : fallback;
+    return {
+      collectionFeeBps: pick(row?.collection_fee_bps, DEFAULT_COMMISSION_RATES.collectionFeeBps),
+      withdrawalCommissionBps: pick(row?.withdrawal_commission_bps, DEFAULT_COMMISSION_RATES.withdrawalCommissionBps),
+      customerFeeBps: pick(row?.customer_fee_bps, DEFAULT_COMMISSION_RATES.customerFeeBps),
+      payoutPlatformFeeBps: pick(row?.payout_platform_fee_bps, DEFAULT_COMMISSION_RATES.payoutPlatformFeeBps),
+    };
+  } catch {
+    return { ...DEFAULT_COMMISSION_RATES };
+  }
+}
+
+/**
+ * Save admin-set rates (partial patch; unsupplied rates keep their
+ * current values). Validates first and throws a plain Error on a
+ * bad rate. The update, the settings updated_at/updated_by stamp
+ * and the audit_log row land in one transaction, so a rate change
+ * is never applied without its audit trail. Throws when the
+ * columns do not exist yet (pre-migration 044) — the admin route
+ * maps that to a plain migration_required answer.
+ */
+export async function updateCommissionRates(
+  sql: Sql,
+  patch: Partial<CommissionRates>,
+  adminId: string,
+): Promise<CommissionRates> {
+  const invalid = validateCommissionRates(patch);
+  if (invalid) throw new Error(invalid);
+  const before = await getCommissionRates(sql);
+  const after: CommissionRates = { ...before, ...patch };
+  await sql.transaction([
+    sql`
+      UPDATE platform_settings SET
+        collection_fee_bps = ${after.collectionFeeBps},
+        withdrawal_commission_bps = ${after.withdrawalCommissionBps},
+        customer_fee_bps = ${after.customerFeeBps},
+        payout_platform_fee_bps = ${after.payoutPlatformFeeBps},
+        updated_at = NOW(),
+        updated_by = ${adminId}::uuid
+      WHERE id = TRUE
+    `,
+    sql`
+      INSERT INTO audit_log (merchant_id, actor_user_id, actor_type, action, metadata)
+      VALUES (NULL, ${adminId}::uuid, 'internal_admin',
+              'platform.commission_rates_updated',
+              ${JSON.stringify({ before, after })}::jsonb)
+    `,
+  ]);
+  return after;
 }

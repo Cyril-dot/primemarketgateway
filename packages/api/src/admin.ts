@@ -32,7 +32,11 @@ import { PaystackClient, modeFromSecretKey } from "@primemarketpay/provider-pays
 import { presentPayoutStatus, SweepRepo, DEFAULT_SWEEP_THRESHOLD_MINOR } from "@primemarketpay/db";
 import {
   getActiveGateway,
+  getCommissionRates,
+  updateCommissionRates,
+  validateCommissionRates,
   providerSendFeeMinor,
+  type CommissionRates,
   type DispatchablePayout,
 } from "@primemarketpay/db";
 
@@ -1464,6 +1468,7 @@ export async function handleAuthRoutes(
       const [row] = await deps.sql`
         SELECT * FROM platform_settings LIMIT 1
       ` as Array<{ payments_enabled?: boolean; withdrawals_enabled?: boolean; payouts_enabled?: boolean; gateway_message?: string | null; active_gateway?: string | null; card_gateway?: string | null; bank_gateway?: string | null; updated_at?: string }>;
+      const rates = await getCommissionRates(deps.sql);
       return send(res, 200, {
         payments_enabled: row?.payments_enabled ?? true,
         withdrawals_enabled: row?.withdrawals_enabled ?? true,
@@ -1476,6 +1481,15 @@ export async function handleAuthRoutes(
         // not enabled, said plainly at checkout.
         card_gateway: row?.card_gateway ?? null,
         bank_gateway: row?.bank_gateway ?? null,
+        // Admin-set commission rates (migration 044), bps + percent.
+        collection_fee_bps: rates.collectionFeeBps,
+        collection_fee_percent: rates.collectionFeeBps / 100,
+        withdrawal_commission_bps: rates.withdrawalCommissionBps,
+        withdrawal_commission_percent: rates.withdrawalCommissionBps / 100,
+        customer_fee_bps: rates.customerFeeBps,
+        customer_fee_percent: rates.customerFeeBps / 100,
+        payout_platform_fee_bps: rates.payoutPlatformFeeBps,
+        payout_platform_fee_percent: rates.payoutPlatformFeeBps / 100,
         updated_at: row?.updated_at ?? null,
       });
     }
@@ -1563,6 +1577,82 @@ export async function handleAuthRoutes(
       return send(res, 200, { ok: true });
     }
 
+    /* ---- commission rates (migration 044) ----
+     *
+     * The percentage/commission rates are set by the admin (owner
+     * order, 2026-12-26): collection, withdrawal commission,
+     * customer fee and payout platform fee, stored on
+     * platform_settings and read fresh at transaction creation /
+     * payout move time — a change applies to new transactions
+     * immediately; settled money keeps its stamped fees. Same
+     * guard("*") as every other platform setting. Rates are whole
+     * basis points, 0–2000 (0–20%); *_percent fields are accepted
+     * as a convenience and converted (bps wins when both are sent).
+     */
+    const commissionRatesView = (rates: CommissionRates) => ({
+      collection_fee_bps: rates.collectionFeeBps,
+      collection_fee_percent: rates.collectionFeeBps / 100,
+      withdrawal_commission_bps: rates.withdrawalCommissionBps,
+      withdrawal_commission_percent: rates.withdrawalCommissionBps / 100,
+      customer_fee_bps: rates.customerFeeBps,
+      customer_fee_percent: rates.customerFeeBps / 100,
+      payout_platform_fee_bps: rates.payoutPlatformFeeBps,
+      payout_platform_fee_percent: rates.payoutPlatformFeeBps / 100,
+    });
+
+    if (req.method === "GET" && path === "/v1/admin/settings/commission") {
+      const denied = guard("*"); if (denied) return true;
+      return send(res, 200, commissionRatesView(await getCommissionRates(deps.sql)));
+    }
+
+    if ((req.method === "PUT" || req.method === "PATCH") && path === "/v1/admin/settings/commission") {
+      const denied = guard("*"); if (denied) return true;
+      const body = await readJson(req);
+      const patch: Partial<CommissionRates> = {};
+      const fields: Array<[keyof CommissionRates, string, string]> = [
+        ["collectionFeeBps", "collection_fee_bps", "collection_fee_percent"],
+        ["withdrawalCommissionBps", "withdrawal_commission_bps", "withdrawal_commission_percent"],
+        ["customerFeeBps", "customer_fee_bps", "customer_fee_percent"],
+        ["payoutPlatformFeeBps", "payout_platform_fee_bps", "payout_platform_fee_percent"],
+      ];
+      for (const [field, bpsName, percentName] of fields) {
+        if (body[bpsName] !== undefined) {
+          patch[field] = body[bpsName] as number;
+        } else if (body[percentName] !== undefined) {
+          const percent = body[percentName];
+          patch[field] = typeof percent === "number" ? Math.round(percent * 100) : (percent as number);
+          // A percent that does not land on a whole basis point
+          // (e.g. 1.234%) must not silently round to a rate the
+          // admin did not type.
+          if (typeof percent === "number" && Math.abs(percent * 100 - patch[field]!) > 1e-9) {
+            return send(res, 400, {
+              error: { code: "invalid_input", message: `${percentName} must be a percentage with at most two decimals (0%–20%).` },
+            });
+          }
+        }
+      }
+      if (Object.keys(patch).length === 0) {
+        return send(res, 400, {
+          error: { code: "invalid_input", message: "Send at least one rate: collection_fee_bps, withdrawal_commission_bps, customer_fee_bps or payout_platform_fee_bps." },
+        });
+      }
+      const invalid = validateCommissionRates(patch);
+      if (invalid) {
+        return send(res, 400, { error: { code: "invalid_input", message: invalid } });
+      }
+      let saved: CommissionRates;
+      try {
+        saved = await updateCommissionRates(deps.sql, patch, adminId);
+      } catch (err) {
+        deps.log("warn", "commission rates save failed", { adminId, error: String(err) });
+        return send(res, 409, {
+          error: { code: "migration_required", message: "Commission rates need database migration 044 (runs automatically on deploy). Redeploy the backend, then try again." },
+        });
+      }
+      deps.log("info", "commission rates updated", { adminId, ...saved });
+      return send(res, 200, { ok: true, ...commissionRatesView(saved) });
+    }
+
     /* ---- Yebeck gateway settings (migrations 033–034) ----
      *
      * The Ghana gateway: direct MoMo prompt for collections on all
@@ -1592,7 +1682,7 @@ export async function handleAuthRoutes(
      * request. Both default to 1,000,000 minor. */
     const yebeckBase = deps.callbackBaseUrl
       ?? process.env.CALLBACK_BASE_URL
-      ?? "http://localhost:3001";
+      ?? "https://primemarketgateway.onrender.com";
     const yebeckEnv = "live"; // Yebeck is live-only: no sandbox, no test keys.
 
     /** Payout limits, fail-soft to the migration-034 defaults. */
@@ -1822,7 +1912,7 @@ export async function handleAuthRoutes(
      * rerouted to another gateway. */
     const paystackBase = deps.callbackBaseUrl
       ?? process.env.CALLBACK_BASE_URL
-      ?? "http://localhost:3001";
+      ?? "https://primemarketgateway.onrender.com";
 
     const paystackClient = async (): Promise<PaystackClient | null> => {
       const stored = deps.vault
@@ -2205,7 +2295,7 @@ function redirectBrowserToLogin(req: IncomingMessage, res: ServerResponse, login
   const accept = req.headers["accept"];
   const value = Array.isArray(accept) ? accept.join(", ") : (accept ?? "");
   if (!value.includes("text/html")) return false;
-  const base = process.env.CHECKOUT_BASE_URL ?? "http://localhost:3002";
+  const base = process.env.CHECKOUT_BASE_URL ?? "https://primemarketgateway-murex.vercel.app";
   res.writeHead(303, { location: `${base}${loginPath}` });
   res.end();
   return true;

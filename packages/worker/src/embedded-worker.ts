@@ -1,4 +1,4 @@
-import { LedgerRepo, PaymentsRepo, WebhookRepo, Vault, PayoutRepo, GATEWAY_FEE_BPS, getActiveGateway, payoutsPaused, getPaystackToggles } from '@primemarketpay/db';
+import { LedgerRepo, PaymentsRepo, WebhookRepo, Vault, PayoutRepo, DEFAULT_COLLECTION_FEE_BPS, getActiveGateway, payoutsPaused, getPaystackToggles } from '@primemarketpay/db';
 import { RedisQueue, QUEUES } from '@primemarketpay/queue';
 import { CallbackWorker } from './callback-worker.js';
 import { StatusPoller } from './status-poller.js';
@@ -266,17 +266,18 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
 
     // Settlement fee config (2026-10-07 fee model). The platform takes
     // NO commission at settlement — commission is charged on withdrawals
-    // — so primemarketpayBps is 0, and the gateway portion is the hard-coded
-    // GATEWAY_FEE_BPS. FEE_AKWAPAY_BPS and FEE_GATEWAY_BPS are no longer
-    // read anywhere: a settlement rate must not be changeable from a
-    // service's environment. The settlement paths additionally force
-    // both values via resolveSettlementFeeConfig, so this object is a
-    // statement of the model, not the only line of defence. The reserve
+    // — so primemarketpayBps is 0. The gateway portion here is only the
+    // 1% DEFAULT: since migration 044 the collection rate is admin-set
+    // and stamped on each charge at creation, and the settlement paths
+    // price from that stamp via resolveSettlementFeeConfig /
+    // pinnedSettlementFees, overriding this object. FEE_AKWAPAY_BPS and
+    // FEE_GATEWAY_BPS are no longer read anywhere: a settlement rate
+    // must not be changeable from a service's environment. The reserve
     // withholding was REMOVED by the owner (2026-10-07): reserveBps is 0
     // and FEE_RESERVE_BPS is no longer read.
     const feeConfig = {
       primemarketpayBps: 0,
-      gatewayBps: GATEWAY_FEE_BPS,
+      gatewayBps: DEFAULT_COLLECTION_FEE_BPS,
       reserveBps: 0,
     };
 

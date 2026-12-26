@@ -25,6 +25,7 @@
 import { randomUUID } from 'node:crypto';
 import type { NeonQueryFunction } from '@neondatabase/serverless';
 import { calculatePayoutSplit, type Mode, type SweepMode } from './payments-repo.js';
+import { getCommissionRates } from './platform-settings.js';
 
 /**
  * The mode gate for a sweep query: when the caller passes 'all' the
@@ -267,7 +268,7 @@ export class PayoutRepo {
    */
   async withdrawalCommissionInputs(
     merchantId: string,
-  ): Promise<{ overrideBps: number | null; requestedBps: number | null }> {
+  ): Promise<{ overrideBps: number | null; requestedBps: number | null; platformBps: number }> {
     const [m] = (await this.sql`
       SELECT fee_akwapay_bps_override FROM merchants WHERE id = ${merchantId}::uuid
     `) as unknown as Array<{ fee_akwapay_bps_override: number | null }>;
@@ -282,7 +283,11 @@ export class PayoutRepo {
       requestedBps = a?.requested_commission_bps ?? null;
     } catch { /* pre-migration-019 database — no request on file */ }
 
-    return { overrideBps: m?.fee_akwapay_bps_override ?? null, requestedBps };
+    // The admin-set platform rate (migration 044), read fresh at
+    // queue time — the floor of the resolution order. Fail-soft to
+    // the 5% default inside getCommissionRates.
+    const platformBps = (await getCommissionRates(this.sql)).withdrawalCommissionBps;
+    return { overrideBps: m?.fee_akwapay_bps_override ?? null, requestedBps, platformBps };
   }
 
   async setAutoWithdrawSettings(
@@ -354,15 +359,20 @@ export class PayoutRepo {
     if (!destination) return { queued: false, reason: 'no_settlement_account' };
 
     // The payout deduction: withdrawal commission at the resolved
-    // rate PLUS the flat 2% platform fee, forced on every payout
-    // since 2026-10-15 (owner decision) — calculatePayoutSplit is
-    // the one place that math lives, shared with the manual
-    // /v1/me/payouts path. commission_minor stores the TOTAL.
+    // rate PLUS the admin-set platform fee (default 2%, migration
+    // 044), forced on every payout since 2026-10-15 (owner
+    // decision) — calculatePayoutSplit is the one place that math
+    // lives, shared with the manual /v1/me/payouts path. The rate
+    // is read fresh here, at payout creation, and the split is
+    // stamped on the row — a later rate change never reprices it.
+    // commission_minor stores the TOTAL.
+    const rates = await getCommissionRates(this.sql);
     let split: ReturnType<typeof calculatePayoutSplit>;
     try {
       split = calculatePayoutSplit(input.grossMinor, {
         bps: input.commission.bps,
         capMinor: input.commission.capMinor ?? null,
+        platformFeeBps: rates.payoutPlatformFeeBps,
       });
     } catch {
       return { queued: false, reason: 'amount_not_positive' };

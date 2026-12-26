@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { CediLoader } from "@/components/ui/CediLoader";
 import {
   ArrowRight, ArrowClockwise, CheckCircle, Clock, WarningCircle,
-  XCircle, ShieldCheck, EnvelopeSimple, BookOpen,
+  XCircle, ShieldCheck, BookOpen,
 } from "@phosphor-icons/react";
 
 /**
@@ -172,7 +172,7 @@ export default function PendingPage() {
           ? "We are checking your Ghana Card. No live payments until it is approved."
           : draft || none
             ? "Your account exists. Your application is not submitted yet."
-            : "Your account is not live yet. We will email you when it is.";
+            : "Your account is not live yet. This page updates as soon as it is.";
 
   const due = app?.due ? new Date(app.due) : null;
 
@@ -400,7 +400,7 @@ export default function PendingPage() {
                 </p>
                 <p className="text-[0.9rem] text-[#3E4F45] leading-relaxed">
                   {submitted
-                    ? "We email you the decision. If anything is unclear, we ask — we do not just reject."
+                    ? "This page updates with the decision — check back here. If anything is unclear, we ask — we do not just reject."
                     : moreInfo
                       ? "Send what we asked for above. Then the review continues."
                       : rejected
@@ -412,12 +412,12 @@ export default function PendingPage() {
                 <div className="grid gap-2 sm:grid-cols-2">
                   <Link href="/docs" className="flex min-h-[48px] items-center gap-2.5 rounded-xl border border-[#DCE5DF] bg-white px-3.5 py-2.5 text-[0.88rem] font-semibold text-[#052E22] transition-colors hover:border-[#0A7C42] hover:bg-[#EAF6F0]">
                     <BookOpen size={17} weight="regular" className="shrink-0 text-[#0A7C42]" aria-hidden="true" />
-                    Test keys work meanwhile — read the docs
+                    Your dashboard and API keys open on approval — read the docs meanwhile
                   </Link>
-                  <a href="mailto:support@primemarketpay.com" className="flex min-h-[48px] items-center gap-2.5 rounded-xl border border-[#DCE5DF] bg-white px-3.5 py-2.5 text-[0.88rem] font-semibold text-[#052E22] transition-colors hover:border-[#0A7C42] hover:bg-[#EAF6F0]">
-                    <EnvelopeSimple size={17} weight="regular" className="shrink-0 text-[#0A7C42]" aria-hidden="true" />
-                    <span className="min-w-0 break-all">Stuck? support@primemarketpay.com</span>
-                  </a>
+                  <Link href="/docs/payments" className="flex min-h-[48px] items-center gap-2.5 rounded-xl border border-[#DCE5DF] bg-white px-3.5 py-2.5 text-[0.88rem] font-semibold text-[#052E22] transition-colors hover:border-[#0A7C42] hover:bg-[#EAF6F0]">
+                    <ShieldCheck size={17} weight="bold" className="shrink-0 text-[#0A7C42]" aria-hidden="true" />
+                    <span className="min-w-0">Stuck? Payment help</span>
+                  </Link>
                 </div>
               </div>
 

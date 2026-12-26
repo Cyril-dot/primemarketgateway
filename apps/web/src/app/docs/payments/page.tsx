@@ -23,7 +23,12 @@ export default function Payments() {
           [<span key="e"><Pill tone="green">GET</Pill> <Code>{"/v1/checkout/{id}?cs={client_secret}"}</Code></span>, "Client secret", "Read the intent from the browser; re-queries the gateway while open."],
           [<span key="f"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/momo?cs={client_secret}"}</Code></span>, "Client secret", "Send the direct MoMo prompt after the customer confirms on the consent screen."],
           [<span key="f2"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/paystack?cs={client_secret}"}</Code></span>, "Client secret", "Start secure hosted card or Ghana bank checkout when Paystack is selected for that method."],
-          [<span key="g"><Pill tone="green">GET</Pill> <Code>/v1/banks?country=GH</Code></span>, "Public", "List banks for the disbursement destination picker."],
+          [<span key="g"><Pill tone="green">GET</Pill> <Code>/v1/banks?country=GH</Code></span>, "Public", "List Ghana banks from the selected bank rail (see Ghana — banks)."],
+          [<span key="g2"><Pill tone="green">GET</Pill> <Code>/v1/banks?country=NG</Code></span>, "Public", "Nigeria bank list — not available while no Nigeria gateway is live (501 not_supported)."],
+          [<span key="g3"><Pill tone="green">GET</Pill> <Code>/v1/rates</Code></span>, "Public", "Current admin-set fee rates (customer, collection, withdrawal, payout platform)."],
+          [<span key="g4"><Pill tone="green">GET</Pill> <Code>/v1/account</Code></span>, "Secret / publishable", "Your merchant id and the key's mode — the fastest key check."],
+          [<span key="g5"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/yebeck?cs={client_secret}"}</Code></span>, "Client secret", "Account-name check on the Yebeck rail; advisory only, never blocks the prompt."],
+          [<span key="g6"><Pill tone="red">POST</Pill> <Code>{"/v1/checkout/{id}/validate?cs={client_secret}"}</Code></span>, "Client secret", "Submit an OTP at checkout."],
           [<span key="h"><Pill tone="red">POST</Pill> <Code>/v1/refunds/request</Code></span>, "Public", "Request a refund matched by provider reference and phone."],
           [<span key="i"><Pill tone="green">GET</Pill> <Code>{"/v1/refunds/status/{id}"}</Code></span>, "Public", "Check a refund request's status."],
         ]}
@@ -49,12 +54,12 @@ export default function Payments() {
       <Table
         head={["Field", "Type", "Required", "Notes"]}
         rows={[
-          [<Code key="a">amount</Code>, "integer", "yes", <span key="1"><strong>Minor units.</strong> Pesewas for GHS, kobo for NGN — both are 2 decimal places, so GH&#8373; 250.00 and &#8358;250.00 are each written as 25000. Decimals are rejected. No single deposit above 5,000.00 in the charge currency (<Code>amount_above_maximum</Code>); the 3% fee grosses up from there, so the largest prompt a customer can see is 5,150.00.</span>],
+          [<Code key="a">amount</Code>, "integer", "yes", <span key="1"><strong>Minor units.</strong> Pesewas for GHS, kobo for NGN — both are 2 decimal places, so GH&#8373; 250.00 and &#8358;250.00 are each written as 25000. Decimals are rejected. No single deposit above 5,000.00 in the charge currency (<Code>amount_above_maximum</Code>), judged on the requested amount; the customer fee (3% at the default rate — rates are admin-set, <Code>GET /v1/rates</Code>) grosses up from there, so at default rates the largest prompt a customer can see is 5,150.00.</span>],
           [<Code key="b">currency</Code>, "string", "yes", <span key="2"><Code>GHS</Code> or <Code>NGN</Code>. Defaults to <Code>GHS</Code> if omitted.</span>],
           [<Code key="c">reference</Code>, "string", "yes", "Your own order id. Unique within your account."],
           [<Code key="d">method</Code>, "string", "yes", <span key="3"><Code>mobile_money</Code> (GHS), <Code>card</Code> (GHS when Paystack is selected for card; NGN not live), <Code>bank_transfer</Code> (GHS when Paystack is selected for bank; NGN not live), or <Code>ussd</Code> (NGN only, not live).</span>],
           [<Code key="e">network</Code>, "string", "for mobile_money", <span key="4"><Code>MTN</Code>, <Code>TELECEL</Code> or <Code>AIRTELTIGO</Code>. Ghana only — there is no Nigerian equivalent field, see <Code>bank_code</Code> below for the NGN USSD case.</span>],
-          [<Code key="k">bank_code</Code>, "string", "for ussd", <span key="6">The customer's own bank's numeric code (e.g. <Code>058</Code> for GTBank), not a mobile network. Fetch valid codes from <Code>GET /v1/banks?country=NG</Code> below and let the customer pick their bank — do not ask them to type this from memory.</span>],
+          [<Code key="k">bank_code</Code>, "string", "for ussd", <span key="6">The customer's own bank's numeric code (e.g. <Code>058</Code> for GTBank), not a mobile network. When a Nigeria gateway is live, fetch valid codes from <Code>GET /v1/banks?country=NG</Code> and let the customer pick their bank — do not ask them to type this from memory. Today that list answers <Code>501 not_supported</Code>: no Nigeria gateway is live.</span>],
           [<Code key="f">customer.phone</Code>, "string", "for mobile_money", <span key="5">Local or international. <Code>0244123456</Code> and <Code>233244123456</Code> both work.</span>],
           [<Code key="g">customer.email</Code>, "string", "for GHS card/bank", "Required for hosted card/bank checkout; optional for MoMo. The receipt goes there."],
           [<Code key="h">description</Code>, "string", "no", "Shown to the customer on the prompt where the network supports it."],
@@ -75,7 +80,7 @@ export default function Payments() {
         head={["Currency", "Available methods"]}
         rows={[
           ["GHS", <span key="1"><Code>mobile_money</Code>, <Code>card</Code> and <Code>bank_transfer</Code> when Paystack is selected for those methods</span>],
-          ["NGN", <span key="2"><Code>bank_transfer</Code>, <Code>ussd</Code>, <Code>card</Code></span>],
+          ["NGN — not live", <span key="2"><Code>bank_transfer</Code>, <Code>ussd</Code>, <Code>card</Code> validate in code but cannot complete: no Nigeria gateway is registered on the live deployment</span>],
         ]}
       />
 
@@ -109,22 +114,24 @@ Content-Type: application/json
   "id": "pi_01HXYZ",
   "object": "payment_intent",
   "status": "created",
-  "amount": 25500,
+  "amount": 25750,
   "merchant_amount": 25000,
-  "fee_charged_to_customer": 500,
+  "fee_charged_to_customer": 750,
   "currency": "GHS",
   "reference": "order-4471",
   "next_action": null,
   "client_secret": "cs_...",
-  "checkout_url": "https://primemarketpay.example.com/checkout/pi_01HXYZ?cs=cs_...",
+  "checkout_url": "https://primemarketgateway-murex.vercel.app/checkout/pi_01HXYZ?cs=cs_...",
   "created_at": "2026-08-02T12:42:00Z"
 }`}</Pre>
 
       <P>
         The payment is only <em>created</em> — the gateway has not been called yet, so there
         is no <Code>next_action</Code>. <Code>amount</Code> is the total the customer pays
-        (your <Code>25000</Code> plus the 3% customer fee); <Code>merchant_amount</Code> is
-        what settles to you. Send the customer to <Code>checkout_url</Code> — the{" "}
+        (your <Code>25000</Code> plus the customer fee — 3% at the default rate, so
+        <Code>25750</Code> here; worked examples are at default rates and your admin-set
+        rate may differ — <Code>GET /v1/rates</Code>); <Code>merchant_amount</Code> is
+        what you requested, credited less the collection fee (default 1%) at settlement. Send the customer to <Code>checkout_url</Code> — the{" "}
         <Code>?cs=</Code> client secret is part of the URL. On the checkout page the number
         the intent was created with is verified automatically as soon as it loads, and the
         page lands straight on the consent screen — the registered account name, the amount
@@ -151,9 +158,16 @@ Content-Type: application/json
       <H2 id="ghana-banks">Ghana — banks</H2>
       <Endpoint method="GET" path="/v1/banks?country=GH" auth="Public — no key" />
       <P>
-        Public — no API key required. The live Ghana rail lists the 23 Ghana banks
-        (codes <Code>3003xx</Code>) for the bank-transfer destination picker on
-        disbursements.
+        Public — no API key required. Bank codes are rail-specific, so the list comes
+        from the selected rail and another gateway is never substituted. When Paystack
+        is selected for bank payments, the list is Paystack&rsquo;s Ghana bank list,
+        fetched with the admin-set Paystack keys; if Paystack is selected but its keys
+        are not saved yet, the answer is a plain <Code>503 gateway_unavailable</Code> —
+        no other gateway&rsquo;s list is served instead. When no bank gateway is
+        selected, the active Ghana gateway answers (on the Yebeck rail, the Ghana banks
+        with codes <Code>3003xx</Code>, as in the example below). If the selected
+        gateway cannot list banks, the answer is <Code>501 not_supported</Code>. Use
+        the returned codes exactly as given, for the rail they came from.
       </P>
 
       <Pre label="200 OK">{`{
@@ -195,9 +209,9 @@ Content-Type: application/json
   "id": "pi_01HXAB",
   "object": "payment_intent",
   "status": "requires_action",
-  "amount": 510000,
+  "amount": 515000,
   "merchant_amount": 500000,
-  "fee_charged_to_customer": 10000,
+  "fee_charged_to_customer": 15000,
   "currency": "NGN",
   "reference": "order-4472",
   "next_action": {
@@ -208,7 +222,7 @@ Content-Type: application/json
     "expiresAt": "2026-08-02T13:42:00Z"
   },
   "client_secret": "cs_...",
-  "checkout_url": "https://primemarketpay.example.com/checkout/pi_01HXAB?cs=cs_...",
+  "checkout_url": "https://primemarketgateway-murex.vercel.app/checkout/pi_01HXAB?cs=cs_...",
   "created_at": "2026-08-02T12:42:00Z"
 }`}</Pre>
 
@@ -234,11 +248,11 @@ Content-Type: application/json
       <H3>List Nigerian banks</H3>
       <Endpoint method="GET" path="/v1/banks?country=NG" auth="Public — no key" />
       <P>
-        Public — no API key required. This is reference data your checkout page needs before a
-        payment method is even chosen, so it is not gated behind authentication. The list
-        comes from the active rail: on the live Ghana rail (Yebeck) this answers{" "}
-        <Code>502</Code> — Yebeck lists Ghana banks only — and the Nigeria list is served
-        when the Flutterwave rail is configured.
+        Public — no API key required. No Nigeria gateway is live on the production API
+        today, so this answers a plain <Code>501 not_supported</Code> — a Ghana rail is
+        never asked for Nigeria banks and no list is substituted. The shape below is
+        what it returns once a Nigeria gateway is registered and live; do not build
+        against it for live traffic until then.
       </P>
 
       <Pre label="200 OK">{`{
@@ -267,9 +281,9 @@ Content-Type: application/json
   "id": "pi_01HXCD",
   "object": "payment_intent",
   "status": "requires_action",
-  "amount": 255000,
+  "amount": 257500,
   "merchant_amount": 250000,
-  "fee_charged_to_customer": 5000,
+  "fee_charged_to_customer": 7500,
   "currency": "NGN",
   "reference": "order-4473",
   "next_action": {
@@ -278,16 +292,16 @@ Content-Type: application/json
     "ussd_fallback": "*737*50*2500#"
   },
   "client_secret": "cs_...",
-  "checkout_url": "https://primemarketpay.example.com/checkout/pi_01HXCD?cs=cs_...",
+  "checkout_url": "https://primemarketgateway-murex.vercel.app/checkout/pi_01HXCD?cs=cs_...",
   "created_at": "2026-08-02T12:42:00Z"
 }`}</Pre>
 
       <H2 id="next-action">Handling next_action</H2>
       <P>
-        Branch on <Code>next_action.type</Code>. When it appears depends on the rail: on the
-        Yebeck rail (Ghana) create returns <Code>next_action: null</Code> and the action
-        is set once the customer verifies their number on the checkout page; on other
-        rails it can be returned at creation. The checkout page handles the branch for
+        Branch on <Code>next_action.type</Code>. When it appears depends on the rail: on
+        the direct-prompt Ghana rails (Yebeck, or Paystack MoMo when selected) create
+        returns <Code>next_action: null</Code> and the action is set once the prompt is
+        sent from the checkout page; on other rails it can be returned at creation. The checkout page handles the branch for
         you — this table is for merchants driving their own UI.
       </P>
 
@@ -324,17 +338,19 @@ Content-Type: application/json
   "id": "pi_01HXYZ",
   "object": "payment_intent",
   "status": "succeeded",
-  "amount": 25500,
+  "amount": 25750,
   "merchant_amount": 25000,
-  "fee_charged_to_customer": 500,
+  "fee_charged_to_customer": 750,
   "currency": "GHS",
   "reference": "order-4471"
 }`}</Pre>
 
       <P>
-        <Code>amount</Code> is the grossed total the customer paid. Settle against{" "}
+        <Code>amount</Code> is the grossed total the customer paid (requested plus the
+        customer fee — 3% at the default rate). Settle against{" "}
         <Code>merchant_amount</Code> — the requested figure — or you will over-credit
-        wallets by the fee.
+        wallets by the fee. Your balance is credited the requested amount less the
+        collection fee (default 1%). Rates are admin-set: <Code>GET /v1/rates</Code>.
       </P>
 
       <Note tone="danger" title="The browser returning is not proof of payment">
@@ -353,10 +369,12 @@ Content-Type: application/json
         not a gate — nothing on the payment path refuses on a missing name: create and the
         checkout account check always proceed, and the prompt itself is the final check.
       </P>
-      <Note tone="warn" title="Available on the live Ghana rail">
-        The Yebeck rail looks the number up and returns the registered account-holder
-        name, so on the live Ghana rail this endpoint answers with <Code>verified: true</Code> and
-        the account name. Only a <Code>verified: true</Code> answer approves sending the prompt —
+      <Note tone="warn" title="Checked against the selected rail">
+        The lookup runs against the rail that will actually prompt (never a substitute
+        rail) and returns the registered account-holder name, so where verification is
+        configured for the active gateway this endpoint answers with{" "}
+        <Code>verified: true</Code> and the account name. Where it is not configured,
+        the answer is <Code>501 number_verification_unavailable</Code>. Only a <Code>verified: true</Code> answer approves sending the prompt —
         and the checkout page runs the same lookup for you, but it never blocks the payment
         either: the prompt itself is the final check.
       </Note>
@@ -372,7 +390,7 @@ Content-Type: application/json
         rows={[
           [<Code key="a">phone</Code>, "string", "yes", <span key="1">Local or international. <Code>0244123456</Code> and <Code>233244123456</Code> both work. The response returns the canonical <Code>233…</Code> form.</span>],
           [<Code key="b">network</Code>, "string", "no", <span key="2"><Code>MTN</Code>, <Code>TELECEL</Code> or <Code>AIRTELTIGO</Code>. Detected from the number&apos;s prefix when omitted.</span>],
-          [<Code key="c">amount_minor</Code>, "integer", "no", <span key="3">The amount the merchant is charging, in minor units. When given, the response shows the total the customer will actually pay: requested amount plus the 3% customer fee, exactly as the prompt will ask for it.</span>],
+          [<Code key="c">amount_minor</Code>, "integer", "no", <span key="3">The amount the merchant is charging, in minor units. When given, the response shows the total the customer will actually pay: requested amount plus the customer fee (3% at the default rate; admin-set — <Code>GET /v1/rates</Code>), exactly as the prompt will ask for it.</span>],
           [<Code key="d">currency</Code>, "string", "no", <span key="4"><Code>GHS</Code> by default.</span>],
         ]}
       />
@@ -396,9 +414,9 @@ Content-Type: application/json
   "network": "MTN",
   "amount": {
     "requested_minor": 5000,
-    "customer_fee_minor": 100,
-    "total_minor": 5100,
-    "total_display": "GH₵51.00",
+    "customer_fee_minor": 150,
+    "total_minor": 5150,
+    "total_display": "GH₵51.50",
     "currency": "GHS"
   }
 }`}</Pre>
@@ -435,7 +453,8 @@ Content-Type: application/json
         <Code>methods</Code> availability, <Code>momo_flow</Code> (<Code>yebeck</Code> or{" "}
         <Code>direct</Code>), <Code>next_action</Code> and <Code>expires_at</Code>, plus the receipt in GH₵
         amounts only — <Code>merchant_amount</Code>,{" "}
-        <Code>fee_charged_to_customer</Code> and the grossed total. While the charge is
+        <Code>fee_charged_to_customer</Code> and the grossed total (at the current
+        admin-set customer-fee rate; default 3%). While the charge is
         still open this read also re-queries the gateway (throttled to once per 10
         seconds per charge), so a payment approved on the handset shows as{" "}
         <Code>succeeded</Code> within seconds.
@@ -511,7 +530,7 @@ Content-Type: application/json
       <Table
         head={["Step", "Endpoint", "What happens"]}
         rows={[
-          ["1. Move", <Code key="a">POST /v1/me/payout-account/move</Code>, "Moves an amount into the payout account. The 5% withdrawal commission is taken here (an admin override can change the rate; the default is 5%)."],
+          ["1. Move", <Code key="a">POST /v1/me/payout-account/move</Code>, "Moves an amount into the payout account. The withdrawal commission is taken here — 5% at the default rate; rates are admin-set (a per-merchant override can also apply), so check GET /v1/rates."],
           ["2. Disburse", <Code key="b">POST /v1/me/payout-account/disburse</Code>, <span key="1">Creates a disbursement with <Code>amount_minor</Code>, <Code>account</Code>, <Code>account_name</Code> and <Code>network</Code>. On the Yebeck rail the account name is looked up for you and <Code>account_name</Code> is optional; on rails that do not verify, the typed name is required. Sent instantly at any amount — no approval lock.</span>],
           ["3. Check", <Code key="c">GET /v1/me/payouts</Code>, "Withdrawal status. A legacy pending withdrawal shows as pending — never “awaiting approval”."],
         ]}
@@ -521,7 +540,12 @@ Content-Type: application/json
         successful disburse returns <Code>201</Code> with{" "}
         <Code>{"{ id, status, currency, amount_minor, commission_minor: 0, provider_fee_minor, provider, net_minor, message }"}</Code>{" "}
         — <Code>net_minor</Code> is what lands with the recipient, and no commission is
-        taken at the send because it was taken at the move.
+        taken at the send because it was taken at the move. Automatic withdrawals are
+        priced differently: the withdrawal commission (default 5%) plus a payout
+        platform fee (default 2%) in one stored total — at default rates GH&#8373;1,000
+        automatic pays out GH&#8373;930.00. All rates are admin-set; worked examples
+        are at default rates and your admin-set rate may differ —{" "}
+        <Code>GET /v1/rates</Code>.
       </P>
       <H3>Admin Paystack payout — ready money only</H3>
       <P>
@@ -577,7 +601,7 @@ Content-Type: application/json
         a second request for the same payment returns <Code>200</Code> with{" "}
         <Code>already_requested: true</Code>; no matching succeeded charge returns{" "}
         <Code>404 refund_not_matched</Code>; a bad body returns <Code>400 invalid_input</Code>.
-        The refund amount is the charge amount minus the PIN fee. An admin approves it
+        The refund amount is the requested amount — the gross charge amount minus the pinned customer fee. An admin approves it
         before any money moves. When the original payment came through Paystack, the
         approved refund is sent back through Paystack against the original transaction;
         duplicate or ambiguous refund attempts are never blind-resent.

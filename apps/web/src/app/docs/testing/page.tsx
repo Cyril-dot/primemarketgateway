@@ -13,15 +13,18 @@ export default function Testing() {
       <H1>Testing scenarios</H1>
       <Lead>
         Force every failure you will meet in production — decline, timeout, pending,
-        duplicate — deterministically, with test keys and no real money.
+        duplicate — deterministically, on a local test-mode server with no real money.
+        The live API has no mock mode.
       </Lead>
       <P>
         Test mode reproduces the failures you will actually meet, not just the happy path. You
         should not be finding out what a timeout does in production on a Friday. In test mode
         the mock rail answers instead of a real gateway: no money moves and no prompt ever
-        reaches a real handset. One honest caveat: the mock rail only loads when the API
-        server boots in test mode — the production server boots live, so run this
-        walkthrough on a local stack (see below) and verify production with a real GH₵1.
+        reaches a real handset. One honest caveat, stated plainly: the mock rail only loads
+        when an API server boots in test mode — the production API at <Code>https://primemarketgateway.onrender.com</Code> 
+        boots live, so this whole walkthrough is <strong>local development only</strong>,
+        against your own local stack (the <Code>localhost</Code> URLs below are that local
+        stack, not PrimeMarket Pay). Verify production with a real GH₵1 payment instead.
       </P>
 
       <Note tone="info" title="How test mode decides">
@@ -32,10 +35,13 @@ export default function Testing() {
 
       <H2 id="test-keys">Test keys and test numbers</H2>
       <P>
-        Create a test key the moment you sign up — Dashboard → Developers → New test
-        key. Test keys look like <Code>sk_test_...</Code> and cannot read or write live
-        data; that boundary is enforced in the database. Live keys (
-        <Code>sk_live_...</Code>) are issued once verification is approved.
+        Keys are created at Dashboard → Developers once your merchant application is
+        approved and your account is active. While the application is pending or under
+        review the dashboard — including Developers — is blocked and you wait on the
+        pending screen, so test keys cannot be created meanwhile. Test keys look like{" "}
+        <Code>sk_test_...</Code> and cannot read or write live data; that boundary is
+        enforced in the database. Live keys (<Code>sk_live_...</Code>) are likewise
+        issued from Developers after approval.
       </P>
       <Note tone="info" title="There are no magic test MoMo numbers">
         Unlike card gateways, PrimeMarket Pay does not reserve special phone numbers
@@ -60,14 +66,15 @@ export default function Testing() {
 
       <H2 id="walkthrough">A full walkthrough</H2>
       <P>
-        Run the stack locally for this walkthrough — three terminals: the API, the ingress
-        that receives gateway callbacks, and the worker that drains the queue. Then drive it
-        from a fourth. The mock callback below is refused in production; it only exists on a
-        local run.
+        Local development only: run the stack locally for this walkthrough — three
+        terminals: the API, the ingress that receives gateway callbacks, and the worker
+        that drains the queue. Then drive it from a fourth. The mock callback below
+        exists only on that local test-mode run; it is not an endpoint on the live API
+        and must never be pointed at production.
       </P>
 
       <H3>1. A payment that succeeds</H3>
-      <Pre label="Create the intent">{`REF="order-$(uuidgen | cut -c1-8)"
+      <Pre label="Create the intent — local test-mode stack only">{`REF="order-$(uuidgen | cut -c1-8)"
 
 curl http://localhost:3000/v1/payment_intents \\
   -H "Authorization: Bearer sk_test_..." \\
@@ -87,15 +94,17 @@ curl http://localhost:3000/v1/payment_intents \\
         callback the gateway would have sent.
       </P>
 
-      <Pre label="Simulate the customer approving">{`curl http://localhost:3001/provider/mock/callback/YOUR_CALLBACK_TOKEN \\
+      <Pre label="Simulate the customer approving — local mock callback only">{`curl http://localhost:3001/provider/mock/callback/YOUR_CALLBACK_TOKEN \\
   -H "Content-Type: application/json" \\
   -d "{\\"order_id\\": \\"MOCK-$REF\\", \\"status\\": \\"COMPLETED\\", \\"amount\\": \\"250.00\\"}"`}</Pre>
 
       <P>
         Your webhook fires within a few seconds. The balance in your dashboard moves by the net
-        amount, after fees: on this GH&#8373; 250.00 payment the customer pays GH&#8373; 257.50
-        (the 3% fee on top) and you are credited GH&#8373; 247.50 — 99% of the requested amount,
-        after the 1% settlement deduction. There is no reserve withholding.
+        amount, after fees: on this GH&#8373; 250.00 payment, at default rates the
+        customer pays GH&#8373; 257.50 (the 3% customer fee on top) and you are credited
+        GH&#8373; 247.50 — 99% of the requested amount, after the 1% collection fee.
+        Rates are admin-set and your rate may differ — <Code>GET /v1/rates</Code> on the
+        live API returns the current rates. There is no reserve withholding.
       </P>
 
       <H3>2. A payment that fails</H3>
@@ -190,13 +199,14 @@ WHERE status = 'unknown';`}</Pre>
       <P>
         When those pass, try the calls in the{" "}
         <Link href="/docs/payments" className="font-semibold text-[#0A7C42] hover:text-[#D92D20] hover:underline">Payments reference</Link>{" "}
-        against your own test account.
+        against your own account on the live API (<Code>https://primemarketgateway.onrender.com/v1</Code>).
       </P>
 
       <H2 id="live-test">Verify production with a real GH₵1</H2>
       <P>
         Test mode proves your code; it cannot prove the live gateway. Before you call a deploy
-        done, run one real GH₵1 payment with a live key: create the intent, open the{" "}
+        done, run one real GH₵1 payment with a live key against 
+        <Code>https://primemarketgateway.onrender.com/v1</Code>: create the intent, open the{" "}
         <Code>checkout_url</Code>, confirm on the consent screen, approve the prompt on the
         phone with your MoMo PIN, and watch it settle. A payment approved on the handset
         credits the merchant in about 5–7 seconds with the page open, within 15–20 seconds

@@ -8,7 +8,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { neon } from '@neondatabase/serverless';
-import { IdentityRepo, PaymentsRepo, WebhookRepo, AdminRepo, SessionRepo, LedgerRepo, PayoutRepo, Vault, DocumentStore, purgeExpiredDocuments, GATEWAY_FEE_BPS, getActiveGateway, resolveGatewayKey, migrate, directUrl, normalizeCallbackBaseUrl, getPaystackSettings } from '@primemarketpay/db';
+import { IdentityRepo, PaymentsRepo, WebhookRepo, AdminRepo, SessionRepo, LedgerRepo, PayoutRepo, Vault, DocumentStore, purgeExpiredDocuments, DEFAULT_COLLECTION_FEE_BPS, getActiveGateway, resolveGatewayKey, migrate, directUrl, normalizeCallbackBaseUrl, getPaystackSettings } from '@primemarketpay/db';
 import { mintApiKey, mintMerchantPublicId } from '@primemarketpay/identity';
 import { SmileIdVendor } from './smile-id.js';
 import { makeCheckoutRechecker, type RecheckOutcome } from './checkout-recheck.js';
@@ -173,7 +173,7 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
     opts.callbackBaseUrl
       ?? process.env.CALLBACK_BASE_URL
       ?? process.env.PUBLIC_CALLBACK_BASE_URL
-      ?? `http://localhost:${process.env.INGRESS_PORT ?? 3001}`,
+      ?? 'https://primemarketgateway.onrender.com',
   );
 
   // Active gateway at boot (migration 027): read once here so the
@@ -626,7 +626,7 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
       webhooks: new WebhookRepo(sql as never),
       providers: built.providers,
       mode: resolveMode(),
-      feeConfig: { primemarketpayBps: 0, gatewayBps: GATEWAY_FEE_BPS, reserveBps: 0 },
+      feeConfig: { primemarketpayBps: 0, gatewayBps: DEFAULT_COLLECTION_FEE_BPS, reserveBps: 0 },
       payouts: new PayoutRepo(sql as never),
       autoWithdraw: autoWithdrawConfigFromEnv(),
       onChargeResolved: makeChargeResolutionHandler(sql, (level, msg, fields) =>

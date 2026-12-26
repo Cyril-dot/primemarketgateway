@@ -8,7 +8,7 @@ Talks to the PrimeMarket Pay backend over `/api/v1/*`.
 **Brand:** red `#D92D20` + deep green `#052E22` / green `#0A7C42`,
 white/mint surfaces, Sora headings + Inter body + JetBrains Mono for
 code, API keys and money figures. SVG line icons (Phosphor), zero
-emoji. Placeholder domain: `primemarketpay.example.com`.
+emoji. Live: https://primemarketgateway-murex.vercel.app (backend https://primemarketgateway.onrender.com).
 
 ## Run it
 
@@ -39,7 +39,7 @@ npm run build               # from repo root: npm run build:web
 
 | Route | State |
 |---|---|
-| `/` | Marketing homepage: hero with labelled DEMO dashboard preview, MoMo/card/bank method cards, features, pricing (inherited rates, unconfirmed), developers, FAQ |
+| `/` | Marketing homepage: hero with labelled DEMO dashboard preview, MoMo/card/bank method cards, features, pricing (admin-set rates, defaults 1% collection / 5% withdrawal), developers, FAQ |
 | `/login`, `/register`, `/reset`, `/apply` | Auth + merchant application, wired to the API/session |
 | `/dashboard` | Merchant dashboard: overview/balance, payments, payment links, settlements/payouts, customers, developers (API keys + webhooks), account/settings/KYC |
 | `/admin` | Owner/admin console, separate from merchant: merchants, applications, payouts, refunds, stuck queue, settings |
@@ -53,11 +53,10 @@ npm run build               # from repo root: npm run build:web
   checkout, payment links, payouts, admin console, webhooks/API keys.
 - **Demo, labelled:** homepage preview card, dashboard sample data
   when the backend is unreachable, `/checkout/demo`.
-- **Not wired yet:** card + bank charging. The tabs are fully designed
-  with local validation and an honest "not enabled for this merchant
-  yet" state — no fake charge, no fake success. Backend providers
-  exist, but no card/bank checkout endpoint is exposed to the web
-  checkout yet.
+- **Card + bank:** Ghana card/bank run through Paystack hosted checkout
+  when the admin selects Paystack for those methods, saves usable keys,
+  and switches them on; until then the tabs show the honest not-enabled
+  state — no fake charge, no fake success, no gateway substituted.
 - **Nigeria:** NGN methods exist in code; no Nigeria gateway is
   registered on the live deployment, so NGN payments cannot complete
   there. Do not present Nigeria as live.

@@ -56,7 +56,7 @@ export async function POST(
   }
 
   const cs = (req.nextUrl.searchParams.get('cs') ?? body.cs ?? '').trim();
-  const apiBase = process.env.PRIMEMARKETPAY_API_URL ?? 'http://localhost:3000';
+  const apiBase = process.env.PRIMEMARKETPAY_API_URL ?? 'https://primemarketgateway.onrender.com';
   const url = `${apiBase}/v1/checkout/${id}/momo?cs=${encodeURIComponent(cs)}`;
 
   let apiRes: Response;

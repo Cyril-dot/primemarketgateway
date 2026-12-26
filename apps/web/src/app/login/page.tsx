@@ -26,7 +26,16 @@ export default function LoginPage() {
         method: "POST",
         body: JSON.stringify({ email: f.get("email"), password: f.get("password") }),
       });
-      router.push("/dashboard");
+      // Route by approval status: only an active merchant goes to
+      // the dashboard. Anyone still awaiting approval goes
+      // straight to /pending — never via a dashboard flash. If
+      // /me cannot be read, /dashboard's own gate decides.
+      let dest = "/dashboard";
+      try {
+        const me = await api<{ merchant: { status: string } | null }>("/me");
+        if (!me.merchant || me.merchant.status !== "active") dest = "/pending";
+      } catch { /* dashboard gate handles it */ }
+      router.push(dest);
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not sign in.");

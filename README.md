@@ -10,16 +10,18 @@ double-entry ledger where a gateway timeout is never treated as a failure.
   code, API keys and money figures.
 - **Live collection method:** Ghana mobile money (MTN, Telecel,
   AirtelTigo) by direct prompt, through hosted checkout and payment links.
-- **Card + bank:** checkout screens are designed, but card/bank charging
-  is **not enabled yet** — no card/bank checkout endpoint is exposed to
-  the web checkout. NGN methods exist in code; no Nigeria gateway is
-  registered on the live deployment.
-- **Fees:** inherited model (customer fee on top, 1% collection
-  deduction, 5% withdrawal commission) — **unconfirmed for go-live**;
-  confirm rates and the real domain before launch. Code uses the
-  `primemarketpay.example.com` placeholder domain.
-- **Status:** see `PRIMEMARKET_TODO.md` for build status, env and
-  deploy steps. Local build — not pushed, not live.
+- **Card + bank:** Ghana card/bank run through Paystack hosted checkout
+  when the admin selects Paystack for those methods, saves usable keys,
+  and switches them on; otherwise checkout shows the honest not-enabled
+  state and the API refuses plainly. NGN methods exist in code; no
+  Nigeria gateway is registered on the live deployment.
+- **Fees:** admin-set rates with defaults — customer fee on top
+  (default 3%), collection fee at settlement (default 1%), withdrawal
+  commission (default 5%), payout platform fee on automatic withdrawals
+  (default 2%). Current rates: `GET /v1/rates` (public).
+- **Live:** web https://primemarketgateway-murex.vercel.app ·
+  backend https://primemarketgateway.onrender.com (API under `/v1`).
+  See `PRIMEMARKET_TODO.md` for build status, env and deploy steps.
 
 > Provenance: this codebase was cloned from the CediLink repository and
 > fully rebranded to PrimeMarket Pay; package scope is

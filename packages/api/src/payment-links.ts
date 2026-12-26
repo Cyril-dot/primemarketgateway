@@ -175,7 +175,7 @@ export async function handlePaymentLinkRoutes(
     }
 
     const reference = `plink_${slug}_${randomBytes(9).toString("base64url").replace(/[^a-zA-Z0-9]/g, "").slice(0, 12)}`;
-    const checkoutBase = (process.env.CHECKOUT_BASE_URL ?? "http://localhost:3002").replace(/\/$/, "");
+    const checkoutBase = (process.env.CHECKOUT_BASE_URL ?? "https://primemarketgateway-murex.vercel.app").replace(/\/$/, "");
     const intentBody = {
       amount: amountMinor,
       currency: "GHS",

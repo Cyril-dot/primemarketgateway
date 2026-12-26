@@ -21,7 +21,7 @@ export const metadata: Metadata = {
     "Take your first PrimeMarket Pay payment: create a payment intent, send the customer to checkout, and confirm with a signed webhook.",
 };
 
-const CURL_CREATE = `curl http://localhost:3000/v1/payment_intents \\
+const CURL_CREATE = `curl https://primemarketgateway.onrender.com/v1/payment_intents \\
   -H "Authorization: Bearer <redacted>" \\
   -H "Idempotency-Key: $(uuidgen)" \\
   -H "Content-Type: application/json" \\
@@ -35,7 +35,7 @@ const CURL_CREATE = `curl http://localhost:3000/v1/payment_intents \\
   }'`;
 
 const NODE_CREATE = `// Server-side only — the secret key never ships to a browser.
-const res = await fetch("http://localhost:3000/v1/payment_intents", {
+const res = await fetch("https://primemarketgateway.onrender.com/v1/payment_intents", {
   method: "POST",
   headers: {
     Authorization: \`Bearer \${process.env.PRIMEMARKETPAY_SECRET_KEY}\`,
@@ -117,7 +117,8 @@ export default function DocsIntro() {
 
       <div className="mt-9">
         <Lead>
-          Ghana mobile money runs by direct prompt on MTN, Telecel and AT. The
+          The live API base URL is <Code>https://primemarketgateway.onrender.com/v1</Code>; hosted checkout lives on 
+        <Code>https://primemarketgateway-murex.vercel.app</Code>. Ghana mobile money runs by direct prompt on MTN, Telecel and AT. The
           platform admin chooses the active MoMo gateway; Paystack is one selectable
           option alongside the existing gateways, never a silent substitute. Card and
           Ghana bank transfer can also route through Paystack hosted checkout when the
@@ -134,6 +135,14 @@ export default function DocsIntro() {
           shows the honest not-enabled state and the API refuses plainly. No other
           gateway is substituted. Raw card or bank details are never collected on
           PrimeMarket Pay pages; the customer enters them on the secure hosted page.
+        </P>
+        <P>
+          Fees are <strong>admin-set rates with defaults</strong>: a customer fee on top
+          (default 3%), a collection fee deducted at settlement (default 1%), a withdrawal
+          commission (default 5%), and a payout platform fee on automatic withdrawals
+          (default 2%). Worked examples in these docs are computed at default rates; your
+          admin-set rate may differ — <Code>GET /v1/rates</Code> (public, no key) returns
+          the current rates.
         </P>
       </div>
 
@@ -164,7 +173,7 @@ export default function DocsIntro() {
         <DocCard
           icon="payouts"
           title="Payouts"
-          body="Move settled balance into your payout account, then disburse to mobile money or bank. Admin Paystack payouts open only when money is ready for disbursement."
+          body="Move settled balance into your payout account, then disburse to mobile money. Admin Paystack payouts to MoMo or bank open only when money is ready for disbursement."
           href="/docs/payments#payouts"
           cta="How payouts work"
         />
@@ -178,14 +187,14 @@ export default function DocsIntro() {
         <DocCard
           icon="keys"
           title="API keys"
-          body="Publishable keys for the browser, secret keys for your server, test keys from the moment you sign up. Idempotency keys on every mutating request."
+          body="Publishable keys for the browser, secret keys for your server — issued from Dashboard → Developers once your merchant application is approved. Idempotency-Key on every charge creation."
           href="/docs/authentication"
           cta="Authentication"
         />
         <DocCard
           icon="flask"
           title="Testing"
-          body="A mock rail driven by your reference string: force a decline, a timeout, a pending payment — deterministically, before real money is involved."
+          body="A mock rail driven by your reference string — local test-mode server only, never on the live API: force a decline, a timeout, a pending payment before real money is involved."
           href="/docs/testing"
           cta="Testing scenarios"
           badge="Start here"
@@ -198,11 +207,13 @@ export default function DocsIntro() {
       <Steps
         steps={[
           {
-            title: "Sign up and copy your test secret key",
+            title: "Sign up, get approved, copy your secret key",
             body: (
               <>
-                Test keys work from the moment you sign up, before verification clears —
-                Dashboard → Developers → New test key. No verification needed to start.
+                While your merchant application is pending or under review the dashboard —
+                including Developers — is blocked and you wait on the pending screen; keys
+                cannot be created meanwhile. Once your application is approved and your
+                account is active, create your key at Dashboard → Developers.
               </>
             ),
           },
@@ -249,19 +260,22 @@ export default function DocsIntro() {
       <Pre label="Response · 201 Created">{`{
   "id": "pi_01HXYZ",
   "status": "created",
-  "amount": 25500,
+  "amount": 25750,
   "merchant_amount": 25000,
-  "fee_charged_to_customer": 500,
+  "fee_charged_to_customer": 750,
   "currency": "GHS",
   "reference": "order-4471",
   "next_action": null,
   "client_secret": "cs_...",
-  "checkout_url": "https://primemarketpay.example.com/checkout/pi_01HXYZ?cs=cs_..."
+  "checkout_url": "https://primemarketgateway-murex.vercel.app/checkout/pi_01HXYZ?cs=cs_..."
 }`}</Pre>
 
       <P>
-        <Code>amount</Code> is the total the customer will pay (your <Code>25000</Code> plus the 3% customer fee);
-        <Code>merchant_amount</Code> is the amount that settles to you. Send the customer
+        <Code>amount</Code> is the total the customer will pay (your <Code>25000</Code> plus
+        the customer fee — 3% at the default rate, so <Code>25750</Code> here; at default
+        rates, your admin-set rate may differ — <Code>GET /v1/rates</Code>);
+        <Code>merchant_amount</Code> is the amount you requested, credited to your balance
+        less the collection fee (default 1%) when the payment settles. Send the customer
         to <Code>checkout_url</Code> — the <Code>?cs=</Code> client secret in it is part of
         the URL. On the checkout page the number the intent was created with is verified
         automatically as soon as it loads, and the page lands straight on the consent
@@ -282,7 +296,7 @@ export default function DocsIntro() {
         head={["Stage", "What it means", "What you do"]}
         rows={[
           [<Pill key="1">created</Pill>, "We have the intent, nothing has been asked of the customer, and the gateway has not been called yet.", "Nothing — send the customer to checkout_url."],
-          [<Pill key="2" tone="amber">requires_action</Pill>, "The customer needs to approve a prompt or complete a redirect. On the live Yebeck rail (Ghana) this is set once the prompt is sent — create returns created with no next_action, and requires_action appears on other rails at creation.", <span key="a">Send them to <Code>checkout_url</Code> — the checkout page reads <Code>next_action</Code> and branches.</span>],
+          [<Pill key="2" tone="amber">requires_action</Pill>, "The customer needs to approve a prompt or complete a redirect. On the direct-prompt Ghana rails (Yebeck, or Paystack MoMo when selected) create returns created with no next_action; this is set once the prompt is sent. Other rails can return it at creation.", <span key="a">Send them to <Code>checkout_url</Code> — the checkout page reads <Code>next_action</Code> and branches.</span>],
           [<Pill key="3" tone="amber">processing</Pill>, "In flight at the gateway.", "Wait."],
           [<Pill key="4" tone="green">succeeded</Pill>, "Money moved. Confirmed by us, not just claimed by a callback.", "Ship the goods."],
           [<Pill key="5" tone="red">failed</Pill>, "Terminal. The customer declined, had no funds, or the number was wrong.", "Show the reason and let them retry."],
@@ -309,7 +323,7 @@ export default function DocsIntro() {
         failed deploy check. Note: this is at the API root, not under{" "}
         <Code>/v1</Code>.
       </P>
-      <Pre label="Version check">{`curl http://localhost:3000/version
+      <Pre label="Version check">{`curl https://primemarketgateway.onrender.com/version
 
 { "status": "ok", "commit": "...", "mode": "live",
   "checkoutRecheck": "enabled", "degraded": false }`}</Pre>

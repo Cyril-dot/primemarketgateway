@@ -39,7 +39,7 @@ export interface AutoWithdrawConfig {
   /**
    * Only the CAP is global config. The commission RATE is per merchant
    * and is resolved at queue time (admin override > merchant's requested
-   * rate > platform default — resolveWithdrawalCommissionBps), so it
+   * rate > admin-set platform rate — resolveWithdrawalCommissionBps), so it
    * cannot live on this env-built object. FEE_WITHDRAWAL_BPS used to set
    * a single global rate here; it no longer sets the rate anywhere.
    */
@@ -77,8 +77,10 @@ export async function queueAutoWithdrawalOnSuccess(
   try {
     const scheduledFor = nextPayoutCutoff(input.now ?? new Date(), cfg.cutoffHourUtc);
     // Per-merchant rate, resolved the same way the manual withdrawal
-    // endpoint resolves it — an auto-withdrawal must never be priced
-    // differently from a manual one for the same merchant.
+    // endpoint resolves it (override > requested > admin-set
+    // platform rate, read fresh in withdrawalCommissionInputs) — an
+    // auto-withdrawal must never be priced differently from a manual
+    // one for the same merchant.
     const bps = resolveWithdrawalCommissionBps(
       await payouts.withdrawalCommissionInputs(input.merchantId),
     );

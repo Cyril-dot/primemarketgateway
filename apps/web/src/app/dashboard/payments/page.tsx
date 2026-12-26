@@ -10,6 +10,7 @@ import { NetworkTag } from "@/components/dashboard/NetworkTag";
 import { useMe, useDemo } from "@/components/dashboard/Shell";
 import { demoPayments } from "@/lib/demo";
 import { api, ApiError, formatMoney } from "@/lib/api";
+import { usePlatformRates, fmtBps } from "@/lib/rates";
 
 interface Payment {
   id: string; reference: string; amountMinor: string; currency: string; status: string;
@@ -19,8 +20,8 @@ interface Payment {
 const FILTERS = ["", "succeeded", "pending", "failed", "unknown", "requires_action"];
 const METHODS = ["", "mobile_money", "card", "bank_transfer"];
 const TERMINAL = new Set(["succeeded", "paid", "failed", "rejected", "expired", "reversed"]);
-/** Inherited pricing: 1% collection fee deducted at settlement. */
-const FEE_BPS = 100;
+/** Collection fee deducted at settlement — the admin-set rate
+    (GET /v1/rates), defaulting to 1% until it loads. */
 
 function statusAccent(status: string): string {
   if (status === "succeeded" || status === "paid" || status === "completed") return "#0A7C42";
@@ -102,9 +103,9 @@ function StatusTimeline({ p, reduced }: { p: Payment; reduced: boolean }) {
   );
 }
 
-function PaymentDetail({ p, reduced }: { p: Payment; reduced: boolean }) {
+function PaymentDetail({ p, reduced, feeBps }: { p: Payment; reduced: boolean; feeBps: number }) {
   const gross = BigInt(p.amountMinor);
-  const fee = (gross * BigInt(FEE_BPS)) / 10000n;
+  const fee = (gross * BigInt(feeBps)) / 10000n;
   const net = gross - fee;
   const meta = methodMeta(p.method);
   const fields: { label: string; value: React.ReactNode }[] = [
@@ -163,7 +164,7 @@ function PaymentDetail({ p, reduced }: { p: Payment; reduced: boolean }) {
               <dd><Money minor={gross.toString()} currency={p.currency} className="font-semibold text-[#0C1210]" /></dd>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <dt className="text-[#5B6B61]">PrimeMarket fee (1%)</dt>
+              <dt className="text-[#5B6B61]">PrimeMarket fee ({fmtBps(feeBps)})</dt>
               <dd><Money minor={fee.toString()} currency={p.currency} className="text-[#B42318]" /></dd>
             </div>
             <div className="flex items-center justify-between gap-3 border-t border-[#EEF3F0] pt-2">
@@ -173,7 +174,7 @@ function PaymentDetail({ p, reduced }: { p: Payment; reduced: boolean }) {
           </dl>
           {p.status !== "succeeded" && (
             <p className="mt-3 text-[0.76rem] leading-relaxed text-[#7A8A80]">
-              Shown at the standard 1% rate — the fee is only taken when a payment settles.
+              Shown at the current {fmtBps(feeBps)} rate — the fee is only taken when a payment settles.
             </p>
           )}
         </div>
@@ -215,6 +216,7 @@ function PaymentsSkeleton() {
 }
 
 export default function Payments() {
+  const rates = usePlatformRates();
   const me = useMe();
   const demo = useDemo();
   const loadGen = useRef(0);
@@ -450,7 +452,7 @@ export default function Payments() {
                               className="overflow-hidden"
                             >
                               <div className="mx-4 mb-4 rounded-2xl bg-[#F7FAF8] p-4">
-                                <PaymentDetail p={p} reduced={reduced} />
+                                <PaymentDetail p={p} reduced={reduced} feeBps={rates.collectionBps} />
                               </div>
                             </motion.div>
                           )}
@@ -529,7 +531,7 @@ export default function Payments() {
                                   initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }}
                                   transition={{ duration: reduced ? 0 : 0.25 }}
                                 >
-                                  <PaymentDetail p={p} reduced={reduced} />
+                                  <PaymentDetail p={p} reduced={reduced} feeBps={rates.collectionBps} />
                                 </motion.div>
                               </td>
                             </tr>
