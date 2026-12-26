@@ -22,8 +22,9 @@ https://primemarketgateway-murex.vercel.app/docs/integration
 8. Full sample — Node
 9. Payment links, refunds, rates
 10. Payouts — next day, admin authorized
-11. Errors and limits
-12. Go-live checklist
+11. Integration console (API key)
+12. Errors and limits
+13. Go-live checklist
 
 ## Base URL, keys, auth
 
@@ -43,8 +44,15 @@ Keys come from Dashboard → Developers once your merchant application is approv
 `GET /v1/account` — secret or publishable key.
 
 ```json
-{ "merchant_id": "mch_...", "mode": "live" }
+{ "merchant_id": "mch_...", "mode": "live", "merchant_name": "Your Shop",
+  "balances": { "payable_minor": 20000, "payout_minor": 50000, "currency": "GHS" },
+  "payout": { "available_minor": 28000, "pending_opens_tomorrow_minor": 30000,
+    "processing_minor": 0, "awaiting_authorization_minor": 0,
+    "opens_at": "2026-12-27T00:00:00.000Z",
+    "rule": "Payouts are next day and need admin authorization." } }
 ```
+
+`balances`/`payout` are `null` only if balances cannot be read — the key test itself still answers `200`.
 
 Do this first in every integration and in your health checks. A `401` here means the key is wrong, revoked, or the wrong mode — fix that before debugging payments.
 
@@ -278,11 +286,26 @@ app.post(
 
 ## Payment links, refunds, rates
 
-Payment links are created in the dashboard and shared as a URL; customers pay through the same checkout (OTP included) with no integration. Refunds: `POST /v1/refunds/request` with `{ provider_ref, phone, reason }` (public, matched to a succeeded charge; admin approves before money moves), status at `GET /v1/refunds/status/{id}`. Current fee rates: `GET /v1/rates` (public) — never hardcode percentages.
+Payment links are created in the dashboard or with your secret key (`POST /v1/payment_links`, list with `GET /v1/payment_links`) and shared as a URL; customers pay through the same checkout (OTP included) with no integration. Refunds: `POST /v1/refunds/request` with `{ provider_ref, phone, reason }` (public, matched to a succeeded charge; admin approves before money moves), status at `GET /v1/refunds/status/{id}`. Current fee rates: `GET /v1/rates` (public) — never hardcode percentages.
 
 ## Payouts — next day, admin authorized
 
-Money collected today opens **tomorrow** (Africa/Accra), and an admin authorizes every payout before any transfer sends. Moving into the payout account is immediate; a request may be created ahead with a future `eligible_at`, but authorizing early answers `409 not_yet_eligible`. Dashboard session flow: `POST /v1/me/payout-account/move` (withdrawal commission taken here, default 5%), then `POST /v1/me/payout-account/disburse` creates the request as `awaiting_authorization` with an `eligible_at` date — nothing moves until an admin authorizes it on/after that date. Track with `GET /v1/me/payouts`; `GET /v1/me` returns `payoutEligibility` (available / opens tomorrow / processing). There is no public payouts API and no payout webhook.
+Money collected today opens **tomorrow** (Africa/Accra), and an admin authorizes every payout before any transfer sends. Moving into the payout account is immediate; a request may be created ahead with a future `eligible_at`, but authorizing early answers `409 not_yet_eligible`. Dashboard session flow: `POST /v1/me/payout-account/move` (withdrawal commission taken here, default 5%), then `POST /v1/me/payout-account/disburse` creates the request as `awaiting_authorization` with an `eligible_at` date — nothing moves until an admin authorizes it on/after that date. Track with `GET /v1/me/payouts`; `GET /v1/me` returns `payoutEligibility` (available / opens tomorrow / processing). With your secret key you can also request and track payouts — see the console section below. There is no payout webhook.
+
+## Integration console (API key)
+
+Everything below is scoped to your key's merchant and mode. Reads accept either key; writes need the secret key.
+
+| Call | What it does |
+| --- | --- |
+| `GET /v1/account` | Merchant, mode, GHS balances, payout buckets (available / opens tomorrow / processing / awaiting authorization) |
+| `POST /v1/payment_links` | Create a link: `{ title, description?, amount_minor? }` (`amount_minor` null = customer enters amount). `GET /v1/payment_links` lists yours. The public pay page stays `GET /v1/payment_links/{slug}` — no key |
+| `POST /v1/webhook_endpoints` | Register `{ url, events? }`; the `whsec_...` secret is shown once. `GET /v1/webhook_endpoints` lists yours (`active`, `secret_last_four` — never the secret) |
+| `GET /v1/webhook_deliveries` | Your recent 20 deliveries: event type, URL, attempts, delivered/dead, last status |
+| `POST /v1/payout_requests` | Request a payout from your payout account: `{ amount_minor, account, account_name?, network }` (`MTN`/`TELECEL`/`AIRTELTIGO`, GHS). Answers `201 { id, status: "awaiting_authorization", eligible_at, amount_minor, currency, message }` |
+| `GET /v1/payout_requests` | Your recent 20 requests, destination masked |
+
+A payout request only reserves the money and waits: it sends nothing. Money collected today is eligible tomorrow (`eligible_at` says when), and an admin must authorize before any transfer sends — there is no API path around that. Refusals are plain: `400 insufficient_payout_balance` (move more into the payout account first, or wait for open requests), `400 amount_too_large`, `403 not_active`.
 
 ## Errors and limits
 

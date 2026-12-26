@@ -21,7 +21,7 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { parseApiKey, verifyKeyHash, authenticate, httpStatusFor, type MerchantStatus } from '@primemarketpay/identity';
 import type { ChargeRow, IdentityRepo, PaymentsRepo, WebhookRepo, Vault, Mode } from '@primemarketpay/db';
@@ -30,8 +30,9 @@ import { handleMeRoutes, type MeDeps } from './me.js';
 import { handleApplyRoutes, type ApplyDeps } from './apply.js';
 import { handleOpsRoutes, type OpsDeps } from './ops.js';
 import { handlePaymentLinkRoutes } from './payment-links.js';
+import { handlePaymentLinkMeRoutes } from './me-payment-links.js';
 import { handleRefundRoutes, type RefundDeps } from './refunds.js';
-import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, getPaystackToggles, getCommissionRates, DEFAULT_COMMISSION_RATES, getMerchantPaymentMethods, combinePaymentMethods, merchantMethodEnabled, merchantMethodLabel } from '@primemarketpay/db';
+import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, getPaystackToggles, getCommissionRates, DEFAULT_COMMISSION_RATES, getMerchantPaymentMethods, combinePaymentMethods, merchantMethodEnabled, merchantMethodLabel, payoutBuckets, payoutEligibleAt, todayCollectedMinor, presentPayoutStatus } from '@primemarketpay/db';
 import { FAIL_LIMIT, getInFlightInitiation, getPhoneBlock, normaliseGhPhone, recordInitiationFailure, type PhoneBlockInfo } from './phone-guard.js';
 import { mintWebhookSecret } from '@primemarketpay/identity';
 import type { PaymentProvider, ProviderContext } from '@primemarketpay/providers-contract';
@@ -1251,6 +1252,10 @@ async function route(
   // Public payment-link routes — the slug is the capability, no API
   // key. Paying a link runs executeCreateIntent under the link's
   // merchant, so there is exactly one intent-creation path.
+  // The EXACT path /v1/payment_links (no slug) is not public: the
+  // public handler only matches /:slug[/pay] and returns false for
+  // the exact path, so it falls through to API-key auth below,
+  // where the integration console creates/lists its own links.
   if (path.startsWith('/v1/payment_links')) {
     const handled = await handlePaymentLinkRoutes(req, res, path, {
       sql: cfg.sql,
@@ -1324,7 +1329,40 @@ async function route(
   }
 
   if (req.method === 'GET' && path === '/v1/account') {
-    return send(res, 200, { merchant_id: ctx.merchantPublicId, mode: ctx.mode });
+    return getAccount(res, cfg, ctx, log);
+  }
+
+  // Integration console (API-key) routes. Reads work with either
+  // key type; writes already required the secret key above
+  // (requiresSecretKey). Everything is scoped to the key's
+  // merchant + mode — no route takes a merchant id.
+  if ((req.method === 'POST' || req.method === 'GET') && path === '/v1/payment_links') {
+    if (!cfg.sql) {
+      return sendError(res, 501, 'not_configured', 'Payment links are not configured on this deployment.');
+    }
+    // One implementation: the dashboard handler, re-pathed. The
+    // merchant comes from the API key, never from the caller.
+    await handlePaymentLinkMeRoutes(req, res, '/v1/me/payment_links', ctx.merchantId, {
+      sql: cfg.sql,
+      log,
+    });
+    return;
+  }
+
+  if (req.method === 'GET' && path === '/v1/webhook_endpoints') {
+    return listWebhookEndpoints(res, cfg, ctx);
+  }
+
+  if (req.method === 'GET' && path === '/v1/webhook_deliveries') {
+    return listWebhookDeliveries(res, cfg, ctx);
+  }
+
+  if (req.method === 'POST' && path === '/v1/payout_requests') {
+    return createPayoutRequest(req, res, cfg, ctx, log);
+  }
+
+  if (req.method === 'GET' && path === '/v1/payout_requests') {
+    return listPayoutRequests(res, cfg, ctx);
   }
 
   if (req.method === 'POST' && path === '/v1/verify-number') {
@@ -2146,6 +2184,359 @@ function validateCreateIntent(b: CreateIntentBody): { code: string; message: str
     }
   }
   return null;
+}
+
+/* ------------------------------------------------------------------ *
+ * Integration console — API-key account, webhooks, payout requests
+ *
+ * The console a merchant drives with their Bearer key. Same money
+ * rules as the dashboard (me.ts): payouts are next day (today's
+ * collections open tomorrow, Africa/Accra) and every payout needs
+ * admin authorization before any transfer sends. A payout request
+ * here only RESERVES and waits as 'requested' (presented
+ * 'awaiting_authorization') — there is no send path in this file,
+ * and no way for a key to bypass the admin gate.
+ * ------------------------------------------------------------------ */
+
+const PAYOUT_RULE = 'Payouts are next day and need admin authorization.';
+
+/** Ledger balance for one account code, scoped to merchant+mode. */
+async function consoleLedgerBalanceMinor(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  sql: any,
+  ctx: AuthedRequest,
+  code: string,
+  currency: string,
+): Promise<bigint> {
+  const [bal] = (await sql`
+    SELECT COALESCE(SUM(ab.balance_minor), 0)::text AS balance
+    FROM account_balances ab
+    JOIN ledger_accounts la ON la.id = ab.account_id
+    WHERE la.merchant_id = ${ctx.merchantId}::uuid
+      AND la.code = ${code}
+      AND la.currency = ${currency}
+      AND la.mode = ${ctx.mode}::api_mode
+  `) as Array<{ balance: string }>;
+  return BigInt(bal?.balance ?? '0');
+}
+
+function isoOrNull(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+/**
+ * GET /v1/account — key test plus, when the database is wired,
+ * the merchant name, GHS balances and the payout buckets the
+ * console renders. Fail-soft: no sql or a failed read still
+ * answers 200 with balances/payout null, because this endpoint's
+ * first job is proving the key works.
+ */
+async function getAccount(
+  res: ServerResponse,
+  cfg: ApiConfig,
+  ctx: AuthedRequest,
+  log: NonNullable<ApiConfig['log']>,
+): Promise<void> {
+  const base = { merchant_id: ctx.merchantPublicId, mode: ctx.mode };
+  if (!cfg.sql) {
+    return send(res, 200, { ...base, merchant_name: null, balances: null, payout: null });
+  }
+  try {
+    const sql = cfg.sql;
+    const now = new Date();
+    const [[merchant], payableMinor, payoutMinor, todayCollected, payoutSums] = await Promise.all([
+      sql`
+        SELECT legal_name, trading_name FROM merchants WHERE id = ${ctx.merchantId}::uuid
+      ` as Promise<Array<{ legal_name: string | null; trading_name: string | null }>>,
+      consoleLedgerBalanceMinor(sql, ctx, 'merchant_payable', 'GHS'),
+      consoleLedgerBalanceMinor(sql, ctx, 'merchant_payout', 'GHS'),
+      todayCollectedMinor(sql, ctx.merchantId, ctx.mode, 'GHS', now),
+      sql`
+        SELECT
+          COALESCE(SUM(amount_minor) FILTER (WHERE status IN ('awaiting_code'::payout_status, 'requested'::payout_status, 'pending_approval'::payout_status, 'approved'::payout_status)), 0)::text AS reserved,
+          COALESCE(SUM(amount_minor) FILTER (WHERE status IN ('requested'::payout_status, 'pending_approval'::payout_status)), 0)::text AS awaiting_authorization,
+          COALESCE(SUM(amount_minor) FILTER (WHERE status IN ('approved'::payout_status, 'processing'::payout_status, 'unknown'::payout_status)), 0)::text AS processing
+        FROM payouts
+        WHERE merchant_id = ${ctx.merchantId}::uuid AND mode = ${ctx.mode}::api_mode
+      ` as Promise<Array<{ reserved: string; awaiting_authorization: string; processing: string }>>,
+    ]);
+    const buckets = payoutBuckets({
+      payableMinor,
+      payoutMinor,
+      todayCollectedMinor: todayCollected,
+      reservedMinor: BigInt(payoutSums[0]?.reserved ?? '0'),
+      processingMinor: BigInt(payoutSums[0]?.processing ?? '0'),
+      now,
+    });
+    return send(res, 200, {
+      ...base,
+      merchant_name: merchant?.trading_name || merchant?.legal_name || null,
+      balances: {
+        payable_minor: Number(payableMinor),
+        payout_minor: Number(payoutMinor),
+        currency: 'GHS',
+      },
+      payout: {
+        available_minor: Number(buckets.availableMinor),
+        pending_opens_tomorrow_minor: Number(buckets.pendingOpensTomorrowMinor),
+        processing_minor: Number(buckets.processingMinor),
+        awaiting_authorization_minor: Number(BigInt(payoutSums[0]?.awaiting_authorization ?? '0')),
+        opens_at: buckets.opensAt.toISOString(),
+        rule: PAYOUT_RULE,
+      },
+    });
+  } catch (err) {
+    log('warn', 'account balances unavailable — answering key test only', {
+      merchantId: ctx.merchantPublicId, error: String(err),
+    });
+    return send(res, 200, { ...base, merchant_name: null, balances: null, payout: null });
+  }
+}
+
+/** GET /v1/webhook_endpoints — own endpoints, secret never returned. */
+async function listWebhookEndpoints(
+  res: ServerResponse,
+  cfg: ApiConfig,
+  ctx: AuthedRequest,
+): Promise<void> {
+  if (!cfg.sql) {
+    return sendError(res, 501, 'not_configured', 'Webhook endpoints are not configured on this deployment.');
+  }
+  const rows = (await cfg.sql`
+    SELECT id, url, enabled_events, disabled_at, created_at, secret_last_four
+    FROM webhook_endpoints
+    WHERE merchant_id = ${ctx.merchantId}::uuid AND mode = ${ctx.mode}::api_mode
+    ORDER BY created_at DESC
+  `) as Array<{
+    id: string; url: string; enabled_events: string[] | null;
+    disabled_at: unknown; created_at: unknown; secret_last_four: string;
+  }>;
+  return send(res, 200, {
+    data: rows.map((r) => ({
+      id: r.id,
+      url: r.url,
+      events: r.enabled_events ?? ['*'],
+      active: r.disabled_at == null,
+      created_at: isoOrNull(r.created_at),
+      secret_last_four: r.secret_last_four,
+    })),
+  });
+}
+
+/** GET /v1/webhook_deliveries — own recent 20, newest first. */
+async function listWebhookDeliveries(
+  res: ServerResponse,
+  cfg: ApiConfig,
+  ctx: AuthedRequest,
+): Promise<void> {
+  if (!cfg.sql) {
+    return sendError(res, 501, 'not_configured', 'Webhook deliveries are not configured on this deployment.');
+  }
+  const rows = (await cfg.sql`
+    SELECT d.id, e.event_type, d.url, d.attempts, d.delivered_at,
+           d.last_status, d.dead_at, d.created_at
+    FROM webhook_deliveries d
+    JOIN webhook_events e ON e.id = d.event_id
+    WHERE d.merchant_id = ${ctx.merchantId}::uuid AND d.mode = ${ctx.mode}::api_mode
+    ORDER BY d.created_at DESC
+    LIMIT 20
+  `) as Array<{
+    id: string; event_type: string; url: string; attempts: number;
+    delivered_at: unknown; last_status: number | null; dead_at: unknown; created_at: unknown;
+  }>;
+  return send(res, 200, {
+    data: rows.map((r) => ({
+      id: r.id,
+      event_type: r.event_type,
+      url: r.url,
+      attempts: Number(r.attempts),
+      delivered_at: isoOrNull(r.delivered_at),
+      last_status: r.last_status == null ? null : Number(r.last_status),
+      dead_at: isoOrNull(r.dead_at),
+      created_at: isoOrNull(r.created_at),
+    })),
+  });
+}
+
+interface PayoutRequestBody {
+  amount_minor?: unknown;
+  currency?: unknown;
+  account?: unknown;
+  account_name?: unknown;
+  network?: unknown;
+}
+
+/**
+ * POST /v1/payout_requests — request a payout from the payout
+ * account with the secret key. Mirrors the dashboard disburse
+ * gates (me.ts): active merchant, GHS MoMo, valid network,
+ * positive amount, single-withdrawal cap, and reservation-aware
+ * affordability against the payout-account balance. The row is
+ * created 'requested' with an eligible_at (now when covered by
+ * yesterday-and-before money, tomorrow when it needs today's
+ * collections) and waits for admin authorization — this endpoint
+ * never sends.
+ */
+async function createPayoutRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  cfg: ApiConfig,
+  ctx: AuthedRequest,
+  log: NonNullable<ApiConfig['log']>,
+): Promise<void> {
+  if (!cfg.sql) {
+    return sendError(res, 501, 'not_configured', 'Payout requests are not configured on this deployment.');
+  }
+  const sql = cfg.sql;
+  let body: PayoutRequestBody;
+  try {
+    body = JSON.parse(await readBody(req, MAX_BODY_BYTES)) as PayoutRequestBody;
+  } catch {
+    return sendError(res, 400, 'invalid_json', 'Request body is not valid JSON.');
+  }
+  if (typeof body.amount_minor !== 'number' || !Number.isInteger(body.amount_minor) || body.amount_minor <= 0) {
+    return sendError(res, 400, 'invalid_amount', 'amount_minor must be a positive integer in minor units (pesewas for GHS).');
+  }
+  const amount = BigInt(body.amount_minor);
+  const currency = typeof body.currency === 'string' && body.currency.trim()
+    ? body.currency.trim().toUpperCase()
+    : 'GHS';
+  if (currency !== 'GHS') {
+    return sendError(res, 400, 'unsupported_currency', 'Payouts are Ghana mobile money (GHS) only.');
+  }
+  const account = typeof body.account === 'string' ? body.account.trim() : '';
+  if (!account) {
+    return sendError(res, 400, 'destination_required', 'A destination MoMo number is required.');
+  }
+  const network = typeof body.network === 'string' ? body.network.trim().toUpperCase() : '';
+  if (!['MTN', 'TELECEL', 'AIRTELTIGO'].includes(network)) {
+    return sendError(res, 400, 'invalid_network', 'network must be MTN, TELECEL or AIRTELTIGO.');
+  }
+  const destinationName = typeof body.account_name === 'string' && body.account_name.trim()
+    ? body.account_name.trim()
+    : 'Customer';
+
+  const [merchant] = (await sql`
+    SELECT status FROM merchants WHERE id = ${ctx.merchantId}::uuid
+  `) as Array<{ status: string }>;
+  if (!merchant || merchant.status !== 'active') {
+    return sendError(res, 403, 'not_active', 'Payouts are available once your business verification is approved.');
+  }
+
+  // Max single withdrawal (migration 034, GH₵10,000 default),
+  // fail-soft to the default pre-migration — same as me.ts.
+  let maxWithdrawalMinor = 1000000n;
+  try {
+    const [limitRow] = (await sql`
+      SELECT max_withdrawal_minor::text AS max_withdrawal FROM platform_settings LIMIT 1
+    `) as Array<{ max_withdrawal: string | null }>;
+    if (limitRow?.max_withdrawal != null) maxWithdrawalMinor = BigInt(limitRow.max_withdrawal);
+  } catch { /* pre-migration 034: default stands */ }
+  if (amount > maxWithdrawalMinor) {
+    return sendError(res, 400, 'amount_too_large',
+      `A single withdrawal is at most ${formatAmountDisplay(maxWithdrawalMinor, currency)}. Split the amount and try again.`);
+  }
+
+  // Reservation-aware affordability: open payout-account requests
+  // hold against the balance until their ledger debit lands.
+  const payoutBalance = await consoleLedgerBalanceMinor(sql, ctx, 'merchant_payout', currency);
+  const [resv] = (await sql`
+    SELECT COALESCE(SUM(amount_minor), 0)::text AS reserved
+    FROM payouts
+    WHERE merchant_id = ${ctx.merchantId}::uuid
+      AND source = 'payout_account'
+      AND status IN ('awaiting_code'::payout_status, 'approved'::payout_status,
+                     'requested'::payout_status, 'pending_approval'::payout_status)
+      AND mode = ${ctx.mode}::api_mode
+  `) as Array<{ reserved: string }>;
+  const reserved = BigInt(resv?.reserved ?? '0');
+  const available = payoutBalance - reserved;
+  if (amount > available) {
+    return sendError(res, 400, 'insufficient_payout_balance',
+      reserved > 0n
+        ? `Your payout account holds ${formatAmountDisplay(payoutBalance, currency)}, with ${formatAmountDisplay(reserved, currency)} already waiting for confirmation. You can request up to ${formatAmountDisplay(available > 0n ? available : 0n, currency)} more.`
+        : `Your payout account holds ${formatAmountDisplay(payoutBalance, currency)}. Move more from your main balance first.`);
+  }
+
+  const now = new Date();
+  const buckets = payoutBuckets({
+    payableMinor: await consoleLedgerBalanceMinor(sql, ctx, 'merchant_payable', currency),
+    payoutMinor: payoutBalance,
+    todayCollectedMinor: await todayCollectedMinor(sql, ctx.merchantId, ctx.mode, currency, now),
+    reservedMinor: reserved,
+    processingMinor: 0n,
+    now,
+  });
+  const eligibleAt = amount <= buckets.availableMinor ? now : payoutEligibleAt(now);
+
+  const id = randomUUID();
+  const publicId = `po_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  // requested_by stays NULL: it references merchant_users (the
+  // dashboard actor); an API-key request has no dashboard user.
+  // The column is nullable (migration 008), same as admin rows.
+  await sql`
+    INSERT INTO payouts (id, public_id, merchant_id, mode, amount_minor, currency, status, source,
+                         destination_kind, destination_account, destination_name, destination_network,
+                         requested_by, commission_minor, net_minor, provider_key, eligible_at, scheduled_for)
+    VALUES (${id}::uuid, ${publicId}, ${ctx.merchantId}::uuid, ${ctx.mode}::api_mode,
+            ${amount.toString()}::bigint, ${currency}, 'requested'::payout_status, 'payout_account',
+            'mobile_money', ${account}, ${destinationName}, ${network},
+            NULL, ${'0'}::bigint, ${amount.toString()}::bigint, 'paystack',
+            ${eligibleAt.toISOString()}::timestamptz, ${eligibleAt.toISOString()}::timestamptz)
+  `;
+  log('info', 'payout requested via API key, awaiting admin authorization', {
+    merchantId: ctx.merchantPublicId, publicId, amountMinor: amount.toString(),
+    eligibleAt: eligibleAt.toISOString(),
+  });
+  return send(res, 201, {
+    id: publicId,
+    status: presentPayoutStatus('requested'),
+    eligible_at: eligibleAt.toISOString(),
+    amount_minor: Number(amount),
+    currency,
+    message: eligibleAt.getTime() > now.getTime()
+      ? `Requested. ${formatAmountDisplay(amount, currency)} opens for payout on ${eligibleAt.toISOString().slice(0, 10)} and needs admin authorization before it sends.`
+      : `Requested. ${formatAmountDisplay(amount, currency)} is awaiting admin authorization before it sends.`,
+  });
+}
+
+/** GET /v1/payout_requests — own recent 20, destination masked. */
+async function listPayoutRequests(
+  res: ServerResponse,
+  cfg: ApiConfig,
+  ctx: AuthedRequest,
+): Promise<void> {
+  if (!cfg.sql) {
+    return sendError(res, 501, 'not_configured', 'Payout requests are not configured on this deployment.');
+  }
+  const rows = (await cfg.sql`
+    SELECT public_id, amount_minor::text AS amount_minor, currency, status,
+           eligible_at, requested_at, destination_account, destination_name
+    FROM payouts
+    WHERE merchant_id = ${ctx.merchantId}::uuid AND mode = ${ctx.mode}::api_mode
+    ORDER BY requested_at DESC
+    LIMIT 20
+  `) as Array<{
+    public_id: string; amount_minor: string; currency: string; status: string;
+    eligible_at: unknown; requested_at: unknown;
+    destination_account: string; destination_name: string;
+  }>;
+  return send(res, 200, {
+    data: rows.map((r) => ({
+      id: r.public_id,
+      amount_minor: Number(BigInt(r.amount_minor)),
+      currency: r.currency,
+      status: presentPayoutStatus(r.status),
+      eligible_at: isoOrNull(r.eligible_at),
+      requested_at: isoOrNull(r.requested_at),
+      destination_account: r.destination_account.length > 2
+        ? `${'•'.repeat(4)}${r.destination_account.slice(-2)}`
+        : '••',
+      destination_name: r.destination_name,
+    })),
+  });
 }
 
 /* ------------------------------------------------------------------ *

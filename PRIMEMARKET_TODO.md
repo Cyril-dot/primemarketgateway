@@ -421,3 +421,27 @@ Every surface brought to v6 Paystack/Stripe reference standard, red+green:
 - Redeploy Vercel web (docs+preview) and Render backend
   (validate parity). Test: /preview paste key, GH₵5, phone,
   prompt/OTP/PIN, receipt.
+
+## v20 — full integration console (26 Dec 2026)
+- /preview upgraded to integration console: Connect (balances +
+  next-day payout buckets), Collect (intent/prompt/OTP/PIN/poll/
+  receipt, card/bank hosted), Payment link create/list/status,
+  Webhooks register/list/deliveries + local HMAC signature
+  simulator with signed-sample generator, Code generator (Node
+  collect + webhook handler, env placeholders only), Payout view
+  + request form (next-day, admin authorizes, nothing sends),
+  7-step checklist ticking from real session results. Key
+  browser-memory only, Clear wipes all state.
+- Backend API-key endpoints: GET /v1/account extended
+  (merchant_name/balances/payout buckets, fail-soft),
+  POST+GET /v1/payment_links (exact; slug stays public),
+  GET /v1/webhook_endpoints + /v1/webhook_deliveries,
+  POST+GET /v1/payout_requests (requested/awaiting_authorization,
+  reservation-aware, eligible_at next-day rule, no send path).
+- Verified: suite 670 (667 pass, 3 skipped, 0 fail) incl.
+  console-api 8; web tsc + next build pass; screenshots
+  primemarket-console-v20-* desktop/360/320 overflow 0
+  (API stubbed, stated plainly).
+- Redeploy Render backend first, then Vercel web. Test:
+  /preview paste key, connect, GH₵5 collect, link, webhook
+  sample verify, payout view.

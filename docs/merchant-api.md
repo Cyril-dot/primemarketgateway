@@ -555,6 +555,32 @@ manual-move commission only, so the platform fee is never mixed into it.
 
 ---
 
+## Integration console (API key)
+
+Scoped to your key's merchant and mode; reads accept either key,
+writes need the secret key.
+
+- `GET /v1/account` — `{ merchant_id, mode, merchant_name,
+  balances: { payable_minor, payout_minor, currency: "GHS" },
+  payout: { available_minor, pending_opens_tomorrow_minor,
+  processing_minor, awaiting_authorization_minor, opens_at, rule } }`.
+  `balances`/`payout` are `null` only when balances cannot be read;
+  the key test still answers `200`.
+- `POST /v1/payment_links` `{ title, description?, amount_minor? }`
+  creates a link (`201`, same shape as the dashboard); `GET
+  /v1/payment_links` lists yours as `{ data: [...] }`. The exact
+  path needs your key; `GET /v1/payment_links/{slug}` stays the
+  public pay page.
+- `GET /v1/webhook_endpoints` — `{ data: [{ id, url, events,
+  active, created_at, secret_last_four }] }`; the secret itself is
+  only ever shown once, at `POST /v1/webhook_endpoints` creation.
+- `GET /v1/webhook_deliveries` — recent 20: `{ data: [{ id,
+  event_type, url, attempts, delivered_at, last_status, dead_at,
+  created_at }] }`.
+- Payout requests: see Withdrawals below.
+
+---
+
 ## Withdrawals
 
 Payouts are **next day** and need **admin authorization**. Move money from your
@@ -590,10 +616,16 @@ fee is deducted; Paystack's own transfer fee, when reported, is
 recorded at settlement). No commission is taken at the send; it was
 taken at the move.
 
-**There is no public payouts API.** Withdrawals are dashboard
-operations, authenticated by your signed-in session — not by a secret
-key. There are no `POST /v1/payouts` or `POST /v1/disbursements`
-endpoints on PrimeMarket Pay; do not build against them.
+With your **secret key** you can also request a payout:
+`POST /v1/payout_requests` with `{ amount_minor, account,
+account_name?, network }` (GHS MoMo) reserves the amount from your
+payout account and answers `201 { id, status:
+"awaiting_authorization", eligible_at, amount_minor, currency,
+message }`; `GET /v1/payout_requests` lists your recent 20
+(destination masked). It never sends by itself — next-day
+eligibility and admin authorization still gate every transfer,
+exactly as in the dashboard. There are no `POST /v1/payouts` or
+`POST /v1/disbursements` endpoints; do not build against them.
 
 `POST /v1/me/payouts` is retired and answers `410 withdrawals_replaced`
 — use the payout-account endpoints above.
