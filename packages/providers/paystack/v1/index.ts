@@ -229,17 +229,23 @@ export class PaystackProviderV1 implements PaymentProvider {
    * Passed" live, 2026-12-26 — the old checkout+<ref>@primemarketpay.com
    * fallback). Real customer email always wins. MoMo payers may
    * skip email, so fall back to the owner's live sample-mail pool
-   * (admin/env-configurable), rotated deterministically by
-   * reference hash: retries of one intent keep the same email,
-   * transactions spread across the pool. Paystack receipts for
-   * email-less charges land in these inboxes.
+   * (admin/env-configurable). STABLE PER PHONE NUMBER, never
+   * rotated per attempt: Paystack docs say "Unable to process
+   * transaction" is its fraud system hotlisting after multiple
+   * failed/varied attempts in a short period (clears ~24h) —
+   * live 2026-12-27 the same MTN number was charged under a
+   * different pool email on every retry and prompts stopped.
+   * One number always presents the same email, like one customer.
+   * No phone (hosted card/bank): stable per reference.
+   * Paystack receipts for email-less charges land in these inboxes.
    */
   private emailFor(req: CollectionRequest, reference: string): string {
     const email = req.customer.email?.trim().toLowerCase();
     if (email && isUsableEmail(email)) return email;
     const pool = (this.creds.fallbackEmails ?? []).map((e) => e.trim().toLowerCase()).filter(isUsableEmail);
     const list = pool.length ? pool : [...DEFAULT_SAMPLE_EMAILS];
-    return list[hashRef(reference) % list.length]!;
+    const local = req.customer.msisdn ? toLocalMsisdn(req.customer.msisdn) : null;
+    return list[hashRef(local ?? reference) % list.length]!;
   }
 
   async initiateCollection(req: CollectionRequest, ctx: ProviderContext): Promise<ProviderResult<CollectionAck>> {
@@ -291,8 +297,25 @@ export class PaystackProviderV1 implements PaymentProvider {
     }, ctx);
     const env = envelope(res.json);
     if (!env.ok) {
-      ctx.log('warn', '[PM-PAYSTACK] direct MoMo charge refused', { reference, httpStatus: res.status, message: env.message });
-      return Err(this.fail(this.http.httpStatusToCode(res.status), env.message, { httpStatus: res.status, raw: res.json }));
+      // Paystack refusal shape: message "Charge attempted",
+      // data.message "Unable to process transaction",
+      // code unprocessed_transaction = fraud-system hotlist
+      // (docs: multiple failed attempts, clears ~24h; also fires
+      // while a prompt for the number is already pending).
+      // Never show the customer raw "Charge attempted".
+      const dataMessage = str(env.data.message);
+      const providerCode = str((res.json as Record<string, unknown>)?.code);
+      const hotlisted = providerCode === 'unprocessed_transaction'
+        || /unable to process/i.test(dataMessage ?? '');
+      const message = hotlisted
+        ? 'Payment could not be started. If a prompt is already on your phone, approve it there. Otherwise wait a while and try once. No money was taken.'
+        : (dataMessage ?? env.message);
+      ctx.log('warn', '[PM-PAYSTACK] direct MoMo charge refused', {
+        reference, httpStatus: res.status, message: env.message, dataMessage, providerCode,
+      });
+      return Err(this.fail(this.http.httpStatusToCode(res.status), message, {
+        httpStatus: res.status, raw: res.json, ...(providerCode ? { providerCode } : {}),
+      }));
     }
     const status = chargeStatusToCanonical(env.data.status);
     const displayText = str(env.data.display_text);

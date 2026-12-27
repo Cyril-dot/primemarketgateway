@@ -673,7 +673,9 @@ test('email-less MoMo charge uses live sample pool, never example/test/localhost
   assert.ok(POOL.includes(String(calls[0].body?.email)), `pool email, got ${calls[0].body?.email}`);
 });
 
-test('sample pool rotates across references, stable for same intent retry', async () => {
+test('sample email stable per phone across attempts, never rotated per reference', async () => {
+  // Live 2026-12-27: same number charged under a different pool
+  // email every retry -> Paystack fraud hotlist, no prompt.
   const seen = new Set<string>();
   for (let i = 0; i < 40; i++) {
     const { calls, fetchImpl } = mockFetch(okCharge);
@@ -681,15 +683,34 @@ test('sample pool rotates across references, stable for same intent retry', asyn
       collection({ reference: `order_${i}`, customer: { msisdn: '233551234987' } }), ctx);
     seen.add(String(calls[0].body?.email));
   }
-  assert.ok(seen.size > 1, `rotates, saw ${[...seen].join(',')}`);
-  const emails: string[] = [];
-  for (let i = 0; i < 2; i++) {
-    const { calls, fetchImpl } = mockFetch(okCharge);
-    await provider(fetchImpl).initiateCollection(
-      collection({ reference: 'plink_test-payment-lncdeh_x', customer: { msisdn: '233551234987' } }), ctx);
-    emails.push(String(calls[0].body?.email));
+  assert.equal(seen.size, 1, `one number, one email, saw ${[...seen].join(',')}`);
+  // Local and +233 forms of the same number agree.
+  const a = mockFetch(okCharge);
+  await provider(a.fetchImpl).initiateCollection(collection({ customer: { msisdn: '0551234987' } }), ctx);
+  assert.equal(a.calls[0].body?.email, [...seen][0]);
+  // Charge payload matches Paystack Ghana docs exactly.
+  assert.equal(a.calls[0].body?.currency, 'GHS');
+  assert.equal(typeof a.calls[0].body?.amount, 'number');
+  assert.deepEqual(a.calls[0].body?.mobile_money, { phone: '0551234987', provider: 'mtn' });
+});
+
+test('unprocessed_transaction refusal gives plain customer message, provider code kept', async () => {
+  const { fetchImpl } = mockFetch(() => ({
+    status: 400,
+    json: {
+      status: false, message: 'Charge attempted', type: 'api_error', code: 'unprocessed_transaction',
+      data: { reference: 'r', status: 'failed', message: 'Unable to process transaction' },
+    },
+  }));
+  const result = await provider(fetchImpl).initiateCollection(
+    collection({ customer: { msisdn: '233551234987' } }), ctx);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.match(result.error.message, /No money was taken/);
+    assert.doesNotMatch(result.error.message, /Charge attempted/);
+    assert.equal(result.error.providerCode, 'unprocessed_transaction');
+    assert.equal(result.error.httpStatus, 400);
   }
-  assert.equal(emails[0], emails[1], 'same intent keeps same sample email');
 });
 
 test('real customer email wins; sample-domain customer email falls back to pool', async () => {
