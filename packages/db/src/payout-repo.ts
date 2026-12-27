@@ -104,7 +104,7 @@ export type QueueAutoWithdrawalResult =
 
 export interface MerchantNotificationInput {
   merchantId: string;
-  kind: 'payout_approved' | 'payout_rejected' | 'payout_paid' | 'payout_failed' | 'payout_unknown' | 'number_blocked';
+  kind: 'payout_approved' | 'payout_rejected' | 'payout_paid' | 'payout_failed' | 'payout_unknown';
   title: string;
   body: string;
   payoutPublicId?: string | null;

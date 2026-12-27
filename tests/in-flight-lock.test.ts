@@ -1,25 +1,8 @@
 /**
- * The in-flight lock, end to end (owner fix, 2026-10-20).
- *
- * Prompts stay approvable at the telco for an hour, so the lock that
- * stops prompt-stacking must live that long too — it used to release
- * at 10 minutes, and every retry inside the gap minted a sibling
- * prompt for the same payment. And a refusal is only useful if it
- * tells the client WHICH intent is holding the number, so the
- * customer can be reattached to the prompt already on their phone
- * instead of starting over.
- *
- * Covered here:
- *   (a) a second initiation for the same number inside the window →
- *       429 payment_in_progress carrying the in-flight intent's id
- *       and status; the checkout credential rides along ONLY when
- *       the in-flight intent belongs to the requesting merchant;
- *   (b) once the first intent reaches a terminal state (or ages out
- *       of the window) the number may initiate again;
- *   (c) a payment-link pay hits the same lock through the shared
- *       creation path, with the reattach fields intact;
- *   (d) the pay-link PAGE honours the contract: it special-cases
- *       payment_in_progress before any idempotency-key rotation.
+ * No number block (owner order 2026-12-27): a live payment for a
+ * number never blocks a new one — same merchant, another merchant,
+ * or payment link. Idempotency/reference still prevent double
+ * credit per intent.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -185,50 +168,19 @@ function inFlightIntent(overrides: Partial<SeededIntent> = {}): SeededIntent {
   };
 }
 
-interface InProgressError {
-  code: string;
-  message: string;
-  retry_after_seconds: number;
-  retry_at: string;
-  intent_id?: string;
-  intent_status?: string;
-  client_secret?: string;
-  checkout_url?: string;
-}
-
-test('(a) a second initiation inside the window is refused with the in-flight intent named', async () => {
+test('(a) a second initiation for the same number succeeds while first is live', async () => {
   await withApi([inFlightIntent()], async (base, f) => {
     const res = await postIntent(base, f.secret.plaintext, 'retry-1');
-    assert.equal(res.status, 429);
-    const body = (await res.json()) as { error: InProgressError };
-    // The original contract is intact…
-    assert.equal(body.error.code, 'payment_in_progress');
-    assert.match(body.error.message, /already in progress/);
-    assert.ok(body.error.retry_after_seconds > 500 && body.error.retry_after_seconds <= 600);
-    assert.ok(body.error.retry_at);
-    // …and the refusal now names the intent holding the number, so
-    // the client can reattach instead of minting a sibling prompt.
-    assert.equal(body.error.intent_id, 'pi_inflight1');
-    assert.equal(body.error.intent_status, 'requires_action');
-    // Same merchant → the checkout credential rides along.
-    assert.equal(body.error.client_secret, 'cs_inflight');
-    assert.match(body.error.checkout_url ?? '', /\/checkout\/pi_inflight1\?cs=cs_inflight$/);
-    // Nothing new was created.
-    assert.equal(f.created.length, 0);
+    assert.equal(res.status, 201);
+    assert.equal(f.created.length, 1);
   });
 });
 
-test("(a) another merchant's in-flight intent is named but its checkout stays sealed", async () => {
+test("(a) another merchant's live payment never blocks this number", async () => {
   await withApi([inFlightIntent({ merchant_id: OTHER_MERCHANT })], async (base, f) => {
     const res = await postIntent(base, f.secret.plaintext, 'retry-2');
-    assert.equal(res.status, 429);
-    const body = (await res.json()) as { error: InProgressError };
-    assert.equal(body.error.intent_id, 'pi_inflight1');
-    assert.equal(body.error.intent_status, 'requires_action');
-    // No way into somebody else's checkout.
-    assert.equal(body.error.client_secret, undefined);
-    assert.equal(body.error.checkout_url, undefined);
-    assert.equal(f.created.length, 0);
+    assert.equal(res.status, 201);
+    assert.equal(f.created.length, 1);
   });
 });
 
@@ -251,44 +203,24 @@ test('(b) an in-flight intent older than the window frees the number', async () 
   });
 });
 
-test('(c) paying a link whose number already has a live prompt returns the reattach 429', async () => {
+test('(c) paying a link whose number already has a live prompt still succeeds', async () => {
   await withApi([inFlightIntent()], async (base, f) => {
     const res = await fetch(`${base}/v1/payment_links/school-fees-abc123/pay`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'idempotency-key': 'plink-retry' },
       body: JSON.stringify({ phone: PHONE, network: 'MTN' }),
     });
-    assert.equal(res.status, 429);
-    const body = (await res.json()) as { error: InProgressError };
-    assert.equal(body.error.code, 'payment_in_progress');
-    assert.equal(body.error.intent_id, 'pi_inflight1');
-    assert.equal(body.error.intent_status, 'requires_action');
-    // The link's merchant owns the in-flight intent, so the pay page
-    // gets the credential it needs to hand the customer over.
-    assert.equal(body.error.client_secret, 'cs_inflight');
-    assert.equal(f.created.length, 0);
+    assert.equal(res.status, 201);
+    assert.equal(f.created.length, 1);
   });
 });
 
-test('(d) the pay-link page reattaches on payment_in_progress instead of rotating its key', async () => {
+test('(d) the pay-link page has no number-block handling', async () => {
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(
     new URL('../apps/web/src/app/pay/%5Bslug%5D/page.tsx', import.meta.url),
     'utf8',
   );
-
-  const specialCase = source.indexOf('e.code === "payment_in_progress"');
-  assert.ok(specialCase > -1, 'the page must special-case payment_in_progress');
-  // The special case is handled in the pay() catch BEFORE the
-  // generic idempotency-key rotation — rotating on this error is
-  // exactly what used to mint the sibling payment.
-  const rotation = source.indexOf('idemRef.current = crypto.randomUUID()', specialCase);
-  const handled = source.indexOf('setInProgress(true)', specialCase);
-  assert.ok(handled > -1 && (rotation === -1 || handled < rotation),
-    'the in-progress handling must come before any key rotation in the catch');
-  // Reattach reads the intent identity the API returns and hands
-  // the customer to that intent's checkout page.
-  assert.match(source, /e\.details\.intent_id/);
-  assert.match(source, /e\.details\.client_secret/);
-  assert.match(source, /router\.push\(`\/checkout\/\$\{intentId\}\?cs=/);
+  assert.ok(!source.includes('payment_in_progress'));
+  assert.ok(!source.includes('number_blocked'));
 });

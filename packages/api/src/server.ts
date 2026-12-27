@@ -32,8 +32,8 @@ import { handleOpsRoutes, type OpsDeps } from './ops.js';
 import { handlePaymentLinkRoutes } from './payment-links.js';
 import { handlePaymentLinkMeRoutes } from './me-payment-links.js';
 import { handleRefundRoutes, type RefundDeps } from './refunds.js';
-import { checkWebhookUrl, insertMerchantNotification, customerFeeMinor, MAX_DEPOSIT_MINOR, getPaystackToggles, getCommissionRates, getMerchantCustomerFeeBps, DEFAULT_COMMISSION_RATES, getMerchantPaymentMethods, combinePaymentMethods, merchantMethodEnabled, merchantMethodLabel, payoutBuckets, payoutEligibleAt, todayCollectedMinor, presentPayoutStatus } from '@primemarketpay/db';
-import { FAIL_LIMIT, getInFlightInitiation, getPhoneBlock, normaliseGhPhone, recordInitiationFailure, type PhoneBlockInfo } from './phone-guard.js';
+import { checkWebhookUrl, customerFeeMinor, MAX_DEPOSIT_MINOR, getPaystackToggles, getCommissionRates, getMerchantCustomerFeeBps, DEFAULT_COMMISSION_RATES, getMerchantPaymentMethods, combinePaymentMethods, merchantMethodEnabled, merchantMethodLabel, payoutBuckets, payoutEligibleAt, todayCollectedMinor, presentPayoutStatus } from '@primemarketpay/db';
+import { normaliseGhPhone } from './phone-guard.js';
 import { mintWebhookSecret } from '@primemarketpay/identity';
 import type { PaymentProvider, ProviderContext } from '@primemarketpay/providers-contract';
 import { money, toDecimalString } from '@primemarketpay/providers-contract';
@@ -1742,26 +1742,10 @@ export async function executeCreateIntent(
     const deferInitiation = body.method === 'mobile_money';
     const accountCheck = cfg.accountHolderCheck;
 
-    // Phone blockade (migration 021, owner decision 2026-10-08): a
-    // number blocked for repeated failed initiations cannot start
-    // another one until the block lifts. Fails open — no sql or no
-    // migration yet means no blockade.
+    // Advisory account-name check only — no number block of any
+    // kind (owner order 2026-12-27): no failure blockade, no
+    // in-flight wait. Same number may pay again immediately.
     const guardPhone = normaliseGhPhone(body.customer?.phone);
-    // One alert writer for every blockade this request can land —
-    // the merchant whose account the attempts came through learns
-    // the number was blocked (used by the pre-prompt check below
-    // and by the provider-refusal path at dispatch).
-    const notifyNumberBlocked = async (info: PhoneBlockInfo) => {
-      await insertMerchantNotification(sql, {
-        merchantId: ctx.merchantId,
-        kind: 'number_blocked',
-        title: 'Phone number blocked from payment requests',
-        body: `The number ${info.phone} was blocked for ${info.hours} hour${info.hours === 1 ? '' : 's'} after ${FAIL_LIMIT} failed payment initiations in a row on your account. It cannot start new payments until the block lifts.`,
-      });
-      log('warn', 'phone number blockaded after repeated failed initiations', {
-        phone: info.phone, offences: info.offences, hours: info.hours, merchantId: ctx.merchantId,
-      });
-    };
     if (guardPhone) {
       // Pre-prompt account check — ADVISORY-ONLY (owner order
       // 2026-11-27, PERMANENT, superseding the 2026-10-17 refusal):
@@ -1772,8 +1756,8 @@ export async function executeCreateIntent(
       // or with the lookup down. The prompt itself is the final
       // check: a truly dead number is refused at /momo dispatch
       // with a real provider error. No 402 from this check, no
-      // phone-guard strike from it. Runs FIRST among the number
-      // gates, ahead of the blockade and in-flight checks below.
+      // No number block of any kind (owner order 2026-12-27):
+      // the same number may start a new payment at any time.
       // Only mobile_money with a stated network can be checked;
       // anything else proceeds.
       if (accountCheck && body.method === 'mobile_money' && body.network) {
@@ -1787,67 +1771,6 @@ export async function executeCreateIntent(
           // the next failure is diagnosable from the Railway log.
           log('warn', 'account holder check: proceeding without a verified name', { phone: maskPhone(guardPhone), network: body.network, reason: check.reason, error: check.error });
         }
-      }
-
-      const block = await getPhoneBlock(sql, guardPhone);
-      if (block) {
-        await cfg.identity.releaseIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode).catch(() => {});
-        return {
-          status: 429,
-          payload: {
-            error: {
-              code: 'number_blocked',
-              message: 'This payment could not be started right now. Please try again later.',
-              blocked_until: block.blockedUntil.toISOString(),
-            },
-          },
-        };
-      }
-
-      // In-flight wait period (owner decision 2026-10-09; window cut
-      // to 10 minutes by owner order 2026-11-10, REVERTING the
-      // 2026-10-20 alignment to the prompt's 60-minute life): while a
-      // payment for this number is still going, a new initiation waits
-      // until the window passes (or until it resolves — a resolved
-      // intent no longer blocks). The prompt itself stays approvable
-      // for 60 minutes, so a retry in minutes 10–60 can mint a
-      // sibling prompt — the known double-pay risk, his explicit call.
-      // Fails open, same as the blockade above.
-      //
-      // The refusal NAMES the in-flight intent (additions only — the
-      // original fields are untouched) so a client can reattach the
-      // customer to the prompt already on their phone instead of
-      // minting a sibling. The checkout credential (client_secret /
-      // checkout_url) rides along ONLY when the in-flight intent
-      // belongs to the requesting merchant — the normal retry case
-      // (same merchant's checkout, same merchant's payment link). A
-      // caller from another merchant learns that a payment is in
-      // progress, and which intent it is, but gets no way into
-      // somebody else's checkout.
-      const inFlight = await getInFlightInitiation(sql, guardPhone);
-      if (inFlight) {
-        await cfg.identity.releaseIdempotencyKey(ctx.merchantId, idempotencyKey, ctx.mode).catch(() => {});
-        const mins = Math.max(1, Math.ceil(inFlight.retryAfterSeconds / 60));
-        const ownIntent = inFlight.intentMerchantId === ctx.merchantId;
-        return {
-          status: 429,
-          payload: {
-            error: {
-              code: 'payment_in_progress',
-              message: `A payment is already in progress for this number. Please wait for it to complete, or try again in about ${mins} minute${mins === 1 ? '' : 's'}.`,
-              retry_after_seconds: inFlight.retryAfterSeconds,
-              retry_at: inFlight.retryAt.toISOString(),
-              intent_id: inFlight.intentPublicId,
-              intent_status: inFlight.intentStatus,
-              ...(ownIntent && inFlight.intentClientSecret
-                ? {
-                    client_secret: inFlight.intentClientSecret,
-                    checkout_url: `${process.env.CHECKOUT_BASE_URL ?? 'https://primemarketgateway-murex.vercel.app'}/checkout/${inFlight.intentPublicId}?cs=${inFlight.intentClientSecret}`,
-                  }
-                : {}),
-            },
-          },
-        };
       }
 
     }
@@ -2050,12 +1973,6 @@ export async function executeCreateIntent(
         message: ack.error.message,
       });
       await cfg.payments.updateChargeStatus(created.chargeId, 'failed');
-      // Blockade bookkeeping: a refused initiation extends the
-      // number's failure streak; crossing the limit blocks it and
-      // alerts the merchant whose account the attempts came through.
-      if (guardPhone) {
-        await recordInitiationFailure(sql, guardPhone, notifyNumberBlocked);
-      }
       const response = {
         error: { code: mapProviderError(ack.error.code), message: ack.error.message, retryable_by_customer: isCustomerRetryable(ack.error.code) },
       };
@@ -2063,13 +1980,8 @@ export async function executeCreateIntent(
       return { status: 402, payload: response };
     }
 
-    // Initiation accepted. The failure streak deliberately does NOT
-    // reset here (owner decision, 2026-10-17): acceptance only means
-    // a prompt was sent — the enumeration probes were all accepted
-    // and never paid. The streak now resets when a charge actually
-    // settles (recordChargeResolution, fed by the worker's
-    // finalisation paths), and a charge that resolves failed/expired
-    // adds a strike from there too.
+    // Initiation accepted. No number bookkeeping follows a charge
+    // (owner order 2026-12-27: no number block of any kind).
 
     // Store the gateway's OWN reference if it issued one: the
     // poller and webhook matching key on it, so leaving ours in

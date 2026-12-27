@@ -118,14 +118,6 @@ export interface EmbeddedWorkerDeps {
   readonly providers: any;
   readonly mode: 'test' | 'live';
   /**
-   * Optional phone-blockade feed (owner decision, 2026-10-17): the
-   * entry points build it with makeChargeResolutionHandler from
-   * @primemarketpay/api — this file stays free of that import by design —
-   * and it is forwarded to the callback worker and the status
-   * poller, which call it for every terminal resolution they make.
-   */
-  readonly onChargeResolved?: (charge: { id: string; merchantId: string }, status: 'succeeded' | 'failed' | 'expired') => Promise<void>;
-  /**
    * Per-job toggles (combined service): a job set to false never runs.
    * Absent/true = on, exactly as before. Keys: callbacks,
    * statusPoller, webhookSender, payoutDispatcher, reconciliation,
@@ -275,7 +267,6 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
           feeConfig,
           payouts,
           autoWithdraw,
-          onChargeResolved: deps.onChargeResolved,
         })
       : null;
 
@@ -293,7 +284,6 @@ export function startEmbeddedWorker(deps: EmbeddedWorkerDeps): () => Promise<voi
       feeConfig,
       payouts,
       autoWithdraw,
-      onChargeResolved: deps.onChargeResolved,
     });
 
     // Reconciliation sweep (2026-10-21): the strict net under the

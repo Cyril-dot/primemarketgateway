@@ -373,7 +373,7 @@ export class PaymentsRepo {
    * charge (changed: true). The ledger's idempotency key saved the
    * money itself, but the loser's side effects still fired:
    * a second auto-withdrawal queue attempt, a second auto-sweep
-   * trigger, a second phone-blockade strike. Now exactly one caller
+   * trigger, a second settlement. Now exactly one caller
    * wins the claim (changed: true); every loser re-reads, sees the
    * charge already moved, and returns changed: false — its ledger
    * write is a no-op on the idempotency key and its side effects

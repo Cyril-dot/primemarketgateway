@@ -16,7 +16,6 @@ import { buildProviders, describeProviders, ensurePaystackProvider } from './pro
 import { PaystackClient } from '@primemarketpay/provider-paystack';
 import { createServer, type Server } from 'node:http';
 import { createApiHandler, type AccountHolderCheck, type ApiHandler } from './server.js';
-import { makeChargeResolutionHandler, type ChargeResolutionStatus } from './phone-guard.js';
 import { makePaystackRefundSender, type RefundSender } from './refunds.js';
 
 function loadEnv(): void {
@@ -333,7 +332,6 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
           providers: unknown;
           mode: 'test' | 'live';
           jobs?: Readonly<Record<string, boolean>>;
-          onChargeResolved?: (charge: { id: string; merchantId: string }, status: ChargeResolutionStatus) => Promise<void>;
         }) => () => Promise<void>;
       };
       stopWorker = startEmbeddedWorker({
@@ -341,11 +339,6 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
         providers: built.providers,
         mode: resolveMode(),
         jobs: opts.workerJobs,
-        // Phone blockade feed (2026-10-17): charges the embedded
-        // worker resolves strike/reset their number's prefix.
-        onChargeResolved: makeChargeResolutionHandler(sql, (level, msg, fields) =>
-          console.log(JSON.stringify({ level, msg, ...fields })),
-        ),
       });
       workerStarted = true;
     } catch (err) {
@@ -385,7 +378,6 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
         payments: unknown; ledger: unknown; webhooks: unknown; providers: unknown; mode: 'test' | 'live';
         feeConfig: { primemarketpayBps: number; gatewayBps: number; reserveBps: number };
         payouts: unknown; autoWithdraw: unknown;
-        onChargeResolved?: (charge: { id: string; merchantId: string }, status: 'succeeded' | 'failed' | 'expired') => Promise<void>;
         log?: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
       }) => { pollOne(charge: unknown): Promise<unknown> };
     };
@@ -403,9 +395,6 @@ export async function createApiRuntime(opts: ApiRuntimeOptions = {}): Promise<Ap
       feeConfig: { primemarketpayBps: 0, gatewayBps: DEFAULT_COLLECTION_FEE_BPS, reserveBps: 0 },
       payouts: new PayoutRepo(sql as never),
       autoWithdraw: autoWithdrawConfigFromEnv(),
-      onChargeResolved: makeChargeResolutionHandler(sql, (level, msg, fields) =>
-        console.log(JSON.stringify({ level, msg, ...fields })),
-      ),
       log: (level, msg, fields) => console.log(JSON.stringify({ level, msg, ...fields })),
     });
     recheckCharge = makeCheckoutRechecker({

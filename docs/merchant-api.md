@@ -803,8 +803,6 @@ Other codes you may see:
 | `request_in_flight` | 409 | A request with this key is still being processed. |
 | `already_submitted` | 409 | A prompt is already waiting on that number — poll, never a second prompt. |
 | `checkout_expired` | 410 | The checkout expired; create a new payment. |
-| `number_blocked` | 429 | Number blockaded after 5 failed initiations — 1 hour first, 24 hours after. |
-| `payment_in_progress` | 429 | A payment for that number is already in flight. |
 | `rate_limited` | 429 | A payment-link public route over its per-IP limit. |
 | `refund_not_matched` | 404 | No succeeded payment matches that reference and number. |
 | `withdrawals_disabled` / `not_active` / `insufficient_balance` / `insufficient_payout_balance` / `amount_too_large` / `amount_too_small` / `destination_required` / `no_previous_destination` / `move_failed` | 400/403 | Payout-account errors — see Withdrawals. |
@@ -820,11 +818,9 @@ Other codes you may see:
 
 ## Rate limits
 
-There is no per-key rate limit. A `429` from this API is the phone guard or a
-payment-link limit, never a request-count limit: `number_blocked` (a number
-blockaded after 5 failed payment initiations in a row — 1 hour the first
-time, 24 hours after that) or `payment_in_progress` (a payment for that
-number is already in flight). Wait it out rather than retrying.
+There is no per-key rate limit and no number block: the same number may
+start a new payment at any time. A `429` from this API is only a
+payment-link per-IP limit (`rate_limited`).
 
 The public payment-link routes have per-IP limits: `GET /v1/payment_links/{slug}`
 120 requests per minute, `POST /v1/payment_links/{slug}/pay` 12 requests per

@@ -79,7 +79,7 @@ import { createServer } from 'node:http';
 import { neon } from '@neondatabase/serverless';
 import { RedisQueue } from '@primemarketpay/queue';
 import { createIngressServer, callbackTokensFromEnv } from '@primemarketpay/ingress';
-import { buildProviders, describeProviders, ensurePaystackProvider, makeChargeResolutionHandler } from '@primemarketpay/api';
+import { buildProviders, describeProviders, ensurePaystackProvider } from '@primemarketpay/api';
 import { Vault } from '@primemarketpay/db';
 import { startEmbeddedWorker } from './embedded-worker.js';
 
@@ -198,12 +198,6 @@ export async function main(): Promise<void> {
     sql: sql as never,
     providers: built.providers,
     mode,
-    // Phone blockade feed (2026-10-17): charges this worker resolves
-    // strike/reset their number's prefix — same handler the API
-    // process wires for its embedded worker.
-    onChargeResolved: makeChargeResolutionHandler(sql, (level, msg, fields) =>
-      console.log(JSON.stringify({ level, msg, ...fields })),
-    ),
   });
 
   // Finish the job in hand rather than dying mid-tick. Anything still claimed

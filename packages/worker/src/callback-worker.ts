@@ -53,26 +53,9 @@ export interface WorkerDeps {
   readonly providers: Map<string, PaymentProvider>;
   readonly mode: Mode;
   readonly feeConfig: { primemarketpayBps: number; gatewayBps: number; reserveBps: number; capMinor?: bigint | null };
-  /**
-   * Optional. When absent no merchant notifications are sent, which is fine for
-   * tests but means a live merchant would never learn their customer paid.
-   */
   readonly webhooks?: WebhookRepo;
-  /**
-   * Optional. When both are present, a succeeded collection immediately
-   * queues an auto-withdrawal for merchants who have opted in — see
-   * ./auto-withdrawal.ts. Absent in tests and anywhere the feature is off.
-   */
   readonly payouts?: PayoutRepo;
   readonly autoWithdraw?: AutoWithdrawConfig;
-  /**
-   * Optional. Feeds terminal resolutions into the phone blockade
-   * (owner decision, 2026-10-17): a charge this worker resolves
-   * failed/expired strikes its number's prefix; a succeeded one
-   * resets the streak. Wired by the process entry points via
-   * startEmbeddedWorker; absent in tests.
-   */
-  readonly onChargeResolved?: (charge: ChargeRow, status: 'succeeded' | 'failed' | 'expired') => Promise<void>;
   // 'debug' included because ProviderContext's logger accepts it, and the
   // worker passes this straight through to the adapters.
   readonly log?: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
@@ -353,13 +336,6 @@ export class CallbackWorker {
       this.log('info', 'status transition refused (likely a replay)', { chargeId: charge.id, target: finalStatus, error: String(err) });
       await this.deps.payments.markCallbackProcessed(rawCallbackId, charge.id, 'transition refused');
       return { kind: 'ignored', reason: 'illegal or duplicate transition' };
-    }
-
-    // Phone blockade bookkeeping (2026-10-17): only a transition THIS
-    // callback actually performed counts — replays and races lost to
-    // the poller must not strike the same failure twice.
-    if (changed && (finalStatus === 'succeeded' || finalStatus === 'failed' || finalStatus === 'expired')) {
-      await this.deps.onChargeResolved?.(charge, finalStatus).catch(() => {});
     }
 
     // 7. Ledger. Only on success, and only money that actually moved.

@@ -65,57 +65,24 @@ export function nextBackoffSeconds(attempt: number): number {
 }
 
 export interface PollableCharge extends ChargeRow {
-  /**
-   * Null when the charge has no provider attempt row yet (deferred
-   * MoMo initiation, or a /momo whose attempt-row append was lost).
-   * The sweeps return such charges with nulls — see the LEFT JOIN in
-   * findChargesToPoll / findChargesForSweep — so pollOne must handle
-   * them explicitly (missing_provider_ref review item) instead of
-   * crashing on a null provider key.
-   */
   providerKey: string | null;
   providerRef: string | null;
   pollAttempts: number;
   createdAt: Date;
-  /** When the latest provider attempt (prompt/OTP) started. The
-   * abandoned-grace window runs from HERE, not charge creation —
-   * a payer may sit on a payment link long before confirming. */
   actionStartedAt?: Date | null;
+  lastPolledAt?: Date | null;
 }
 
 export interface PollerDeps {
   readonly payments: PaymentsRepo;
   readonly ledger: LedgerRepo;
   readonly providers: Map<string, PaymentProvider>;
-  /**
-   * 'all' sweeps both modes (2026-11-27): the embedded worker runs
-   * with 'all' because the host process boots in 'test' unless
-   * PRIMEMARKETPAY_MODE=live is set, while real merchants create 'live'
-   * charges — a single-mode sweep silently never sees the other
-   * mode's charges. pollOne itself is mode-agnostic: it settles
-   * through charge.mode (ledger, webhook, review items), so 'all'
-   * only widens which rows the sweep looks at, never how a charge
-   * is priced or recorded.
-   */
   readonly mode: Mode | 'all';
   readonly feeConfig: { primemarketpayBps: number; gatewayBps: number; reserveBps: number; capMinor?: bigint | null };
-  /**
-   * Optional, but a poller that resolves a charge without notifying the
-   * merchant leaves them permanently unaware their customer paid — the
-   * callback never arrived, which is why the poller had to resolve it.
-   */
   readonly webhooks?: WebhookRepo;
   readonly payouts?: PayoutRepo;
   readonly autoWithdraw?: AutoWithdrawConfig;
   readonly log?: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
-  /**
-   * Optional. Feeds terminal resolutions into the phone blockade
-   * (owner decision, 2026-10-17): a charge this poller resolves
-   * failed/expired strikes its number's prefix; a succeeded one
-   * resets the streak. Wired by the process entry points via
-   * startEmbeddedWorker; absent in tests.
-   */
-  readonly onChargeResolved?: (charge: PollableCharge, status: 'succeeded' | 'failed' | 'expired') => Promise<void>;
 }
 
 export type PollOutcome =
@@ -267,9 +234,6 @@ export class StatusPoller {
       // is better than a payment that is neither alive nor dead.
       if (reported === 'requires_action' && charge.status === 'requires_action' && age > EXPIRE_REQUIRES_ACTION_AFTER_MS) {
         await this.deps.payments.updateChargeStatus(charge.id, 'expired');
-        // An unpaid prompt expiring is a failed payment — it strikes
-        // the number's prefix like any other failure (2026-10-17).
-        await this.deps.onChargeResolved?.(charge, 'expired').catch(() => {});
         await this.deps.payments.schedulePoll(charge.id, null, charge.pollAttempts + 1);
         this.log('info', 'charge expired unpaid', { chargeId: charge.publicId, ageMinutes: Math.round(age / 60_000) });
         return { kind: 'expired' };
@@ -408,13 +372,6 @@ export class StatusPoller {
       this.log('info', 'charge already resolved elsewhere', { chargeId: charge.publicId, error: String(err) });
       await this.deps.payments.schedulePoll(charge.id, null, charge.pollAttempts + 1);
       return { kind: 'error', reason: 'already resolved' };
-    }
-
-    // Phone blockade bookkeeping (2026-10-17): only when THIS poll
-    // actually moved the charge — the loser of a race with the
-    // callback worker must not strike the same failure twice.
-    if (resolutionChanged) {
-      await this.deps.onChargeResolved?.(charge, reported === 'succeeded' ? 'succeeded' : 'failed').catch(() => {});
     }
 
     let ledgerWritten = false;

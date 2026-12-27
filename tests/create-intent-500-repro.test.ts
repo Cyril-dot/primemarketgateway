@@ -132,18 +132,13 @@ let seq = 0;
 const uniq = (p: string) => `${p}_${process.pid}_${Date.now().toString(36)}_${++seq}`;
 
 /**
- * A fresh 233… number per intent-creating case. The in-flight guard
- * (10-minute window) keys off the phone's last 9 digits GLOBALLY,
- * so a hardcoded number collides with the same test's previous run
- * (or a parallel suite run) and the create is refused 429
- * payment_in_progress. Only case (a) keeps the owner's exact number:
- * it 402s before any intent is created, so it can never collide.
+ * A fresh 233… number per intent-creating case, so cases never
+ * share a customer number. Only case (a) keeps the owner's exact
+ * number.
  */
 const usedPhones = new Set<string>();
 function nextPhone(): string {
-  // A fully random 233… number, so its blockade PREFIX (first 8
-  // canonical digits) differs per run: it can never be caught by a
-  // block imposed on the owner's 024877 prefix (see case (a)).
+  // A fully random 233… number per run.
   for (;;) {
     const phone = `233${String(100000000 + Math.floor(Math.random() * 900000000))}`;
     if (!usedPhones.has(phone)) {

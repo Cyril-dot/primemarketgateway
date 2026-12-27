@@ -162,9 +162,6 @@ function post(base: string, key: string, body: unknown, idem = 'idem-1') {
 
 /**
  * A sql tag that records every query text and answers no rows.
- * The phone guard's table probe then reads "table absent", so the
- * blockade and in-flight guards fail open — and any strike would
- * still show up as an INSERT into phone_initiation_guards.
  */
 function recordingSql(queries: string[]) {
   const tag = (strings: TemplateStringsArray, ..._values: unknown[]) => {
@@ -253,9 +250,7 @@ test('a no-account answer is advisory only — the intent is created, no strike'
     // The checker still ran and saw the network and the canonical
     // 233… number.
     assert.deepEqual(seen, [{ network: 'MTN', phone: '233244123456' }]);
-    // No phone-guard strike: nothing was ever inserted into the
-    // guard table (the probe SELECT mentions the table name; only
-    // an INSERT is a strike).
+    // No number guard exists: nothing is written per number.
     assert.ok(
       !queries.some((q) => q.includes('INSERT INTO phone_initiation_guards')),
       queries.join('\n'),

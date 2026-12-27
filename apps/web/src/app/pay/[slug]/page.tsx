@@ -37,12 +37,8 @@ import { api, ApiError } from "@/lib/api";
  * whole credential, and paying can only ever pay the merchant who
  * owns the link.
  *
- * If a prompt for the number is already live, the API answers 429
- * payment_in_progress and this page REATTACHES — it hands the
- * customer to the in-flight intent's flow (or tells them to
- * approve the prompt already on their phone). It never rotates its
- * idempotency key to force a second payment past that lock: stacked
- * prompts are how customers get double-debited.
+ * No number block (owner order 2026-12-27): the same number may
+ * start a new payment at any time.
  */
 
 interface LinkInfo {
@@ -100,23 +96,6 @@ function amountString(amountMinor: number): string {
   return `GH₵${p.major}.${p.minor}`;
 }
 
-/** A lift/retry time as a short local time ("6:30 PM", or
-    "tomorrow, 6:30 PM" when it is not today). Null when the input
-    is absent or unparseable — the caller then falls back to the
-    API's own message instead of showing a broken time. */
-function shortLiftTime(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const today = new Date();
-  if (d.toDateString() === today.toDateString()) return time;
-  const tomorrow = new Date(today);
-  tomorrow.setDate(today.getDate() + 1);
-  if (d.toDateString() === tomorrow.toDateString()) return `tomorrow, ${time}`;
-  return `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
-}
-
 export default function PayPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = use(params);
   const router = useRouter();
@@ -139,18 +118,6 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
   useEffect(() => () => {
     if (busyTimer.current) clearTimeout(busyTimer.current);
   }, []);
-  // A prompt for this number is already live at the telco: the API
-  // refused a second initiation (429 payment_in_progress) and the
-  // only correct move is to point the customer at the prompt they
-  // already have — never to stack another one on top of it.
-  const [inProgress, setInProgress] = useState(false);
-  // When the last /pay refusal named a time — a blockade's lift
-  // time (number_blocked) or an in-flight payment's retry time
-  // (payment_in_progress) — it rides here so the page shows the
-  // real reason and the real wait instead of a generic "try again
-  // later". Both come from the API's own 429 details, never
-  // invented on the page.
-  const [retryAt, setRetryAt] = useState<string | null>(null);
   // The inline direct push, once its intent exists: the shared
   // checkout flow renders here, in place of the options.
   const [intent, setIntent] = useState<{ id: string; cs: string } | null>(null);
@@ -178,8 +145,6 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
     setPhone("");
     setAmount("");
     setFlowPhone("");
-    setInProgress(false);
-    setRetryAt(null);
     setError(null);
     setPaying(null);
     setMethod("momo");
@@ -242,7 +207,6 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
   const startPayment = async (choice: "inline" | "hosted") => {
     if (!canPay || !info) return;
     setError(null);
-    setRetryAt(null);
     setPaying(choice);
     pmLog("paylink_momo_start", { slug, choice, phone: phone.trim() });
     try {
@@ -268,59 +232,6 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
       setIntent({ id: res.id, cs: res.client_secret });
       setPaying(null);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 429 && e.code === "payment_in_progress") {
-        // A prompt for this number is already live (the API holds
-        // the lock for the prompt's whole approvable life). Do NOT
-        // rotate the idempotency key and do NOT mint a new payment —
-        // that is exactly how customers ended up with stacked
-        // prompts and double debits. Reattach instead: the API names
-        // the in-flight intent, and when it is THIS merchant's
-        // intent it also hands back the checkout credential, so the
-        // customer lands on the flow that is already polling that
-        // prompt's status. Without the credential (the in-flight
-        // intent belongs to another merchant) just tell them to
-        // approve the prompt already on their phone.
-        const intentId = typeof e.details.intent_id === "string" ? e.details.intent_id : null;
-        const cs = typeof e.details.client_secret === "string" ? e.details.client_secret : null;
-        // The refusal names when a new payment may start — keep it,
-        // so the reattached flow can say so instead of waiting
-        // silently on a prompt that may never have arrived.
-        const retry = typeof e.details.retry_at === "string" ? e.details.retry_at : null;
-        if (intentId && cs) {
-          if (choice === "hosted") {
-            router.push(`/checkout/${intentId}?cs=${encodeURIComponent(cs)}`);
-            return;
-          }
-          setRetryAt(retry);
-          setFlowPhone(phone.trim());
-          setFlowNet(flowNetwork(detectedNetwork));
-          setIntent({ id: intentId, cs });
-          setPaying(null);
-          return;
-        }
-        setRetryAt(retry);
-        setInProgress(true);
-        setPaying(null);
-        return;
-      }
-      // A blocked number (429 number_blocked): the phone guard
-      // refused the payment after repeated failed initiations, and
-      // the API names when the block lifts (details.blocked_until).
-      // Show the block and the lift time plainly — never the
-      // "network is busy" message, which would send the customer
-      // retrying straight into the same refusal. No busy cooldown:
-      // a blockade is not a throttle, and the button stays usable
-      // so a retry past the lift time works.
-      if (e instanceof ApiError && e.status === 429 && e.code === "number_blocked") {
-        const lift = shortLiftTime(typeof e.details.blocked_until === "string" ? e.details.blocked_until : null);
-        setError(
-          lift
-            ? `This number is temporarily blocked after several failed payments. Try again after ${lift}.`
-            : "This number is temporarily blocked after several failed payments. Please try again later.",
-        );
-        setPaying(null);
-        return;
-      }
       // A throttle rejection is not a completed attempt — nothing was
       // sent — but the customer must not re-submit straight into it:
       // show the busy message and cool the buttons down for 60s.
@@ -472,15 +383,6 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
 
         {state === "ready" && info && intent && (
           <>
-            {retryAt && (
-              <div className="flex items-start gap-2.5 rounded-[20px] border border-[#E8A13A]/50 bg-[#FDF6E3] px-5 py-4 mb-4" role="status">
-                <WarningCircle size={18} weight="fill" className="mt-0.5 shrink-0 text-[#B54708]" aria-hidden="true" />
-                <p className="text-[0.95rem] text-[#7A5510] leading-relaxed">
-                  A prompt for this number is already on its way — approve it on your phone.
-                  {shortLiftTime(retryAt) ? ` If no prompt arrived, you can start a new payment after ${shortLiftTime(retryAt)}.` : ""}
-                </p>
-              </div>
-            )}
             {returned && (
               <div className="flex items-start gap-2.5 rounded-[20px] border border-[#BFE3D2] bg-[#EAF6F0] px-5 py-4 mb-4" role="status">
                 <ShieldCheck size={18} weight="bold" className="mt-0.5 shrink-0 text-[#0A7C42]" aria-hidden="true" />
@@ -543,24 +445,6 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
               </div>
             </section>
 
-            {inProgress ? (
-              <div className="rounded-[24px] border border-[#E8A13A]/50 bg-[#FDF6E3] px-5 py-6 text-center lg:col-start-2">
-                <span className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-[#052E22] text-white">
-                  <DeviceMobile size={26} weight="regular" aria-hidden="true" />
-                </span>
-                <h2 className="type-display text-[1.25rem] text-[#052E22] mt-4">Check your phone</h2>
-                <p className="text-[0.95rem] text-[#7A5510] mt-2 leading-relaxed max-w-[42ch] mx-auto">
-                  A payment prompt for this number is already on its way. Approve it with your MoMo PIN to
-                  finish paying — please don&apos;t start another payment, or you could be charged twice.
-                </p>
-                <p className="text-[0.92rem] text-[#7A5510] mt-3 leading-relaxed max-w-[42ch] mx-auto">
-                  Nothing arrived yet? Prompts can take a little while on a slow network. You can safely
-                  close this page — the payment completes when you approve the prompt.
-                  {retryAt && shortLiftTime(retryAt) ? ` You can start a new payment after ${shortLiftTime(retryAt)}.` : ""}
-                </p>
-              </div>
-            ) : (
-            <>
               <section className="rounded-[24px] bg-white border border-[#DCE5DF] px-5 py-6 sm:px-6 shadow-[0_24px_48px_-28px_rgba(5,46,34,0.35)]" aria-label="Choose how to pay">
                 <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-[#EEF4F0]" role="tablist" aria-label="Payment method">
                   {([
@@ -667,10 +551,6 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
                       value={phone}
                       onChange={(e) => {
                         setPhone(e.target.value);
-                        // A different number is a different payment: the
-                        // in-progress panel was about the old number's
-                        // prompt, so it no longer applies.
-                        setInProgress(false);
                         setError(null);
                       }}
                       placeholder="053 000 0000"
@@ -764,8 +644,6 @@ export default function PayPage({ params }: { params: Promise<{ slug: string }> 
                   </div>
                 </div>
               )}
-            </>
-            )}
           </div>
         )}
 

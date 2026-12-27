@@ -1,6 +1,6 @@
 export * from './server.js';
 export { makeCheckoutRechecker, type CheckoutRecheckDeps, type RecheckableCharge, type RecheckOutcome } from './checkout-recheck.js';
-export { FAIL_LIMIT, FIRST_BLOCK_HOURS, REPEAT_BLOCK_HOURS, IN_FLIGHT_WINDOW_MINUTES, getInFlightInitiation, getPhoneBlock, normaliseGhPhone, phoneBlockadePrefix, recordInitiationFailure, recordInitiationSuccess, recordChargeFailure, recordChargeSuccess, recordChargeResolution, makeChargeResolutionHandler, type ChargeResolutionStatus, type InFlightInfo, type PhoneBlockInfo } from './phone-guard.js';
+export { normaliseGhPhone } from './phone-guard.js';
 export { main, seed, createApiRuntime, resolveMode, type ApiRuntime, type ApiRuntimeOptions } from './main.js';
 export { verifySignature, startReceiver } from './sample-receiver.js';
 export { handleAuthRoutes } from './admin.js';

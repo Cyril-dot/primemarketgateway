@@ -145,10 +145,8 @@ let seq = 0;
 const uniq = (p: string) => `${p}_${process.pid}_${Date.now().toString(36)}_${++seq}`;
 
 /**
- * A fresh 233… number per intent-creating case. The in-flight guard
- * (10-minute window) keys off the phone GLOBALLY, so a hardcoded
- * number collides with the same test's previous run and the create
- * is refused 429 payment_in_progress.
+ * A fresh 233… number per intent-creating case, so cases never
+ * share a customer number.
  */
 const usedPhones = new Set<string>();
 function nextPhone(): string {

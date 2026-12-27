@@ -21,7 +21,7 @@ export default function Errors() {
           [<Pill key="c" tone="amber">402</Pill>, "Customer action", "A charge was refused at creation, or an OTP was wrong."],
           [<Pill key="d" tone="amber">404 / 405 / 410 / 413</Pill>, "The resource", "Not found (or not yours), wrong method, expired checkout, or body too large."],
           [<Pill key="e" tone="amber">409</Pill>, "Conflict", "Idempotency-key reuse, a request still in flight, a duplicate reference, or a prompt already waiting."],
-          [<Pill key="f" tone="red">429</Pill>, "Phone / link guard", "A number blockaded after repeated failures, a payment already in flight, or a payment-link per-IP limit. There is no per-key rate limit."],
+          [<Pill key="f" tone="red">429</Pill>, "Link limit", "A payment-link per-IP limit only. There is no per-key rate limit and no number block — the same number may pay again at any time."],
           [<Pill key="g" tone="red">500 / 501 / 502 / 503</Pill>, "Our side / Paystack", "Retry 5xx with backoff and jitter. Quote the request_id from a 500 to support."],
         ]}
       />
@@ -83,8 +83,7 @@ export default function Errors() {
           ["409", <Code key="h">duplicate_reference</Code>, "You already created an intent with this reference."],
           ["409", <Code key="h2">already_submitted</Code>, "A prompt is already waiting on the customer's phone. Poll instead — never a second prompt."],
           ["410", <Code key="h3">checkout_expired</Code>, "The checkout has expired. Create a new payment and try again."],
-          ["429", <Code key="i">number_blocked</Code>, <span key="2">This number is blockaded after 5 failed payment initiations in a row — 1 hour the first time, 24 hours after that. Wait it out.</span>],
-          ["429", <Code key="i2">payment_in_progress</Code>, "A payment for this number is already in flight. Wait for it to resolve."],
+          ["429", <Code key="i2">rate_limited</Code>, "A payment-link public route over its per-IP limit. Wait a minute and retry."],
           ["500", <Code key="i3">internal_error</Code>, <span key="3">Something went wrong on our side. The response carries a <Code>request_id</Code> — quote it to support; it matches the same id on the server log line.</span>],
           ["503", <Code key="i6">gateway_unavailable</Code>, "Paystack is not available for that method — not enabled, keys not saved, or switched off. The message names which; no other gateway is substituted."],
         ]}
@@ -147,10 +146,9 @@ export default function Errors() {
       <H2 id="retry">Retrying safely</H2>
       <P>
         Retry on <Code>5xx</Code> with exponential backoff and jitter. Do not retry on{" "}
-        <Code>4xx</Code> other than the two 429s above: the request is wrong and sending it
-        again will not fix it. A <Code>429 number_blocked</Code> means wait out the blockade
-        (1 hour first time, 24 hours after); a <Code>429 payment_in_progress</Code> means wait
-        for the in-flight payment to resolve.
+        <Code>4xx</Code> other than <Code>429 rate_limited</Code>: the request is wrong and
+        sending it again will not fix it. There is no number block — the same number may
+        start a new payment at any time.
       </P>
       <Pre>{`const wait = Math.min(1000 * 2 ** attempt, 30000);
 await sleep(Math.random() * wait);   // jitter, or every
